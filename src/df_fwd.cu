@@ -2210,16 +2210,16 @@ typedef u64 pair_bits __attribute__((may_alias));
 DEV void expert_tile(const df_job *b, const u8 *w, u64 row0, const u8 *packed, int gi, int nrow,
                      int m0, int ncol, int s, int ty, float *v) {
     const int down = ty != 23, nt = down ? 16 : 64, stride = down ? 1280 : 1152;
-    const int g = s >> 2, c = s & 3;
+    const int g = s >> 2, c = s & 3, nm = ((ncol + 7) >> 3) - m0;
     const u8 *wa = w + (row0 + (g < nrow ? g : nrow - 1)) * (u64)b->rb;
     const u8 *wb = w + (row0 + (g + 8 < nrow ? g + 8 : nrow - 1)) * (u64)b->rb;
-    const u8 *base = packed + (u64)gi * nt * stride;
+    const u8 *base = packed + (u64)gi * (u64)b->n_in * (down ? 40 : 36);
     float l1[DF_MV], l2[DF_MV], l4[DF_MV], l8[DF_MV], l16[DF_MV];
     LOOP1 for (int i1 = 0; i1 < 2; i1++) {
         LOOP1 for (int i2 = 0; i2 < 4; i2 += 2) {
             LOOP1 for (int i4 = 0; i4 < 8; i4 += 4) {
                 UNROLL_ALL for (int i8 = 0; i8 < 16; i8 += 8) {
-                    UNROLL_ALL for (int i16 = 0; i16 < (down ? 16 : 32); i16 += 16) {
+                    LOOP1 for (int i16 = 0; i16 < (down ? 16 : 32); i16 += 16) {
                         float p[DF_MV];
                         UNROLL_ALL for (int i = 0; i < DF_MV; i++) p[i] = 0.0f;
                         UNROLL_ALL for (int j = 0; j < (down ? 1 : 2); j++) {
@@ -2228,24 +2228,29 @@ DEV void expert_tile(const df_job *b, const u8 *w, u64 row0, const u8 *packed, i
                             word_t A, B;
                             run_word(ty, wa, 0, (int)b->pl, k, c, &A);
                             run_word(ty, wb, 0, (int)b->pl, k, c, &B);
-                            const u32 a[4] = {A.A, B.A, A.B, B.B};
-                            UNROLL_ALL for (int m = 0; m < DF_MG; m++) if (8 * (m0 + m) < ncol) {
+                            u32 xb[DF_MG][2];
+                            float fx[2 * DF_MG];
+                            int sq[2 * DF_MG];
+                            UNROLL_ALL for (int m = 0; m < DF_MG; m++) if (m < nm) {
                                 const int h = m0 + m, pair = 4 * h + c;
                                 const u64 x = ((const pair_bits *)z)[32 * h + s];
                                 const u64 f = ((const pair_bits *)(z + 1024))[pair];
-                                const u64 q = down ? ((const pair_bits *)(z + 1152))[pair] : 0;
-                                const u32 xb[2] = {(u32)x, (u32)(x >> 32)};
+                                xb[m][0] = (u32)x; xb[m][1] = (u32)(x >> 32);
+                                fx[2 * m] = bits_f32((u32)f); fx[2 * m + 1] = bits_f32((u32)(f >> 32));
+                                if (down) {
+                                    const u64 q = ((const pair_bits *)(z + 1152))[pair];
+                                    sq[2 * m] = (int)(u32)q; sq[2 * m + 1] = (int)(u32)(q >> 32);
+                                }
+                            }
+                            const u32 a[4] = {A.A, B.A, A.B, B.B};
+                            UNROLL_ALL for (int m = 0; m < DF_MG; m++) if (m < nm) {
                                 int d[4];
-                                MMA(d, a, xb);
-                                UNROLL_ALL for (int cc = 0; cc < 2; cc++) {
-                                    const float scale = bits_f32((u32)(f >> (32 * cc)));
-                                    const int sum = __builtin_bit_cast(int, (u32)(q >> (32 * cc)));
-                                    UNROLL_ALL for (int r = 0; r < 2; r++) {
-                                        const word_t *R = r ? &B : &A;
-                                        const int i = 4 * m + 2 * r + cc;
-                                        p[i] = FMA((float)(R->sa * d[2 * r + cc]), R->dw * scale, p[i]);
-                                        if (down) p[i] = FMA(-(float)(R->mn * sum), R->dmin * scale, p[i]);
-                                    }
+                                MMA(d, a, xb[m]);
+                                UNROLL_ALL for (int cc = 0; cc < 2; cc++) UNROLL_ALL for (int r = 0; r < 2; r++) {
+                                    const word_t *R = r ? &B : &A;
+                                    const int i = 4 * m + 2 * r + cc;
+                                    p[i] = FMA((float)(R->sa * d[2 * r + cc]), R->dw * fx[2 * m + cc], p[i]);
+                                    if (down) p[i] = FMA(-(float)(R->mn * sq[2 * m + cc]), R->dmin * fx[2 * m + cc], p[i]);
                                 }
                             }
                         }
