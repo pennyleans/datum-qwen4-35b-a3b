@@ -63,9 +63,9 @@ int main(int argc, char **argv) {
     df_card_options(64, 256, 256, 0, 0, 5);
     df_card_slots(64);
     df_card *c = df_card_new(m, ctx, argv[1], name, (int)sizeof name, NULL);
-    df_card_graph(c, 1);
+    int queued = df_card_graph(c, 1);
     float *lg = df_card_logits(c);
-    fprintf(stderr, "device %s\n", name);
+    fprintf(stderr, "device %s%s\n", name, queued ? " (queued launches)" : "");
     double start = now();
     int bad = df_card_prefill(c, ids, n, n - 1, pick, &a);
 #else
