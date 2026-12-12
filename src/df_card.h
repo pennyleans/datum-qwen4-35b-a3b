@@ -17,6 +17,17 @@ enum {
     DF_CARD_BATCH = 64, DF_CARD_GRAPH = 1
 };
 
+/* Packed edition 2 can share the final logits buffer across a long prompt.
+ * A shorter prompt needs no more slots than it has tokens. */
+static inline int df_card_prompt_batch(int n) {
+#if defined(DF_PACKED) && !defined(DF_ED3)
+    return n < 1536 ? n : 1536;
+#else
+    (void)n;
+    return DF_CARD_BATCH;
+#endif
+}
+
 /* Uploads the weights of m. Refuses (message on stderr, exit 3) on any driver error.
  * With DF_INFERENCE the digest is omitted and ptx_sha may be NULL.
  * Otherwise ptx_sha must point to 32 writable bytes. */

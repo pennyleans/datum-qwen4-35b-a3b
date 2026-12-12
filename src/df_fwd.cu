@@ -463,10 +463,20 @@ DEV code_t act32_run(float v, u8 *q, int n, int k, int s) {
 #else
 DEV code_t act32_run(float v, u8 *q, int n, int k, int s) {
     code_t c = {0, 0.0f, 0.0f};
+#if defined(DF_SM80) && defined(DF_PACKED)
+    /* The unsigned magnitudes of binary32 values have the same order as
+       their absolute values. Inf and NaN both sort above all finite inputs. */
+    const u32 mag = __builtin_bit_cast(u32, v) & 0x7FFFFFFFu;
+    u32 peak;
+    asm volatile("redux.sync.max.u32 %0, %1, 0xffffffff;" : "=r"(peak) : "r"(mag));
+    const float amax = bits_f32(peak);
+    if (peak >= 0x7F800000u) c.dv = bits_f32(0x7FC00000u);
+#else
     const float a = bits_f32(__builtin_bit_cast(u32, v) & 0x7FFFFFFFu);
     const float nbad = wsum(a - a == 0.0f ? 0.0f : 1.0f, s);    /* a count of small integers: exact in any order */
     const float amax = wmax(a, s);                               /* with a NaN in the run the lanes may differ; nbad decides then */
     if (nbad > 0.0f) c.dv = bits_f32(0x7FC00000u);
+#endif
     else if (!(amax < 0x1p-100f)) {
         const float inv = 127.0f / amax;
         float r = rne(v * inv);
@@ -476,7 +486,13 @@ DEV code_t act32_run(float v, u8 *q, int n, int k, int s) {
         c.qi = (int)r;
     }
     q[32 * k + s] = (u8)(i8)c.qi;
+#if defined(DF_SM80) && defined(DF_PACKED)
+    int sum;
+    asm volatile("redux.sync.add.s32 %0, %1, 0xffffffff;" : "=r"(sum) : "r"(c.qi));
+    c.tot = (float)sum;
+#else
     c.tot = wsum((float)c.qi, s);                                /* at most 32 * 127: exact */
+#endif
     if (s == 0) { ((float *)(q + n))[k] = c.dv; ((int *)(q + n + 4 * (n / 32)))[k] = (int)c.tot; }
     return c;
 }
@@ -669,11 +685,23 @@ K_MVD(k_mv_deep, -1) K_MVD(k_mv_q8_deep, 8)
 /* The jobs of a pass whose rows are held as binary32 or BF16 (no pick): warp per (DF_FR rows, DF_FP
    positions), lane = stripe. A term costs the warp DF_FR + DF_FP reads for its 32 products; sum
    DF_FP r + p is row r at position p and the 32 trees go through shared memory. `per`: 32 threads
-   per tile of DF_FR rows (a job's last tile may be short); the tile's warps, one per group of DF_FP
-   positions, follow each other. jobs and pp are those of the pass's first slot. */
+   per tile of DF_FR rows (a job's last tile may be short), one warp per group of DF_FP positions.
+   jobs and pp are those of the pass's first slot. */
 KERNEL k_mvf_b(const df_job *jobs, int njobs, const int *pp, PASS_ARGS) {
+#ifdef DF_PACKED
+    /* Neighboring warps read the same group of positions across row tiles. */
+    const int t = tid(), s = t & 31, warp = t >> 5;
+    const int ng = (nslot + DF_FP - 1) / DF_FP, nt = per >> 5;
+    if (warp >= nt * ng) return;
+    const int base = (warp / (32 * ng)) * 32;
+    const int rows = nt - base >= 32 ? 32 : nt - base;
+    const int local_warp = warp - base * ng;
+    const int pg = local_warp / rows, tw = base + local_warp % rows;
+    const int slot0 = DF_FP * pg;
+#else
     const int t = tid(), s = t & 31, ng = (nslot + DF_FP - 1) / DF_FP, pg = (t >> 5) % ng, slot0 = DF_FP * pg, tw = (t >> 5) / ng;
     if (tw >= per >> 5) return;
+#endif
     int w = tw, j_ = 0;
     while (j_ < njobs) { const int ntl = (jobs[j_].n_out + DF_FR - 1) / DF_FR; if (w < ntl) break; w -= ntl; j_++; }
     if (j_ == njobs) return;
