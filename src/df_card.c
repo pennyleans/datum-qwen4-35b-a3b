@@ -1364,6 +1364,19 @@ int df_card_step(df_card *c, int32_t token, float *logits) {
 
 /* ---- prefill ---- */
 
+/* The selection dot product uses a warp per (position, index head, pool).
+   Bound its launch by the last position of the proposed pass. */
+static int pass_size(const df_model *m, int pos, int n) {
+    if (selects(m, pos + n - 1)) {
+        size_t warps = (size_t)m->idx_heads * (size_t)pools_of(m, pos + n - 1);
+        if (warps) {
+            size_t fit = (0x7FFFFFFFu / 32) / warps;
+            if (fit < (size_t)n) return fit ? (int)fit : 1;
+        }
+    }
+    return n;
+}
+
 int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user) {
     const df_model *m = c->m; const df_dev *g = &c->g;
     int E = m->n_embd, hcd = m->hc * E, flag = 0;
@@ -1377,7 +1390,7 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
         long l0 = c->launches;
         if (c->profile) c->t_last = now();
 #endif
-        n = T - t0 < c->n_slot ? T - t0 : c->n_slot;
+        n = pass_size(m, c->pos, T - t0 < c->n_slot ? T - t0 : c->n_slot);
         w0 = !fn ? n : from > t0 ? from - t0 : 0;
         {   /* the positions' host parts side by side, one copy, then a launch that moves each into its slot */
             int nw = hcd + E + 128 + DF_ST_N, bad = 0, b;    /* b out here: MSVC's OpenMP takes no declaration in the loop */
