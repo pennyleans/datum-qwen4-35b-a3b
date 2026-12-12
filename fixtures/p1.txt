@@ -1,0 +1,287 @@
+/* detfloat scalar reference. Every other backend must reproduce these bytes.
+   Rules: binary32 only; fma by name; one order per reduction; no libm except
+   fmaf and sqrtf, which IEEE 754 rounds correctly. Build with contraction off. */
+#include "df.h"
+#include <math.h>
+#include <string.h>
+
+const int8_t df_kv_iq4nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+
+static float bits_f32(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+
+/* binary16 to binary32, exact, in integers. */
+float df_half_to_f32(uint16_t h) {
+    uint32_t s = (uint32_t)(h >> 15) << 31, e = (h >> 10) & 31, m = h & 1023;
+    if (e == 0) {
+        if (m == 0) return bits_f32(s);
+        e = 1;
+        while (!(m & 1024)) { m <<= 1; e--; }
+        m &= 1023;
+        return bits_f32(s | ((e + 112) << 23) | (m << 13));
+    }
+    if (e == 31) return bits_f32(s | 0x7F800000u | (m << 13));
+    return bits_f32(s | ((e + 112) << 23) | (m << 13));
+}
+
+/* Round to the nearest integer, ties to even, for |v| <= 2^22. Two adds. */
+static float rne(float v) {
+    float t = v + 12582912.0f;
+    return t - 12582912.0f;
+}
+
+/* ---- block decoders ---- */
+
+void df_q4k_scales(const uint8_t *q, int sc[8], int m[8]) {
+    for (int j = 0; j < 4; j++) { sc[j] = q[j] & 63; m[j] = q[j + 4] & 63; }
+    for (int j = 4; j < 8; j++) {
+        sc[j] = (q[j + 4] & 15) | ((q[j - 4] >> 6) << 4);
+        m[j] = (q[j + 4] >> 4) | ((q[j] >> 6) << 4);
+    }
+}
+
+static int iq4xs_ls(const uint8_t *blk, int ib) {
+    uint16_t sh = rd16(blk + 2);
+    const uint8_t *sl = blk + 4;
+    return (((sl[ib / 2] >> (4 * (ib % 2))) & 15) | (((sh >> (2 * ib)) & 3) << 4)) - 32;
+}
+
+/* w = (d * ls) * kv: two multiplies in this order. */
+void df_iq4xs_decode(const uint8_t *blk, float *w) {
+    float d = df_half_to_f32(rd16(blk));
+    const uint8_t *qs = blk + 8;
+    for (int ib = 0; ib < 8; ib++) {
+        float dl = d * (float)iq4xs_ls(blk, ib);
+        for (int j = 0; j < 16; j++) {
+            w[32 * ib + j] = dl * (float)df_kv_iq4nl[qs[16 * ib + j] & 15];
+            w[32 * ib + j + 16] = dl * (float)df_kv_iq4nl[qs[16 * ib + j] >> 4];
+        }
+    }
+}
+
+/* w = fma(d * sc, q, -(dmin * m)). */
+void df_q4k_decode(const uint8_t *blk, float *w) {
+    float d = df_half_to_f32(rd16(blk)), dmin = df_half_to_f32(rd16(blk + 2));
+    const uint8_t *qs = blk + 16;
+    int sc[8], m[8];
+    df_q4k_scales(blk + 4, sc, m);
+    for (int c = 0; c < 4; c++) {
+        float d1 = d * (float)sc[2 * c], m1 = dmin * (float)m[2 * c];
+        float d2 = d * (float)sc[2 * c + 1], m2 = dmin * (float)m[2 * c + 1];
+        for (int l = 0; l < 32; l++) {
+            w[64 * c + l] = fmaf(d1, (float)(qs[32 * c + l] & 15), -m1);
+            w[64 * c + 32 + l] = fmaf(d2, (float)(qs[32 * c + l] >> 4), -m2);
+        }
+    }
+}
+
+/* ---- L-5 activation quantization: one scale per 256 elements ---- */
+
+static void act_quant(const float *x, df_act *a) {
+    for (int b = 0; b < a->n / DF_QK; b++) {
+        const float *xb = x + DF_QK * b;
+        int8_t *qb = a->q + DF_QK * b;
+        float amax = 0.0f;
+        for (int i = 0; i < DF_QK; i++) { float v = fabsf(xb[i]); if (v > amax) amax = v; }
+        if (amax == 0.0f) {
+            a->d[b] = 0.0f;
+            memset(qb, 0, DF_QK);
+        } else {
+            float inv = 127.0f / amax;
+            a->d[b] = amax / 127.0f;
+            for (int i = 0; i < DF_QK; i++) {
+                float r = rne(xb[i] * inv);
+                if (r > 127.0f) r = 127.0f;
+                if (r < -127.0f) r = -127.0f;
+                qb[i] = (int8_t)r;
+            }
+        }
+        for (int s = 0; s < 8; s++) {
+            int32_t t = 0;
+            for (int i = 0; i < 32; i++) t += qb[32 * s + i];
+            a->sub[8 * b + s] = t;
+        }
+    }
+}
+
+/* ---- L-5 exact-block products ---- */
+
+/* y[r] = left fold over blocks b of fma((float)isum, d_w * d_x, acc);
+   isum = sum over the 8 sub-blocks of ls * sum(kv * q), exact in 32 bits. */
+static void iq4xs_exact(const uint8_t *w, int n_in, int n_out, const df_act *a, float *y) {
+    int nb = n_in / DF_QK;
+    for (int r = 0; r < n_out; r++) {
+        float acc = 0.0f;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t *blk = w + (size_t)(r * nb + b) * DF_IQ4XS_BYTES;
+            const uint8_t *qs = blk + 8;
+            const int8_t *q = a->q + DF_QK * b;
+            int32_t isum = 0;
+            for (int ib = 0; ib < 8; ib++) {
+                int32_t s = 0;
+                for (int j = 0; j < 16; j++) {
+                    s += df_kv_iq4nl[qs[16 * ib + j] & 15] * q[32 * ib + j];
+                    s += df_kv_iq4nl[qs[16 * ib + j] >> 4] * q[32 * ib + j + 16];
+                }
+                isum += iq4xs_ls(blk, ib) * s;
+            }
+            acc = fmaf((float)isum, df_half_to_f32(rd16(blk)) * a->d[b], acc);
+        }
+        y[r] = acc;
+    }
+}
+
+/* Per block: acc = fma((float)isum1, d * d_x, acc); acc = fma(-(float)isum2, dmin * d_x, acc);
+   isum1 = sum sc * sum(q4 * q), isum2 = sum m * sum(q). */
+static void q4k_exact(const uint8_t *w, int n_in, int n_out, const df_act *a, float *y) {
+    int nb = n_in / DF_QK;
+    for (int r = 0; r < n_out; r++) {
+        float acc = 0.0f;
+        for (int b = 0; b < nb; b++) {
+            const uint8_t *blk = w + (size_t)(r * nb + b) * DF_Q4K_BYTES;
+            const uint8_t *qs = blk + 16;
+            const int8_t *q = a->q + DF_QK * b;
+            int sc[8], m[8];
+            int32_t isum1 = 0, isum2 = 0;
+            df_q4k_scales(blk + 4, sc, m);
+            for (int c = 0; c < 4; c++) {
+                int32_t s1 = 0, s2 = 0;
+                for (int l = 0; l < 32; l++) {
+                    s1 += (qs[32 * c + l] & 15) * q[64 * c + l];
+                    s2 += (qs[32 * c + l] >> 4) * q[64 * c + 32 + l];
+                }
+                isum1 += sc[2 * c] * s1 + sc[2 * c + 1] * s2;
+            }
+            for (int s = 0; s < 8; s++) isum2 += m[s] * a->sub[8 * b + s];
+            float dx = a->d[b];
+            acc = fmaf((float)isum1, df_half_to_f32(rd16(blk)) * dx, acc);
+            acc = fmaf(-(float)isum2, df_half_to_f32(rd16(blk + 2)) * dx, acc);
+        }
+        y[r] = acc;
+    }
+}
+
+/* ---- L-4 ordered float products: left fold over k ascending ---- */
+
+static void iq4xs_float(const uint8_t *w, int n_in, int n_out, const float *x, float *y) {
+    int nb = n_in / DF_QK;
+    float t[DF_QK];
+    for (int r = 0; r < n_out; r++) {
+        float acc = 0.0f;
+        for (int b = 0; b < nb; b++) {
+            df_iq4xs_decode(w + (size_t)(r * nb + b) * DF_IQ4XS_BYTES, t);
+            for (int k = 0; k < DF_QK; k++) acc = fmaf(t[k], x[DF_QK * b + k], acc);
+        }
+        y[r] = acc;
+    }
+}
+
+static void q4k_float(const uint8_t *w, int n_in, int n_out, const float *x, float *y) {
+    int nb = n_in / DF_QK;
+    float t[DF_QK];
+    for (int r = 0; r < n_out; r++) {
+        float acc = 0.0f;
+        for (int b = 0; b < nb; b++) {
+            df_q4k_decode(w + (size_t)(r * nb + b) * DF_Q4K_BYTES, t);
+            for (int k = 0; k < DF_QK; k++) acc = fmaf(t[k], x[DF_QK * b + k], acc);
+        }
+        y[r] = acc;
+    }
+}
+
+static void bf16_matvec(const uint16_t *w, int n_in, int n_out, const float *x, float *y) {
+    for (int r = 0; r < n_out; r++) {
+        float acc = 0.0f;
+        for (int k = 0; k < n_in; k++)
+            acc = fmaf(bits_f32((uint32_t)w[(size_t)r * n_in + k] << 16), x[k], acc);
+        y[r] = acc;
+    }
+}
+
+static void f32_matvec(const float *w, int n_in, int n_out, const float *x, float *y) {
+    for (int r = 0; r < n_out; r++) {
+        float acc = 0.0f;
+        for (int k = 0; k < n_in; k++) acc = fmaf(w[(size_t)r * n_in + k], x[k], acc);
+        y[r] = acc;
+    }
+}
+
+/* ---- L-4 standalone sums: 16 stripes, then a fixed tree ---- */
+
+static float tree16(float *s) {
+    for (int j = 0; j < 8; j++) s[j] = s[j] + s[j + 8];
+    for (int j = 0; j < 4; j++) s[j] = s[j] + s[j + 4];
+    for (int j = 0; j < 2; j++) s[j] = s[j] + s[j + 2];
+    return s[0] + s[1];
+}
+
+static float sum(const float *x, int n) {
+    float s[16] = {0};
+    for (int i = 0; i < n; i++) s[i & 15] = s[i & 15] + x[i];
+    return tree16(s);
+}
+
+static float sumsq(const float *x, int n) {
+    float s[16] = {0};
+    for (int i = 0; i < n; i++) s[i & 15] = fmaf(x[i], x[i], s[i & 15]);
+    return tree16(s);
+}
+
+static void rmsnorm(const float *x, const float *g, int n, float eps, float *y) {
+    float r = 1.0f / sqrtf(sumsq(x, n) / (float)n + eps);
+    for (int i = 0; i < n; i++) y[i] = (x[i] * r) * g[i];
+}
+
+/* ---- L-6 exp: one algorithm, binary32 only ---- */
+
+float df_exp1(float x) {
+    if (!(x > -104.0f)) return x != x ? x : 0.0f;
+    if (x >= 89.0f) return bits_f32(0x7F800000u);
+    float kf = rne(x * 0x1.715476p+0f);            /* log2(e) */
+    float r = fmaf(kf, -0x1.63p-1f, x);            /* ln 2, high part */
+    r = fmaf(kf, 0x1.bd0106p-13f, r);              /* ln 2, low part */
+    float p = 0x1.a0d2cep-13f;
+    p = fmaf(p, r, 0x1.6e879cp-10f);
+    p = fmaf(p, r, 0x1.111210p-7f);
+    p = fmaf(p, r, 0x1.555382p-5f);
+    p = fmaf(p, r, 0x1.555554p-3f);
+    p = fmaf(p, r, 0x1p-1f);
+    p = fmaf(p, r * r, r);
+    p = p + 1.0f;
+    int k = (int)kf;
+    int k1 = ((k + 256) >> 1) - 128, k2 = k - k1;
+    return (p * bits_f32((uint32_t)(k1 + 127) << 23)) * bits_f32((uint32_t)(k2 + 127) << 23);
+}
+
+static void expv(const float *x, int n, float *y) {
+    for (int i = 0; i < n; i++) y[i] = df_exp1(x[i]);
+}
+
+static void softmax(const float *x, int n, float *y) {
+    float m = x[0];
+    for (int i = 1; i < n; i++) if (x[i] > m) m = x[i];
+    for (int i = 0; i < n; i++) y[i] = df_exp1(x[i] - m);
+    float s = sum(y, n);
+    for (int i = 0; i < n; i++) y[i] = y[i] / s;
+}
+
+/* ---- L-7 top-k: larger value first, then lower index ---- */
+
+static void topk(const float *x, int n, int k, int32_t *idx) {
+    int have = 0;
+    for (int i = 0; i < n; i++) {
+        int p = have;
+        while (p > 0 && x[idx[p - 1]] < x[i]) p--;
+        if (p >= k) continue;
+        int last = have < k ? have : k - 1;
+        for (int j = last; j > p; j--) idx[j] = idx[j - 1];
+        idx[p] = i;
+        if (have < k) have++;
+    }
+}
+
+const df_kernels df_ref = {"ref", act_quant, iq4xs_exact, q4k_exact, iq4xs_float, q4k_float,
+                           bf16_matvec, f32_matvec, sum, sumsq, rmsnorm, expv, softmax, topk};
+
+
+Explain what this file does.

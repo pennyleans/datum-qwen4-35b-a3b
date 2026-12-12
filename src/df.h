@@ -1,0 +1,104 @@
+/* detfloat: kernels under the arithmetic law (LAW.md). C17, little-endian, binary32. */
+#ifndef DF_H
+#define DF_H
+#include <stddef.h>
+#include <stdint.h>
+
+#define DF_QK 256            /* elements in one weight block and one activation block */
+#define DF_IQ4XS_BYTES 136
+#define DF_Q4K_BYTES 144
+#define DF_Q5K_BYTES 176
+#define DF_Q6K_BYTES 210
+
+/* Activations quantized by L-5: one scale per 256 elements. */
+typedef struct {
+    int n;                   /* elements, a multiple of 256 */
+    int8_t *q;               /* n codes in [-127, 127] */
+    float *d;                /* n/256 scales */
+    int32_t *sub;            /* n/32 sums of q over each 32 elements */
+} df_act;
+
+/* L-5, edition 2: activations as 8-bit codes with one scale per 32 elements, and the exact integer
+ * product of a coded tensor against them (df_ref.c has the definition). */
+typedef struct {
+    int n;                   /* elements, a multiple of 32 */
+    int8_t *q;               /* n codes in [-127, 127] */
+    float *d;                /* n/32 scales */
+    int32_t *sub;            /* n/32 sums of q over each 32 elements */
+} df_act32;
+void df_act32_quant(const float *x, df_act32 *a);
+/* L-5, edition 3 (draft): a scale m * 2^h in quarter steps per 32 elements (a->d[k] holds 4 h + m - 4;
+ * returned: the vector's largest h), and the product as one 64-bit integer per output. */
+int df_act3_quant(const float *x, df_act32 *a);
+void df_int3_matvec(int type, const uint8_t *w, int n_in, int n_out, const df_act32 *a, int G, float *y);
+int df_row_unit3(int type, const uint8_t *row, int n_in, int16_t *W);
+int df_int_covers(int type, int n_in);     /* the rows of this coded type are whole blocks */
+int df_int_block(int type, const uint8_t *blk, const int8_t *q, const int32_t *sub, int32_t s32[8], int32_t m32[8], float *d, float *dmin);
+void df_int_matvec(int type, const uint8_t *w, int n_in, int n_out, const df_act32 *a, float *y);
+
+/* One set of kernels. Every backend fills the same table and must give the same bytes. */
+typedef struct {
+    const char *name;
+    void (*act_quant)(const float *x, df_act *a);
+    void (*iq4xs_exact)(const uint8_t *w, int n_in, int n_out, const df_act *a, float *y);
+    void (*q4k_exact)(const uint8_t *w, int n_in, int n_out, const df_act *a, float *y);
+    void (*iq4xs_float)(const uint8_t *w, int n_in, int n_out, const float *x, float *y);
+    void (*q4k_float)(const uint8_t *w, int n_in, int n_out, const float *x, float *y);
+    void (*bf16_matvec)(const uint16_t *w, int n_in, int n_out, const float *x, float *y);
+    void (*f32_matvec)(const float *w, int n_in, int n_out, const float *x, float *y);
+    float (*sum)(const float *x, int n);
+    float (*sumsq)(const float *x, int n);
+    void (*rmsnorm)(const float *x, const float *g, int n, float eps, float *y);
+    void (*exp)(const float *x, int n, float *y);
+    void (*softmax)(const float *x, int n, float *y);
+    void (*topk)(const float *x, int n, int k, int32_t *idx);
+    /* y = W x for any storage type (GGUF type id), float form of L-5: rows of n_in, each the L-4 dot */
+    void (*matvec)(int type, const void *w, int n_in, int n_out, const float *x, float *y);
+    /* the L-4 reduction: 32 interleaved stripes folded with fma, then the fixed tree */
+    float (*dot)(const float *a, const float *b, int n);
+    /* L-5 edition 2: codes and scales per 32 elements; y = W x for a coded type in the exact form */
+    void (*act32)(const float *x, df_act32 *a);
+    void (*int_matvec)(int type, const uint8_t *w, int n_in, int n_out, const df_act32 *a, float *y);
+} df_kernels;
+
+extern const df_kernels df_ref;
+#ifdef DF_AVX2
+extern const df_kernels df_avx2;
+#endif
+#ifdef DF_NEON
+extern const df_kernels df_neon;
+#endif
+#ifdef DF_CUDA   /* df_cuda.c: PTX through the driver, or the CPU emulation with DF_EMU */
+extern const df_kernels df_cuda;
+int df_cuda_open(const char *ptx_path, char *name, int cap, uint8_t ptx_sha[32]);
+void df_cuda_exp_bits(uint32_t base, int n, float *y);
+#endif
+
+/* Shared scalar parts (df_ref.c). */
+float df_half_to_f32(uint16_t h);
+float df_exp1(float x);
+#define DF_STRIPES 32
+float df_tree32(float *p);      /* p[j] += p[j + h] for h = 16, 8, 4, 2, 1; returns p[0]; overwrites p */
+void df_iq4xs_decode(const uint8_t *blk, float *w256);
+void df_q4k_decode(const uint8_t *blk, float *w256);
+void df_q4k_scales(const uint8_t *scales, int sc[8], int m[8]);
+void df_q5k_decode(const uint8_t *blk, float *w256);
+void df_q6k_decode(const uint8_t *blk, float *w256);
+void df_q8_decode(const uint8_t *blk, float *w32);
+void df_row_decode(int type, const uint8_t *row, int n, float *w);
+size_t df_row_bytes(int type, int n);
+
+/* df_math.c, df_trig.c: L-6 functions */
+float df_sigmoid1(float x);
+float df_silu1(float x);
+float df_log1p01(float t);
+float df_softplus1(float x);
+float df_signed_sqrt1(float s, float floor_);
+int df_sincos(float x, float *s, float *c);   /* nonzero = refused */
+extern const int8_t df_kv_iq4nl[16];
+
+/* sha256.c */
+void df_sha256(const void *data, size_t n, uint8_t out[32]);
+void df_merkle_root(const uint8_t *leaves, size_t n, uint8_t out[32]);
+void df_hex(const uint8_t *b, int n, char *s);
+#endif

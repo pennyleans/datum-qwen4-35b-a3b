@@ -1,0 +1,67 @@
+/* Qwen4 forward pass on an NVIDIA card under the arithmetic law: the same bytes as df_step.
+ * Weights, caches and every intermediate stay on the card; a step queues its launches and waits
+ * once. The device code is ptx/df_fwd.ptx, loaded through the driver library with no toolkit.
+ * df_card_prefill feeds many positions layer by layer, several positions in each launch: every
+ * position runs the code a step runs, so the bytes are those of the steps for any pass size. */
+#ifndef DF_CARD_H
+#define DF_CARD_H
+#include "df_model.h"
+#include <stdio.h>
+
+typedef struct df_card df_card;
+
+/* Uploads the weights of m. Refuses (message on stderr, exit 3) on any driver error. */
+df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *name, int cap, uint8_t ptx_sha[32]);
+void df_card_free(df_card *c);
+/* A buffer of n_vocab floats to pass to df_card_step as logits: page-locked where the driver gives
+ * it, so the copy out is faster into it. It belongs to the card. */
+float *df_card_logits(df_card *c);
+
+/* Before df_card_new. block: threads per block of the large product launches (a multiple of 32
+ * up to 1024; 64 unless set); block_wide: the same for the other launches; block_deep: the same
+ * for the few-row launches (k_mv_deep), where small blocks spread the few warps over more of the card. f32_down: the hyper-connection down weights are held on the card as the
+ * binary32 values the decoder gives, so the product reads them with no decode. Same bytes out
+ * either way. par: in a recorded step, the launches of one stage do not wait for each other.
+ * fuse (0 unless set): in a step a kernel that writes a vector writes its L-5 codes too, so the step
+ * has a launch fewer: 1 the mixer's norm, 2 its down product, 4 its up product, or a sum of these.
+ * Same bytes out either way.
+ * Nonzero on a bad block size. */
+int df_card_options(int block, int block_wide, int block_deep, int f32_down, int par, int fuse);
+/* Before df_card_new: the positions one prefill pass can hold (1 unless set; up to 1024). Each
+ * takes card memory for its buffers (about 2 MB on the 35B model). Nonzero on a bad count. */
+int df_card_slots(int n);
+/* Before df_card_new: 1 (the default) lets a prefill pass run its coded products on the integer
+ * tensor cores where the card has them (sm_80 on, with ptx/df_fwd80.ptx beside the PTX file); 0
+ * keeps a warp per (output, position). The bytes are the same. */
+/* 1: the expert tensors are stored place by place on the card (same bytes out). Before df_card_new. */
+int df_card_place(int on);
+int df_card_regs(int n);    /* a measurement: the most registers a thread of the tensor-core module may take (0: the driver's choice) */
+int df_card_tensor(int on);
+/* Whether the tensor-core kernels are loaded; then sha is the SHA-256 of their PTX. */
+int df_card_tensor_on(const df_card *c, uint8_t sha[32]);
+
+/* One token, as df_step. Nonzero on refusal. */
+int df_card_step(df_card *c, int32_t token, float *logits);
+/* T tokens, as df_prefill: layer by layer, up to the set number of positions in a pass. The bytes
+ * are those of T calls of df_card_step. fn, if not NULL, receives the logits of each fed position
+ * from index `from` on, in ascending order. Nonzero on refusal. */
+int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user);
+
+/* Called with the residual streams [hc * n_embd] of a position after every layer (costs one wait
+ * per layer; in a prefill pass the positions of a layer come in ascending order). */
+typedef void (*df_layer_fn)(void *user, int pos, int layer, const float *res, int n);
+void df_card_trace(df_card *c, df_layer_fn fn, void *user);
+
+/* With profiling on, every group of launches is waited for and timed. */
+void df_card_profile(df_card *c, int on);
+/* Graph: the launches of a step are recorded once (per shape of step) and replayed with one
+ * driver call. Traced steps and profiled steps stay queued.
+ * Nonzero when the driver library has no graph entry points. Same kernels, same bytes.
+ * Kernel times: every launch is waited for and timed alone, by kind.
+ * Dry: every launch runs an empty kernel (p_nop of the probe PTX) with the real grid, so a step
+ * costs what its launches cost and computes nothing. Nonzero when not available. */
+int df_card_graph(df_card *c, int on);
+void df_card_kernel_times(df_card *c, int on);
+int df_card_dry(df_card *c, const char *probe_ptx);
+void df_card_report(const df_card *c, FILE *f);
+#endif

@@ -1,0 +1,170 @@
+#!/bin/sh
+# One command: build with the local C compiler, run, and compare with the pinned digests (DIGESTS).
+#   1. the 11 kernels on the fixtures                                  (seconds, any machine)
+#   2. the forward pass on the small synthetic model                   (needs tiny.gguf, see below)
+#   3. the same on this machine's NVIDIA card, from the committed PTX  (when the driver library is present)
+#   4. the real model, when its two files are given: the tokenizer, the CPU, then the card
+# usage: sh check.sh [MODEL.gguf TABLE.gguf_file]
+# Environment: CC (compiler), OUT (work directory, default a temporary one), THREADS (default: all),
+#   TINY (another path for the small model fixtures/tiny.gguf; when neither exists tools/make_tiny.py writes it,
+#   which needs python3 with numpy and gguf), CARD=0 skips the card, CARD=1 requires it.
+# Prints PASS, SKIP or FAIL per step and writes OUT/receipt.json. Exit status 0 only when no step failed.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+out=${OUT:-${TMPDIR:-/tmp}/detfloat-check}
+mkdir -p "$out"
+pin() { awk -v k="$1" '$1 == k {print $2}' "$here/DIGESTS"; }
+fail=0
+note() { echo "$1: $2"; [ "$1" = FAIL ] && fail=1; return 0; }
+
+cc=${CC:-}
+[ -n "$cc" ] || for c in gcc clang cc; do command -v $c >/dev/null 2>&1 && { cc=$c; break; }; done
+[ -n "$cc" ] || { echo "FAIL: no C compiler (set CC)"; exit 1; }
+arch=$(uname -m); os=$(uname -s)
+be=ref; fl=""; extra=""
+case "$arch" in
+    x86_64|amd64)
+        if grep -qw avx2 /proc/cpuinfo 2>/dev/null && grep -qw fma /proc/cpuinfo 2>/dev/null ||
+           sysctl -n machdep.cpu.leaf7_features 2>/dev/null | grep -qw AVX2; then
+            be=avx2; fl="-mavx2 -mfma -DDF_AVX2"; extra="$here/src/df_avx2.c"
+        fi ;;
+    aarch64|arm64) be=neon; fl="-DDF_NEON"; extra="$here/src/df_neon.c" ;;
+esac
+omp=""; echo 'int main(void){return 0;}' > "$out/omp.c"
+$cc -fopenmp "$out/omp.c" -o "$out/omp" 2>/dev/null && omp="-fopenmp"
+threads=${THREADS:-$( (getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu || echo 1) 2>/dev/null | head -1)}
+[ -n "$omp" ] || threads=1
+base="-std=c17 -ffp-contract=off -O2 -I$here/src"
+core="$here/src/df_ref.c $here/src/sha256.c"
+fwd="$here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $core"
+ccv=$($cc --version 2>/dev/null | head -1 | tr -d '"\\')
+echo "compiler $ccv; $os $arch; backends ref${extra:+ and $be}; $threads thread(s)"
+sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'; }
+
+# ---- 1. kernels ----
+: > "$out/kernels.txt"
+kern_ok=1
+for b in ref $be; do
+    [ "$b" = ref ] && { f=""; e=""; } || { f=$fl; e=$extra; }
+    [ "$b" = ref ] || [ -n "$extra" ] || continue
+    $cc $base $f $core "$here/src/m1.c" $e -lm -o "$out/m1-$b"
+    "$out/m1-$b" "$here/fixtures" $b | sed 1d > "$out/m1-$b.txt"
+    while read -r k d; do
+        [ "$d" = "$(pin "$k")" ] || { note FAIL "kernel $k ($b) gave $d, pinned $(pin "$k")"; kern_ok=0; }
+    done < "$out/m1-$b.txt"
+    [ "$(wc -l < "$out/m1-$b.txt")" -eq 11 ] || { note FAIL "backend $b printed $(wc -l < "$out/m1-$b.txt") kernel digests, not 11"; kern_ok=0; }
+    cp "$out/m1-$b.txt" "$out/kernels.txt"
+done
+[ $kern_ok = 1 ] && note PASS "11 kernels equal the pinned digests (ref${extra:+, $be})"
+
+# ---- 2. synthetic model ----
+$cc $base $fl $omp "$here/src/m2.c" $fwd $extra -lm -o "$out/m2"
+tiny=${TINY:-$here/fixtures/tiny.gguf}
+if [ ! -f "$tiny" ] && python3 -c "import numpy, gguf" 2>/dev/null; then
+    python3 "$here/tools/make_tiny.py" "$out/tiny.gguf" 1 > /dev/null && tiny=$out/tiny.gguf
+fi
+tiny_logits=""; tiny_sha=""
+if [ -f "$tiny" ]; then
+    tiny_sha=$(sum "$tiny")
+    if [ "$tiny_sha" != "$(pin tiny_file)" ]; then
+        note SKIP "synthetic model: $tiny is not the pinned file ($tiny_sha); take tiny.gguf from the release"
+    else
+        ok=1
+        for b in ref $be; do
+            [ "$b" = ref ] || [ -n "$extra" ] || continue
+            d=$("$out/m2" --backend $b --threads 1 --ids "$here/fixtures/tiny.ids" "$tiny" | awk '/^logits digest/ {print $3}')
+            [ "$d" = "$(pin tiny_logits)" ] || { note FAIL "synthetic model ($b) gave $d, pinned $(pin tiny_logits)"; ok=0; }
+            tiny_logits=$d
+        done
+        d=$("$out/m2" --backend $be --threads $threads --prefill --ids "$here/fixtures/tiny.ids" "$tiny" | awk '/^logits digest/ {print $3}')
+        [ "$d" = "$(pin tiny_logits)" ] || { note FAIL "synthetic model, prompt fed layer by layer, gave $d"; ok=0; }
+        [ $ok = 1 ] && note PASS "synthetic model: logits digest $tiny_logits (token by token and layer by layer)"
+    fi
+else
+    note SKIP "synthetic model: no tiny.gguf (take it from the release, or install numpy and gguf for python3)"
+fi
+
+# ---- 3. card ----
+card=${CARD:-auto}; lib=""
+for l in /usr/lib/wsl/lib/libcuda.so.1 /usr/lib/x86_64-linux-gnu/libcuda.so.1 /usr/lib64/libcuda.so.1; do [ -e "$l" ] && lib=$l; done
+[ "$card" = auto ] && { [ -n "$lib" ] && card=1 || card=0; }
+ptx=$here/ptx/df_fwd.ptx
+ptx_sha=$(sum "$ptx"); device=""; card_logits=""; card_root=""
+[ "$ptx_sha" = "$(pin ptx_fwd)" ] || note FAIL "ptx/df_fwd.ptx is $ptx_sha, pinned $(pin ptx_fwd)"
+[ "$(sum "$here/ptx/df_fwd80.ptx")" = "$(pin ptx_fwd80)" ] || note FAIL "ptx/df_fwd80.ptx is $(sum "$here/ptx/df_fwd80.ptx"), pinned $(pin ptx_fwd80)"
+if [ "$card" = 1 ] && [ -z "$lib" ]; then
+    note FAIL "CARD=1 and no NVIDIA driver library on this machine"
+elif [ "$card" = 1 ]; then
+    $cc $base $fl $omp -DDF_CUDA "$here/src/m3.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/m3"
+    if [ -n "$tiny_logits" ]; then
+        "$out/m3" --ptx "$ptx" --ids "$here/fixtures/tiny.ids" --grid --check ref "$tiny" > "$out/card-tiny.log" 2>&1 || true
+        device=$(awk '/^device / {sub(/^device /, ""); sub(/, ptx .*/, ""); print; exit}' "$out/card-tiny.log" | tr -d '"\\')
+        card_logits=$(awk '/^logits digest/ {print $3}' "$out/card-tiny.log")
+        card_root=$(awk '/^grid root/ {print $3}' "$out/card-tiny.log")
+        if grep -q "^check: the card's bytes equal the CPU's" "$out/card-tiny.log" &&
+           [ "$card_logits" = "$(pin tiny_logits)" ] && [ "$card_root" = "$(pin tiny_root)" ]; then
+            note PASS "card ($device): synthetic model equal to the CPU at every (position, layer); grid root $card_root"
+        else
+            tail -5 "$out/card-tiny.log"; note FAIL "card: synthetic model differs (log: $out/card-tiny.log)"
+        fi
+    else
+        note SKIP "card: synthetic model not run (no tiny.gguf)"
+    fi
+else
+    note SKIP "card: no NVIDIA driver library on this machine"
+fi
+
+# ---- 4. real model ----
+model_sha=""; table_sha=""; model_logits=""; model_card=""; tok_ids=""; tok_bytes=""
+if [ $# -ge 2 ]; then
+    echo "hashing $1 and $2 (about 42 GB; minutes)"
+    model_sha=$(sum "$1"); table_sha=$(sum "$2")
+    if [ "$model_sha" != "$(pin model_file)" ] || [ "$table_sha" != "$(pin table_file)" ]; then
+        note FAIL "model files are not the pinned ones: $model_sha, $table_sha"
+    else
+        # text in: the ids of every case of fixtures/tok.cases (control tokens off, then on), and the bytes of every token
+        $cc -std=c17 -O2 -I"$here/src" "$here/src/df_tok.c" "$here/src/df_gguf.c" "$here/src/tok.c" -o "$out/tok"
+        [ "$(sum "$here/fixtures/tok.cases")" = "$(pin tok_cases)" ] || note FAIL "fixtures/tok.cases is not the pinned file"
+        { "$out/tok" "$1" cases "$here/fixtures/tok.cases" 0 0 && "$out/tok" "$1" cases "$here/fixtures/tok.cases" 0 1; } > "$out/tok-ids.txt" || note FAIL "tokenizer refused the model file"
+        "$out/tok" "$1" pieces 1 > "$out/tok-bytes.txt" || true
+        tok_ids=$(sum "$out/tok-ids.txt"); tok_bytes=$(sum "$out/tok-bytes.txt")
+        if [ -z "$(pin tok_ids)" ]; then note SKIP "tokenizer: no pinned digest yet; this run gave ids $tok_ids, bytes $tok_bytes"
+        elif [ "$tok_ids" = "$(pin tok_ids)" ] && [ "$tok_bytes" = "$(pin tok_bytes)" ]; then note PASS "tokenizer: $(wc -l < "$out/tok-ids.txt" | tr -d ' ') text encodings (every case with control tokens off, then on) and $(wc -l < "$out/tok-bytes.txt" | tr -d ' ') tokens to bytes equal the pinned digests"
+        else note FAIL "tokenizer gave ids $tok_ids, bytes $tok_bytes; pinned $(pin tok_ids), $(pin tok_bytes)"; fi
+        # the chat layout: the pinned question through ask.sh gives the ids of the model file's template rendered by jinja2 and tokenized by stock
+        ask_ids=$(OUT="$out/ask" CC=$cc sh "$here/ask.sh" -p "$1" "$(cat "$here/fixtures/model.txt")" 2>/dev/null || true)
+        [ "$ask_ids" = "$(cat "$here/fixtures/ask.ids")" ] && note PASS "chat layout: the pinned question gives the pinned $(wc -w < "$here/fixtures/ask.ids" | tr -d ' ') prompt ids" ||
+            note FAIL "chat layout: ask.sh -p gave '$ask_ids'"
+        model_logits=$("$out/m2" --backend $be --threads $threads --ids "$here/fixtures/model.ids" --greedy 27 "$1" "$2" | tee "$out/model-cpu.log" | awk '/^logits digest/ {print $3}')
+        if [ -z "$(pin model_logits)" ]; then note SKIP "real model on the CPU ($be): no pinned edition 2 digest yet; this run gave $model_logits"
+        elif [ "$model_logits" = "$(pin model_logits)" ]; then note PASS "real model on the CPU ($be): logits digest $model_logits"
+        else note FAIL "real model on the CPU gave $model_logits, pinned $(pin model_logits)"; fi
+        if [ "$card" = 1 ] && [ -n "$lib" ]; then
+            "$out/m3" --ptx "$ptx" --ids "$here/fixtures/model.ids" --greedy 27 "$1" "$2" > "$out/model-card.log" 2>&1 || true
+            model_card=$(awk '/^logits digest/ {print $3}' "$out/model-card.log")
+            [ -n "$device" ] || device=$(awk '/^device / {sub(/^device /, ""); sub(/, ptx .*/, ""); print; exit}' "$out/model-card.log" | tr -d '"\\')
+            if [ -n "$model_card" ] && [ "$model_card" = "$model_logits" ] && [ -z "$(pin model_logits)" ]; then
+                note SKIP "real model on the card ($device): equal to this machine's CPU ($model_card), no pinned edition 2 digest yet; $(grep '^card time' "$out/model-card.log")"
+            elif [ -n "$model_card" ] && [ "$model_card" = "$(pin model_logits)" ]; then note PASS "real model on the card ($device): logits digest $model_card; $(grep '^card time' "$out/model-card.log")"
+            else tail -5 "$out/model-card.log"; note FAIL "real model on the card gave $model_card; the CPU gave $model_logits, pinned $(pin model_logits)"; fi
+        fi
+    fi
+elif [ $# -eq 1 ]; then
+    note FAIL "the real model is two files: MODEL.gguf and its n-gram table"
+fi
+
+# ---- receipt ----
+[ $fail = 0 ] && res=PASS || res=FAIL
+commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/null || echo "")   # an archive of the tree may carry its commit in a file COMMIT
+{
+    printf '{\n "format": "detfloat-receipt-1",\n "result": "%s",\n "source_commit": "%s",\n' "$res" "$commit"
+    printf ' "machine": {"os": "%s", "arch": "%s", "compiler": "%s", "backend": "%s", "threads": %s},\n' "$os" "$arch" "$ccv" "$be" "$threads"
+    printf ' "kernels": {'; awk '{printf "%s\"%s\": \"%s\"", (NR > 1 ? ", " : ""), $1, $2}' "$out/kernels.txt"; printf '},\n'
+    printf ' "synthetic": {"file_sha256": "%s", "logits": "%s"},\n' "$tiny_sha" "$tiny_logits"
+    printf ' "card": {"device": "%s", "ptx_sha256": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "model_logits": "%s"},\n' "$device" "$ptx_sha" "$card_logits" "$card_root" "$model_card"
+    printf ' "tokenizer": {"cases_sha256": "%s", "ids": "%s", "bytes": "%s"},\n' "$(pin tok_cases)" "$tok_ids" "$tok_bytes"
+    printf ' "model": {"file_sha256": "%s", "table_sha256": "%s", "logits": "%s"}\n}\n' "$model_sha" "$table_sha" "$model_logits"
+} > "$out/receipt.json"
+echo "receipt $out/receipt.json"
+echo "$res"
+[ $fail = 0 ]

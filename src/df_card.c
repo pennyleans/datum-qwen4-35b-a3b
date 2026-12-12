@@ -1,0 +1,1303 @@
+/* Card forward pass, host side. See df_card.h. The driver glue is df_cuda.c, included here so
+ * the build has one file that talks to the driver. With -DDF_EMU the kernels run on the CPU
+ * (df_fwd_emu.cpp). The order of operations is that of df_model.c, launch for launch.
+ *
+ * Slots. Everything that belongs to one position of a launch (its buffers, the df_dev that points
+ * at them, its job tables, its step integers) is one stretch of card memory, a slot, with the same
+ * layout in every slot. A step runs the kernels on slot 0. A prefill pass runs each kernel's twin
+ * (name_b) over up to n_slot positions, position b in slot b: the twin finds a position's slot from
+ * its thread index and runs the step kernel's body there. One schedule serves both. */
+#define DF_CARD 1
+#ifndef DF_EMU
+#define DF_GRAPH 1
+#endif
+#include "df_cuda.c"
+#include "df_card.h"
+#include "df_fwd.h"
+#include <math.h>
+#include <stddef.h>
+#include <time.h>
+
+static unsigned BXF = 64;   /* threads per block of the large products: a multiple of 32, so warps are whole */
+static unsigned BXW = 256;  /* threads per block of the other launches */
+static unsigned BXD = 256;  /* threads per block of the few-row launches (k_mv_deep) */
+enum { BXP = 256 };         /* threads per block of a prefill pass's launches (measured on the 3090 Ti: the binary32 products of the n-gram layer run at their least time, 45 against 77 ms) */
+static int opt_f32_down;    /* hyper-connection down weights held decoded (binary32) on the card */
+static int opt_par;         /* launches of one stage as graph nodes that do not wait for each other */
+#ifdef DF_ED3
+static int opt_place = 0;   /* edition 3 takes a row's runs in ascending order: block by block is what lies next */
+#else
+static int opt_place = 1;
+#endif
+static int opt_regs;        /* a measurement: a cap on the registers of the tensor-core module (df_card_regs) */
+/* the experts' gate and up tensors go up place by place (iq4_hd in df_fwd.cu): what a pass's tile kernels read next lies next */
+static int opt_fuse;        /* in a step the kernel that writes a vector writes its L-5 codes too: 1 the mixer's norm, 2 its down product, 4 its up product */
+static int opt_slots = 1;   /* positions a prefill pass can hold */
+static int opt_tensor = 1;  /* a prefill pass runs its coded products on the integer tensor cores (_m kernels) where the card has them */
+#ifdef DF_EMU
+void *df_fwd_emu_lookup(const char *name);
+void df_fwd_emu_launch(void *fn, unsigned threads, unsigned bx, void **params);
+static void *kfn(const char *n) { void *f = df_fwd_emu_lookup(n); if (!f) refuse(n, 0); return f; }
+static void *kfn_m(const char *n) { return opt_tensor ? kfn(n) : NULL; }
+static void go(void *fn, size_t threads, unsigned bx, void **p) { df_fwd_emu_launch(fn, (unsigned)((threads + bx - 1) / bx * bx), bx, p); }
+static void wait_all(void) {}
+static int fits(void *fn, void **p) { (void)fn; (void)p; return 1; }
+#else
+static void *fwd_mod, *fwd80_mod;     /* fwd80_mod: the tensor-core kernels (ptx/df_fwd80.ptx), on a card from sm_80 on */
+static void *kfn(const char *n) { return function_in(fwd_mod, n); }
+static void *kfn_m(const char *n) { return fwd80_mod ? function_in(fwd80_mod, n) : NULL; }
+static void go(void *fn, size_t threads, unsigned bx, void **p) { launch_q(fn, (unsigned)((threads + bx - 1) / bx), bx, p); }
+static void wait_all(void) { cu_wait(); }
+/* Whether the driver takes a kernel in blocks of 1024 threads (it refuses a block whose threads need
+   more than 65,536 registers together: error 701). p: arguments with which a thread does nothing. */
+static int fits(void *fn, void **p) {
+    int r = cu.launch(fn, 1, 1, 1, 1024, 1, 1, 0, NULL, p, NULL);
+    if (r == 701) return 0;
+    if (r) refuse("cuLaunchKernel", r);
+    cu_wait();
+    return 1;
+}
+#endif
+
+typedef struct { void *f, *b, *m; const unsigned *bx; int bar; } kern;   /* a kernel, its prefill twin, its tensor-core form if it has one, its threads per block; bar: the driver takes it in blocks of 32 warps */
+static const unsigned BX32W = 1024;
+typedef struct { cu_ptr jobs; int n, rows; const char *tag; int deep; int fam; int qw; int tiles, m_ok, riders; cu_ptr rjobs; int rrows, ftiles; } stage_t;
+/* fam: the storage family of all its jobs, or -1; qw: warps of its k_act32 launch; tiles: 16-row tiles
+   of its jobs; m_ok: a tensor-core launch can take its coded jobs; riders: the jobs that launch cannot take
+   (rows held as binary32), again as a table of their own at rjobs, rrows rows */
+typedef struct { stage_t s[5]; int n; } stages_t;       /* a stage as one launch per storage family */
+typedef struct {
+    stage_t down[2], up[2], attn_out, ffn_exp, ffn_down, ple_in;
+    stages_t attn_in, ffn_in;
+    int down_qk8;                                  /* ffn_down: experts in a 4 or 5 bit K type, the shared expert in Q8_0 */
+    int ffn_m;                                     /* a pass can take the experts' products on the tensor cores, pairs grouped by expert */
+    cu_ptr L, hc_norm[2];
+} clayer;
+enum { GTIERS = 16 };       /* 4 tiers of kept cells (steps that keep every cell), then tiers of visible pools (steps that select) */
+enum { P_IO, P_HC, P_LINEAR, P_SPARSE, P_SELECT, P_FFN, P_NGRAM, P_HEAD, P_N };
+static const char *const prof_name[P_N] = {"copy in and out", "hyper-connection", "linear attention", "sparse attention",
+                                           "sparse selection", "FFN", "n-gram layer", "head"};
+
+struct df_card {
+    const df_model *m;
+    int n_ctx, pos, bad, profile;
+    int32_t *tok;
+    float *host, *logits, *trace_buf;              /* host and logits: page-locked where the driver gives it */
+    float *host_all; cu_ptr stage;                 /* a pass: the host parts of its positions side by side, and their place on the card */
+    float rope[128]; int rope_pos, rope_bad;       /* RoPE tables of position rope_pos (-1: none) */
+    df_dev g;
+    cu_ptr G, head_norm;
+    cu_ptr slab0, slab;         /* slot 0; bytes per slot */
+    int n_slot, n_jobs, job_cap;
+    uint8_t *img;               /* slot 0's df_dev and job tables (the rest of a slot starts as zeros) */
+    size_t head;                /* bytes of img */
+    int nb;                     /* positions of the running prefill pass; 0 in a step */
+    cu_ptr qx; int qn;          /* the vector (and its length) whose codes the last launch wrote with it; 0: none */
+    cu_ptr so;                  /* the running launches start at this many bytes past slot 0 */
+    long pre_n, pre_launches;   /* prefilled positions and their launches */
+    clayer L[DF_MAX_LAYER];
+    stage_t head_down, head_up, head_out;
+    size_t bytes;
+    df_layer_fn trace; void *trace_user;
+    double prof[P_N], t_last;
+    long launches, steps, graphed;
+    double ph[5], ph1[5], ph_t; long ph_n;         /* graph steps: host part, copy in, graph call, wait, copy out (seconds) */
+    /* measurement modes: a time per kind of launch; empty kernels in place of the real ones;
+       the launches of a step recorded as one graph and replayed */
+    int kprof, dry, graph, n_kt;
+    int sms;
+    int gmode;                  /* this step: 0 launches queued, 1 recorded into a graph, 2 replayed from one */
+    void *gexec[2 * GTIERS];    /* recorded steps: with or without the head, by tier of kept cells or of visible pools */
+    cu_ptr step;                /* the step integers on the card (DF_ST_*) */
+    struct { void *fn; const char *tag; size_t threads; long n; double t, tmin; } kt[256];
+    const char *tag;
+    void *f_nop, *gr;
+    void *gdep[8], *gbase[8], *gnew[8];            /* recording: what the next launch waits for; inside a group of launches that
+                                                      do not depend on each other, what the group waits for and its members */
+    int n_gdep, n_gbase, n_gnew, par;
+    cu_ptr nop_arg;
+    kern k_act32, k_mv, k_mv_q8, k_mv_qk, k_mv_q6, k_mv_iq4, k_mv_deep, k_mv_q8_deep, k_rms, k_out_res, k_out_res_q8, k_up_mix, k_up_mix_q6,
+         k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route, k_ffn_out, k_ffn_out_qk8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
+         k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv;
+    void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b;
+    void *f_ffn_cnt, *f_ffn_grp, *f_ffx, *f_ffx_iq4, *f_ffd, *f_ffd_qk;   /* a pass's FFN by expert (tensor-core module) */
+    void *f_unit;       /* edition 3: k_unit_m */
+    kern k_ffn_mix, k_ffn_mix_q8;
+    cu_ptr cnt, perm, grp;      /* pairs per expert; the pass's (position, pick) pairs by expert; their groups of at most 32 */
+    int mma;                    /* the tensor-core kernels are loaded */
+    cu_ptr pq, qcap;            /* the codes of a pass side by side (32 qcap bytes per 32 slots); bytes of a slot's code arena */
+    uint8_t sha80[32];          /* SHA-256 of the tensor-core PTX */
+    struct { void *fn; char name[24]; } kn[128];    /* every loaded kernel, for the report */
+    int n_kn;
+};
+#define HEAD_G ((sizeof(df_dev) + 15) & ~(size_t)15)   /* a slot: the df_dev, the job tables, the buffers */
+
+static double now(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
+static void *xalloc(size_t n, size_t sz) { void *p = calloc(n ? n : 1, sz); if (!p) refuse("host memory", 0); return p; }
+
+/* ---- card memory ---- */
+
+static cu_ptr room(df_card *c, size_t bytes) {            /* zero-filled */
+    bytes = bytes ? (bytes + 255) & ~(size_t)255 : 256;     /* a card refuses a request for nothing */
+    cu_ptr p = dev_alloc(bytes);
+    dev_zero(p, bytes);
+    c->bytes += bytes;
+    return p;
+}
+static cu_ptr floats(df_card *c, size_t n) { return room(c, 4 * n); }
+static cu_ptr put(df_card *c, const void *host, size_t bytes) {
+    cu_ptr p = dev_alloc(bytes ? bytes : 1);
+    htod(p, host, bytes);
+    c->bytes += bytes;
+    return p;
+}
+static cu_ptr fvec(df_card *c, const float *v, size_t n) { return v ? put(c, v, 4 * n) : 0; }
+
+/* The block formats on the card (L-5 edition 2; df_fwd.cu lane_int reads them): the codes a run of
+   32 weights at a time, the 4 low bits of each in 16 bytes with element i in the low half of byte i
+   and element 16 + i in the high half. IQ4_XS is that already and goes up as the file has it.
+   Q4_K (144 bytes): header kept, then 8 runs of 16 bytes. Q5_K (176): the same, then a word per run
+   with the fifth bit of element e at bit e. Q6_K (210 in the file, 224 on the card): 8 runs of 16
+   bytes, 8 bytes per run with the two high bits of element e at bits 2e and 2e + 1, the 16 scale
+   bytes, d as binary32 (the value the half conversion gives), 12 zero bytes. */
+static size_t card_block(int type) { return type == 12 ? 144 : type == 13 ? 176 : type == 14 ? 224 : 0; }
+static size_t card_row_bytes(int type, int n) { return card_block(type) ? (size_t)(n / 256) * card_block(type) : df_row_bytes(type, n); }
+static void relay_block(int type, const uint8_t *in, uint8_t *out) {
+    if (type == 12 || type == 13) {
+        const uint8_t *ql = in + (type == 13 ? 48 : 16);
+        memcpy(out, in, 16);
+        for (int j = 0; j < 8; j++) {
+            const uint8_t *src = ql + 32 * (j >> 1);
+            int sh = 4 * (j & 1);
+            for (int i = 0; i < 16; i++) out[16 + 16 * j + i] = (uint8_t)(((src[i] >> sh) & 15) | (((src[16 + i] >> sh) & 15) << 4));
+            if (type == 13) {
+                uint32_t hb = 0;
+                for (int e = 0; e < 32; e++) hb |= (uint32_t)((in[16 + e] >> j) & 1) << e;
+                memcpy(out + 144 + 4 * j, &hb, 4);
+            }
+        }
+    } else {
+#ifdef DF_ED3
+        int d = (int16_t)(in[208] | (in[209] << 8));        /* the block's integer scale (unit_rows), as int */
+#else
+        float d = df_half_to_f32((uint16_t)(in[208] | (in[209] << 8)));
+#endif
+        memset(out, 0, 224);
+        for (int j = 0; j < 8; j++) {
+            const uint8_t *ql = in + 64 * (j >> 2) + 32 * (j & 1), *qh = in + 128 + 32 * (j >> 2);
+            int sh = 4 * ((j >> 1) & 1);
+            uint64_t hw = 0;
+            for (int i = 0; i < 16; i++) out[16 * j + i] = (uint8_t)(((ql[i] >> sh) & 15) | (((ql[16 + i] >> sh) & 15) << 4));
+            for (int e = 0; e < 32; e++) hw |= (uint64_t)((qh[e] >> (2 * (j & 3))) & 3) << (2 * e);
+            memcpy(out + 128 + 8 * j, &hw, 8);
+        }
+        memcpy(out + 192, in + 192, 16);
+        memcpy(out + 208, &d, 4);
+    }
+}
+/* An IQ4_XS row of pl blocks place by place (df_fwd.cu iq4_hd): the headers of its blocks, then the
+   runs of place 0 of every block, of place 1, ... */
+static void place_row(int pl, const uint8_t *in, uint8_t *out) {
+    for (int b = 0; b < pl; b++) {
+        memcpy(out + 8 * (size_t)b, in + 136 * (size_t)b, 8);
+        for (int j = 0; j < 8; j++) memcpy(out + 8 * (size_t)pl + 16 * ((size_t)pl * j + b), in + 136 * (size_t)b + 8 + 16 * j, 16);
+    }
+}
+static struct { const df_tensor *t; cu_ptr p, ex; int pl; } seen[2048];  /* a tensor is uploaded once */
+static int n_seen;
+#ifdef DF_ED3
+/* Edition 3: a copy of a coded tensor's rows (n_in elements each) with every block's binary16 scale
+   replaced by its integer on the row's unit (df_row_unit3: the same 2 bytes), and the rows' ex, a
+   signed byte each. */
+static uint8_t *unit_rows(const df_tensor *t, int n_in, int8_t **exs) {
+    const size_t rb = df_row_bytes(t->type, n_in), bb = df_row_bytes(t->type, 256);
+    const int nblk = n_in / 256;
+    long long rows = (long long)(t->bytes / rb), r;
+    uint8_t *h = (uint8_t *)xalloc(t->bytes, 1);
+    int8_t *ex = (int8_t *)xalloc((size_t)rows, 1);
+    memcpy(h, t->data, t->bytes);
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static)
+#endif
+    for (r = 0; r < rows; r++) {
+        int16_t W[2 * 64];
+        uint8_t *row = h + (size_t)r * rb;
+        ex[r] = (int8_t)df_row_unit3(t->type, t->data + (size_t)r * rb, n_in, W);
+        for (int b = 0; b < nblk; b++) {
+            uint8_t *blk = row + (size_t)b * bb;
+            memcpy(t->type == 14 ? blk + 208 : blk, &W[2 * b], 2);
+            if (t->type == 12 || t->type == 13) memcpy(blk + 2, &W[2 * b + 1], 2);
+        }
+    }
+    *exs = ex;
+    return h;
+}
+#endif
+/* pl: the count of blocks in a row when the tensor goes up place by place (IQ4_XS), else 0; n_in: the elements of a row */
+static cu_ptr tensor(df_card *c, const df_tensor *t, int pl, int n_in, cu_ptr *ex) {
+    for (int i = 0; i < n_seen; i++) if (seen[i].t == t) {
+        if (seen[i].pl != pl) refuse("a tensor asked for in two layouts", 0);
+        *ex = seen[i].ex;
+        return seen[i].p;
+    }
+    if (n_seen == 2048) refuse("tensor table full", 0);
+    size_t cb = card_block(t->type);
+    const uint8_t *data = t->data;
+    seen[n_seen].t = t; seen[n_seen].pl = pl; seen[n_seen].ex = 0;
+#ifdef DF_ED3
+    uint8_t *units = NULL;
+    if (t->type == 12 || t->type == 13 || t->type == 14 || t->type == 23) {
+        int8_t *e;
+        if (n_in > 64 * 256) refuse("a coded row longer than 16,384 elements", 0);
+        data = units = unit_rows(t, n_in, &e);
+        seen[n_seen].ex = put(c, e, t->bytes / df_row_bytes(t->type, n_in));
+        free(e);
+    }
+#else
+    (void)n_in;
+#endif
+    *ex = seen[n_seen].ex;
+    if (pl) {       /* IQ4_XS only (job) */
+        size_t rb = 136 * (size_t)pl;
+        long long rows = (long long)(t->bytes / rb), r;
+        uint8_t *h = (uint8_t *)xalloc((size_t)rows, rb);
+#ifdef _OPENMP
+        #pragma omp parallel for schedule(static)
+#endif
+        for (r = 0; r < rows; r++) place_row(pl, data + (size_t)r * rb, h + (size_t)r * rb);
+        seen[n_seen].p = put(c, h, (size_t)rows * rb);
+        free(h);
+    } else if (!cb) seen[n_seen].p = put(c, data, t->bytes);
+    else {
+        size_t fb = t->type == 14 ? 210 : cb;
+        long long nb = (long long)(t->bytes / fb), b;
+        uint8_t *h = (uint8_t *)xalloc((size_t)nb, cb);
+#ifdef _OPENMP
+        #pragma omp parallel for schedule(static)
+#endif
+        for (b = 0; b < nb; b++) relay_block(t->type, data + (size_t)b * fb, h + (size_t)b * cb);
+        seen[n_seen].p = put(c, h, (size_t)nb * cb);
+        free(h);
+    }
+#ifdef DF_ED3
+    free(units);
+#endif
+    return seen[n_seen++].p;
+}
+
+/* Q8_0 on the card: the 32 code bytes of each block together, and the block scales in a table of
+   binary32, one per block: the values the decoder's half conversion gives. */
+#ifdef DF_ED3
+#define Q8_SC(nb) ((nb) + 1)    /* words of scales per row */
+#else
+#define Q8_SC(nb) (nb)
+#endif
+static struct { const df_tensor *t; cu_ptr q, sc; } q8[2048];
+static int n_q8;
+static int q8_card(df_card *c, const df_tensor *t, int n_in) {
+    for (int i = 0; i < n_q8; i++) if (q8[i].t == t) return i;
+    if (n_q8 == 2048) refuse("Q8_0 table full", 0);
+    size_t nb = (size_t)n_in / 32, rows = t->bytes / (34 * nb);
+    uint8_t *q = (uint8_t *)xalloc(rows * nb * 32, 1);
+#ifdef DF_ED3   /* per row: the runs' integer scales on the row's unit, then the row's ex (df_row_unit3), as int */
+    int *sc = (int *)xalloc(rows * Q8_SC(nb), sizeof(int));
+    int16_t *W = (int16_t *)xalloc(nb, sizeof(int16_t));
+    if (nb > 512) refuse("a coded row longer than 16,384 elements", 0);
+    for (size_t r = 0; r < rows; r++) {
+        sc[r * Q8_SC(nb) + nb] = df_row_unit3(8, t->data + r * nb * 34, n_in, W);
+        for (size_t b = 0; b < nb; b++) sc[r * Q8_SC(nb) + b] = W[b];
+    }
+    free(W);
+    for (size_t b = 0; b < rows * nb; b++) memcpy(q + 32 * b, t->data + b * 34 + 2, 32);
+#else
+    float *sc = (float *)xalloc(rows * nb, sizeof(float));
+    for (size_t b = 0; b < rows * nb; b++) {
+        const uint8_t *blk = t->data + b * 34;
+        sc[b] = df_half_to_f32((uint16_t)(blk[0] | (blk[1] << 8)));
+        memcpy(q + 32 * b, blk + 2, 32);
+    }
+#endif
+    q8[n_q8].t = t; q8[n_q8].q = put(c, q, rows * nb * 32); q8[n_q8].sc = put(c, sc, 4 * rows * Q8_SC(nb));
+    free(q); free(sc);
+    return n_q8++;
+}
+
+/* The L-5 codes of an input vector live in the slot's code arena: one record per (vector, length),
+   n bytes of codes, n / 32 scales, n / 32 sums. */
+static struct { cu_ptr x, q; int n; } qreg[64];
+static int n_qreg;
+static size_t qa_used, qa_cap;
+static cu_ptr codes_of(df_card *c, cu_ptr x, int n) {
+    for (int i = 0; i < n_qreg; i++) if (qreg[i].x == x && qreg[i].n == n) return qreg[i].q;
+    size_t need = ((size_t)n + 8 * (size_t)(n / 32) + 255) & ~(size_t)255;
+    if (n_qreg == 64 || qa_used + need > qa_cap) refuse("code arena of a slot full", 0);
+    qreg[n_qreg].x = x; qreg[n_qreg].n = n; qreg[n_qreg].q = c->g.qa + qa_used;
+    qa_used += need;
+    return qreg[n_qreg++].q;
+}
+
+/* ---- job tables ---- */
+
+/* The storage family a kernel can be compiled for (TYPE_OF in df_fwd.cu), or -1. */
+static int fam(int type) { return type == 13 ? 12 : type == 8 || type == 12 || type == 14 || type == 23 ? type : -1; }
+static df_job JB[64];
+static int nJ, rowsJ, decode_next, place_next;   /* place_next: the next job's tensor goes up place by place if it is IQ4_XS */
+/* The inputs whose codes the launches gathered so far already write (k_act32 runs once per input and
+   launch group). q_carry: the next stage reads inputs the stage before it left coded and unchanged. */
+static struct { cu_ptr x; int n; } qseen[64];
+static int n_qseen, q_carry, q_group;
+static df_job *job(df_card *c, const df_tensor *t, size_t first_row, int n_in, int n_out, cu_ptr x, cu_ptr y, int post) {
+    if (nJ == 64) refuse("job table full", 0);
+    df_job *j = &JB[nJ++];
+    size_t rb = df_row_bytes(t->type, n_in);
+    memset(j, 0, sizeof *j);
+    j->x = x; j->y = y;
+    /* the rows as the decoder gives them, the same binary32 values: on request, and for coded rows of
+       a length the exact form does not cover (the CPU pass takes those through the decoder too) */
+    if (t->type != 0 && !df_int_covers(t->type, n_in) && (decode_next || fam(t->type) >= 0)) {
+        float *h = (float *)xalloc((size_t)n_out * (size_t)n_in, sizeof(float));
+        for (int r = 0; r < n_out; r++) df_row_decode(t->type, t->data + (first_row + (size_t)r) * rb, n_in, h + (size_t)r * (size_t)n_in);
+        j->w = put(c, h, 4 * (size_t)n_out * (size_t)n_in);
+        free(h);
+        j->type = 0; j->rb = 4 * n_in;
+    } else if (t->type == 8) {
+        int i = q8_card(c, t, n_in);
+        j->w = q8[i].q + first_row * (size_t)n_in; j->ws = q8[i].sc + 4 * (cu_ptr)(first_row * (size_t)Q8_SC(n_in / 32));
+        j->type = 8; j->rb = n_in;
+    } else {
+        size_t cb = card_row_bytes(t->type, n_in);
+        j->pl = place_next && t->type == 23 ? (dptr)(n_in / 256) : 0;
+        cu_ptr ex;
+        j->w = tensor(c, t, (int)j->pl, n_in, &ex) + first_row * cb;
+        if (ex) j->ws = ex + first_row;     /* edition 3: the rows' ex */
+        j->type = t->type; j->rb = (int)cb;
+    }
+    decode_next = place_next = 0;
+    j->q0 = -1;
+    if (df_int_covers(j->type, n_in)) j->xq = codes_of(c, x, n_in);
+    j->n_in = n_in; j->n_out = n_out; j->row0 = rowsJ; j->post = post;
+    j->c = c->g.inv_hc;
+    rowsJ += n_out;
+    return j;
+}
+/* The second matrix of a DF_POST_SWIGLU job: same storage type and shape as the first. */
+static void second(df_card *c, df_job *j, const df_tensor *t, size_t first_row) {
+    if (t->type != j->type) refuse("gate and up weights of different storage types", 0);
+    if (t->type == 8) {
+        int i = q8_card(c, t, j->n_in);
+        j->w2 = q8[i].q + first_row * (size_t)j->rb; j->ws2 = q8[i].sc + 4 * (cu_ptr)(first_row * (size_t)Q8_SC(j->rb / 32));
+    } else {
+        cu_ptr ex;
+        j->w2 = tensor(c, t, (int)j->pl, j->n_in, &ex) + first_row * (size_t)j->rb;
+        if (ex) j->ws2 = ex + first_row;
+    }
+}
+static const df_job *jobs_of(const df_card *c, stage_t s) { return (const df_job *)(c->img + (s.jobs - c->slab0)); }
+/* a product the tensor-core kernels take: a coded type with codes for its input */
+static int mcoded(const df_job *j) { return (j->type == 8 || j->type == 12 || j->type == 13 || j->type == 14 || j->type == 23) && j->xq; }
+/* a product k_mvf_b takes in a pass: rows held as binary32 or BF16, no pick */
+static int fl32(const df_job *j) { return (j->type == 0 || j->type == 30) && !j->pick; }
+/* One launch of the jobs gathered so far. Its kernel is that of the storage family all its jobs
+   share; rows held as binary32 ride with any family, except in a few-row (deep) launch. */
+static stage_t stage(df_card *c, const char *tag, int deep) {
+    size_t off = HEAD_G + sizeof(df_job) * (size_t)c->n_jobs;     /* the table's place in a slot */
+    stage_t s = {c->slab0 + off, nJ, rowsJ, tag, deep, -2, 0, 0, 0, 0, 0, 0, 0};
+    if (c->n_jobs + nJ > c->job_cap) refuse("job tables of a slot full", 0);
+    if (!q_carry && !q_group) n_qseen = 0;
+    q_carry = 0;
+    for (int i = 0; i < nJ; i++) {              /* the first job of the group that reads an input writes its codes */
+        int k = 0;
+        JB[i].q0 = -1;
+        if (!JB[i].xq) continue;
+        while (k < n_qseen && !(qseen[k].x == JB[i].x && qseen[k].n == JB[i].n_in)) k++;
+        if (k < n_qseen) continue;
+        if (n_qseen == 64) refuse("code table of a stage full", 0);
+        qseen[n_qseen].x = JB[i].x; qseen[n_qseen].n = JB[i].n_in; n_qseen++;
+        JB[i].q0 = s.qw; s.qw += JB[i].n_in / 32;
+    }
+    memcpy(c->img + off, JB, sizeof(df_job) * (size_t)nJ);
+    c->n_jobs += nJ;
+    for (int i = 0; i < nJ; i++) {
+        if (JB[i].type == 0 && !deep) continue;
+        int f = fam(JB[i].type);
+        s.fam = s.fam == -2 || s.fam == f ? f : -1;
+    }
+    if (s.fam == -2) s.fam = -1;
+    /* a tensor-core launch takes the stage's rows of a coded type that have codes, no pick and at most
+       8192 inputs (a block stages a tile's weights in up to 4 parts of 64 runs); rows held as binary32 or
+       BF16 are left to a launch over a table of their own; any other job keeps the stage off it */
+    for (int i = 0; i < nJ; i++) {
+        s.tiles += (JB[i].n_out + 15) / 16;
+        if (mcoded(JB + i) && !JB[i].pick && JB[i].n_in <= 8192) s.m_ok |= 1;
+        else if (fl32(JB + i)) { s.riders++; s.ftiles += (JB[i].n_out + DF_FR - 1) / DF_FR; }
+        else s.m_ok |= 2;
+    }
+    s.m_ok = s.m_ok == 1;
+    if (s.m_ok && s.riders) {
+        if (c->n_jobs + s.riders > c->job_cap) refuse("job tables of a slot full", 0);
+        s.rjobs = c->slab0 + HEAD_G + sizeof(df_job) * (size_t)c->n_jobs;
+        for (int i = 0; i < nJ; i++) if (fl32(JB + i)) {
+            df_job r = JB[i];
+            r.row0 = s.rrows; r.q0 = -1; s.rrows += r.n_out;
+            memcpy(c->img + HEAD_G + sizeof(df_job) * (size_t)c->n_jobs++, &r, sizeof r);
+        }
+    }
+    nJ = rowsJ = 0;
+    return s;
+}
+/* The jobs gathered so far as one launch per storage family, so each runs the kernel that holds its decoder alone. */
+static stages_t stages(df_card *c, const char *tag) {
+    static df_job all[64];
+    stages_t r;
+    int n = nJ, used[64] = {0}, key[64], f0 = -1;
+    memcpy(all, JB, sizeof(df_job) * (size_t)n);
+    r.n = 0;
+    if (!q_carry) n_qseen = 0;
+    q_carry = 0; q_group = 1;
+    for (int i = 0; i < n; i++) if (f0 < 0 && all[i].type != 0) f0 = fam(all[i].type);
+    for (int i = 0; i < n; i++) key[i] = all[i].type == 0 ? f0 : fam(all[i].type);      /* binary32 rows ride with the first family */
+    for (int i = 0; i < n; i++) if (!used[i]) {
+        nJ = rowsJ = 0;
+        for (int k = i; k < n; k++) if (!used[k] && key[k] == key[i]) {
+            used[k] = 1; JB[nJ] = all[k]; JB[nJ].row0 = rowsJ; rowsJ += all[k].n_out; nJ++;
+        }
+        r.s[r.n++] = stage(c, tag, 0);
+    }
+    q_group = 0;
+    return r;
+}
+
+/* ---- build ---- */
+
+static kern kget(df_card *c, const char *name, const unsigned *bx, int twin) {
+    kern k = {NULL, NULL, NULL, bx, 0};
+    for (int i = 0; i <= twin; i++) {       /* twin 2: also the tensor-core form (name_m), when those kernels are loaded */
+        if (c->n_kn == 128) refuse("kernel table full", 0);
+        snprintf(c->kn[c->n_kn].name, sizeof c->kn[0].name, "%s%s", name, i == 2 ? "_m" : i ? "_b" : "");
+        if (i == 2 && !c->mma) break;
+        c->kn[c->n_kn].fn = i == 2 ? kfn_m(c->kn[c->n_kn].name) : kfn(c->kn[c->n_kn].name);
+        if (i == 2) k.m = c->kn[c->n_kn].fn; else if (i) k.b = c->kn[c->n_kn].fn; else k.f = c->kn[c->n_kn].fn;
+        c->n_kn++;
+    }
+    return k;
+}
+static void *kget_m(df_card *c, const char *name) {     /* a kernel the tensor-core module alone holds */
+    if (!c->mma) return NULL;
+    if (c->n_kn == 128) refuse("kernel table full", 0);
+    snprintf(c->kn[c->n_kn].name, sizeof c->kn[0].name, "%s_m", name);
+    c->kn[c->n_kn].fn = kfn_m(c->kn[c->n_kn].name);
+    return c->kn[c->n_kn++].fn;
+}
+/* Slot b's df_dev and job tables: slot 0's, with every address that lies in slot 0 moved b slots on. */
+static void slots_up(df_card *c) {
+    size_t used = HEAD_G + sizeof(df_job) * (size_t)c->n_jobs, nd = offsetof(df_dev, E) / sizeof(dptr), nj = offsetof(df_job, type) / sizeof(dptr);
+    uint8_t *im = (uint8_t *)xalloc(used, 1);
+    for (int b = 0; b < c->n_slot; b++) {
+        memcpy(im, c->img, used);
+        for (size_t k = 0; k < nd + (size_t)c->n_jobs * nj; k++) {
+            /* the addresses: the first nd fields of the df_dev, the first nj fields of every job */
+            uint8_t *q = k < nd ? im + k * sizeof(dptr) : im + HEAD_G + (k - nd) / nj * sizeof(df_job) + (k - nd) % nj * sizeof(dptr);
+            dptr v;
+            memcpy(&v, q, sizeof v);
+            if (v >= c->slab0 && v < c->slab0 + c->slab) { v += (dptr)b * c->slab; memcpy(q, &v, sizeof v); }
+        }
+        htod(c->slab0 + (cu_ptr)b * c->slab, im, used);
+    }
+    free(im);
+}
+
+df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *name, int cap, uint8_t ptx_sha[32]) {
+    df_card *c = (df_card *)xalloc(1, sizeof *c);
+    char *ptx = NULL;
+    size_t n = 0;
+#ifndef DF_EMU
+    FILE *f = fopen(ptx_path, "rb");
+    if (!f) refuse(ptx_path, 0);
+    fseek(f, 0, SEEK_END); n = (size_t)ftell(f); fseek(f, 0, SEEK_SET);
+    ptx = (char *)malloc(n + 1);
+    if (!ptx || fread(ptx, 1, n, f) != n) refuse("read PTX", 0);
+    ptx[n] = 0;
+    fclose(f);
+    df_sha256(ptx, n, ptx_sha);
+    open_driver(NULL, 0, name, cap);
+    fwd_mod = load_module(ptx);
+    free(ptx);
+    fwd80_mod = NULL;
+    if (opt_tensor && dev_attr(75) >= 8) {      /* CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR; the file beside the first: name.ptx -> name80.ptx */
+        size_t pl = strlen(ptx_path);
+        char *p80 = (char *)xalloc(pl + 3, 1);
+        memcpy(p80, ptx_path, pl);
+        if (pl > 4 && !strcmp(ptx_path + pl - 4, ".ptx")) memcpy(p80 + pl - 4, "80.ptx", 7);
+        if ((f = fopen(p80, "rb"))) {
+            fseek(f, 0, SEEK_END); n = (size_t)ftell(f); fseek(f, 0, SEEK_SET);
+            ptx = (char *)malloc(n + 1);
+            if (!ptx || fread(ptx, 1, n, f) != n) refuse("read PTX", 0);
+            ptx[n] = 0;
+            fclose(f);
+            df_sha256(ptx, n, c->sha80);
+            jit_regs = opt_regs;
+            fwd80_mod = load_module(ptx);
+            jit_regs = 0;
+            free(ptx);
+        }
+        free(p80);
+    }
+    c->mma = fwd80_mod != NULL;
+#else
+    (void)ptx_path;
+    df_sha256("", 0, ptx_sha);
+    open_driver(ptx, n, name, cap);
+    c->mma = opt_tensor;
+#endif
+    /* the kernels fix two shapes: RoPE pairs (s, s + 32), and vectors of at least 64 under it */
+    if (m->n_rot != 64 || m->head_dim < 64 || m->head_dim % 32 || m->head_dim > 256 || m->n_head > 8 * m->n_head_kv || m->idx_dim < 64 || m->n_used > 32 || m->n_expert > 256 || m->ssm_state > 32 * DF_GQ || m->ssm_conv_k > 4 || m->kpool > 32 ||
+        m->n_head_kv < 1 || m->n_head % m->n_head_kv || m->n_head / m->n_head_kv > DF_QR) refuse("model shape outside the card kernels", 0);
+
+    int E = m->n_embd, hc = m->hc, hcd = hc * E, lr = m->hc_lr, hd = m->head_dim, nh = m->n_head, nkv = m->n_head_kv;
+    int S = m->ssm_state, kd = S * m->ssm_k_heads, vd = S * m->ssm_v_heads, cd = 2 * kd + vd, U = m->n_used, F = m->n_ff_exp, Fs = m->n_ff_shexp;
+    int id = m->idx_dim, ih = m->idx_heads, max_sel = m->idx_top_k + m->kpool, n_pool = n_ctx / m->kpool + 1;
+    size_t big = (size_t)hcd * 2 + (size_t)cd * 2 + (size_t)nh * (size_t)hd * 2 + (size_t)m->n_expert * 2 + 4096;
+    c->m = m; c->n_ctx = n_ctx; c->rope_pos = -1;
+    c->tok = (int32_t *)xalloc((size_t)n_ctx, sizeof(int32_t));
+    c->host = (float *)host_alloc(sizeof(float) * ((size_t)hcd + (size_t)E + 128 + DF_ST_N));
+    c->logits = (float *)host_alloc(sizeof(float) * (size_t)m->n_vocab);
+    c->trace_buf = (float *)xalloc((size_t)hcd, sizeof(float));
+
+    df_dev *g = &c->g;
+    /* the buffers of a slot: sizes in binary32 (or int), each rounded up to 256 bytes */
+#define SLOT_BUFS(X) \
+    X(res, (size_t)hcd + (size_t)E + 128 + DF_ST_N) X(xn, hcd) X(lo, lr) X(inj, hc) X(cur, E) X(a, big) X(b, big) X(c, big) \
+    X(g, (size_t)U * F + Fs) X(pick, U) X(pw, U) X(sg, 1) X(qf, (size_t)2 * hd * nh) X(kv, (size_t)hd * nkv) X(qh, (size_t)hd * nh) \
+    X(qi, (size_t)ih * id) X(att, (size_t)hd * nh) X(cells, max_sel) X(lg, (size_t)nh * max_sel) X(aw, (size_t)nh * max_sel) \
+    X(sd, (size_t)ih * n_pool) X(score, n_pool) X(beta, m->ssm_v_heads) X(eg, m->ssm_v_heads) X(gated, hcd) X(nrm, hcd) \
+    X(logits, m->n_vocab) X(injw, hc) X(sel, n_pool) X(qa, qa_floats) X(dn, opt_slots > 1 ? (size_t)U * E : 1)
+    /* the code arena: under 2 bytes per element of every vector a coded product reads, and room to round each record up */
+    size_t qa_floats = ((size_t)hcd + (size_t)lr + 2 * (size_t)E + (size_t)hd * nh + (size_t)cd + (size_t)vd + (size_t)U * F + (size_t)Fs) / 2 + 64 * ((size_t)U + 24);
+    n_qreg = 0; qa_used = 0; qa_cap = 4 * qa_floats;
+    c->n_slot = opt_slots; c->job_cap = m->n_layer * 48 + 8;
+    c->host_all = (float *)host_alloc(sizeof(float) * ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot);
+    c->stage = floats(c, ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot);
+    c->head = HEAD_G + sizeof(df_job) * (size_t)c->job_cap;
+    c->img = (uint8_t *)xalloc(c->head, 1);
+    {
+        size_t off = (c->head + 255) & ~(size_t)255;
+#define X(f, n) g->f = off; off += (4 * (size_t)(n) + 255) & ~(size_t)255;
+        SLOT_BUFS(X)
+#undef X
+        c->slab = (off + 4095) & ~(size_t)4095;
+        c->slab0 = dev_alloc((size_t)c->n_slot * c->slab);
+        dev_zero(c->slab0, (size_t)c->n_slot * c->slab);
+        c->bytes += (size_t)c->n_slot * c->slab;
+#define X(f, n) g->f += c->slab0;
+        SLOT_BUFS(X)
+#undef X
+    }
+    g->in = g->res + 4 * (cu_ptr)hcd;
+    c->step = g->in + 4 * (cu_ptr)(E + 128);
+    g->flag = room(c, 4);
+    g->E = E; g->hc = hc; g->lr = lr; g->n_head = nh; g->n_head_kv = nkv; g->head_dim = hd;
+    g->n_expert = m->n_expert; g->n_used = U; g->F = F; g->Fs = Fs;
+    g->idx_heads = ih; g->idx_dim = id; g->kpool = m->kpool; g->max_sel = max_sel; g->n_pool = n_pool;
+    g->S = S; g->nk = m->ssm_k_heads; g->nvh = m->ssm_v_heads; g->dc = m->ssm_conv_k;
+    g->ple_kern = m->ple_kern; g->ple_ngram = m->ple_ngram;
+    /* constants, each by the expression df_model.c uses */
+    g->eps = m->eps; g->kq_scale = m->kq_scale; g->expert_scale = m->expert_scale;
+    g->inv_hc = 1.0f / (float)hc; g->isn = 1.0f / sqrtf((float)S); g->epsn = m->eps / (float)S;
+    g->idx_w = 1.0f / sqrtf((float)id); g->ik = 1.0f / (float)m->kpool; g->isq = 1.0f / sqrtf((float)E);
+    c->G = c->slab0;
+
+    for (int il = 0; il < m->n_layer; il++) {
+        const df_layer *y = &m->L[il];
+        clayer *L = &c->L[il];
+        df_dlayer d;
+        df_job *j;
+        memset(&d, 0, sizeof d);
+        for (int b = 0; b < 2; b++) {
+            L->hc_norm[b] = d.hc_norm[b] = fvec(c, y->hc_norm[b], (size_t)hcd);
+            if (y->hc_down_inject[b]) {
+                decode_next = opt_f32_down; job(c, y->hc_down_inject[b], 0, hcd, lr, g->xn, g->lo, DF_POST_SCALE_SILU);
+                decode_next = opt_f32_down; job(c, y->hc_down_inject[b], (size_t)lr, hcd, hc, g->xn, g->inj, DF_POST_SCALE);
+            } else {
+                decode_next = opt_f32_down; job(c, y->hc_down[b], 0, hcd, lr, g->xn, g->lo, DF_POST_SCALE_SILU);
+                decode_next = opt_f32_down; job(c, y->hc_inject[b], 0, hcd, hc, g->xn, g->inj, DF_POST_SCALE);
+            }
+            L->down[b] = stage(c, "down", 1);
+            j = job(c, y->hc_up[b], 0, lr, hcd, g->lo, 0, DF_POST_GATE); j->aux = g->xn;
+            L->up[b] = stage(c, "up", 0);
+        }
+        if (!m->recr[il]) {
+            d.q_norm = fvec(c, y->q_norm, (size_t)hd); d.k_norm = fvec(c, y->k_norm, (size_t)hd);
+            d.idx_q_norm = fvec(c, y->idx_q_norm, (size_t)id); d.idx_k_norm = fvec(c, y->idx_k_norm, (size_t)id);
+            d.kc = floats(c, (size_t)n_ctx * (size_t)(nkv * hd)); d.vc = floats(c, (size_t)n_ctx * (size_t)(nkv * hd));
+            d.ir = floats(c, (size_t)n_ctx * (size_t)id); d.ip = floats(c, (size_t)n_pool * (size_t)id);
+            /* the small products of a stage are held as binary32 (the decoder's values), so they
+               ride in the launch of its large product whatever that one's storage type */
+            decode_next = 1; j = job(c, y->idx_k, 0, E, id, g->cur, d.ir, DF_POST_NONE); j->y_step = id;
+            job(c, y->wq, 0, E, 2 * hd * nh, g->cur, g->qf, DF_POST_NONE);
+            job(c, y->wk, 0, E, hd * nkv, g->cur, g->kv, DF_POST_NONE);
+            j = job(c, y->wv, 0, E, hd * nkv, g->cur, d.vc, DF_POST_NONE); j->y_step = nkv * hd;
+            decode_next = 1; job(c, y->idx_q, 0, E, ih * id, g->cur, g->qi, DF_POST_NONE);
+            L->attn_in = stages(c, "attn_in");
+            job(c, y->wo, 0, hd * nh, E, g->att, g->cur, DF_POST_NONE);
+            L->attn_out = stage(c, "attn_out", 0);
+        } else {
+            int nvh = m->ssm_v_heads;
+            cu_ptr dt = fvec(c, y->ssm_dt, (size_t)nvh), sa = fvec(c, y->ssm_a, (size_t)nvh);
+            d.ssm_conv = fvec(c, y->ssm_conv, (size_t)m->ssm_conv_k * cd); d.ssm_norm = fvec(c, y->ssm_norm, (size_t)S);
+            d.cs = floats(c, (size_t)(m->ssm_conv_k - 1) * (size_t)cd); d.st = floats(c, (size_t)nvh * S * S);
+            if (y->wqkv_z) job(c, y->wqkv_z, 0, E, cd + vd, g->cur, g->a, DF_POST_NONE);
+            else {
+                job(c, y->wqkv, 0, E, cd, g->cur, g->a, DF_POST_NONE);
+                job(c, y->wqkv_gate, 0, E, vd, g->cur, g->a + 4 * (cu_ptr)cd, DF_POST_NONE);
+            }
+            const df_tensor *tb = y->ssm_ba ? y->ssm_ba : y->ssm_beta, *ta = y->ssm_ba ? y->ssm_ba : y->ssm_alpha;
+            decode_next = 1; job(c, tb, 0, E, nvh, g->cur, g->beta, DF_POST_SIGMOID);
+            decode_next = 1; j = job(c, ta, y->ssm_ba ? (size_t)nvh : 0, E, nvh, g->cur, g->eg, DF_POST_DECAY); j->aux = dt; j->aux2 = sa;
+            L->attn_in = stages(c, "attn_in");
+            job(c, y->ssm_out, 0, vd, E, g->b, g->cur, DF_POST_NONE);
+            L->attn_out = stage(c, "attn_out", 0);
+        }
+        if (il == m->ple_layer) {
+            d.ple_norm_key = fvec(c, y->ple_norm_key, (size_t)hcd); d.ple_norm_query = fvec(c, y->ple_norm_query, (size_t)hcd);
+            d.ple_norm_conv = fvec(c, y->ple_norm_conv, (size_t)hcd); d.ple_conv = fvec(c, y->ple_conv, (size_t)m->ple_kern * hcd);
+            d.ph = floats(c, (size_t)((m->ple_kern - 1) * m->ple_ngram) * (size_t)hcd);
+            job(c, y->ple_key, 0, E, hcd, g->in, g->a, DF_POST_NONE);
+            job(c, y->ple_value, 0, E, E, g->in, g->b, DF_POST_NONE);
+            L->ple_in = stage(c, "ple_in", 0);
+        }
+        /* FFN: router and the shared expert's inputs; then the picked experts, rows chosen on the card */
+        decode_next = 1; job(c, y->gate_inp, 0, E, m->n_expert, g->cur, g->a, DF_POST_NONE);
+        j = job(c, y->gate_shexp, 0, E, Fs, g->cur, g->g + 4 * (cu_ptr)(U * F), DF_POST_SWIGLU);
+        second(c, j, y->up_shexp, 0);
+        decode_next = 1; job(c, y->gate_inp_shexp, 0, E, 1, g->cur, g->sg, DF_POST_SIGMOID);
+        L->ffn_in = stages(c, "ffn_in");
+        for (int a = 0; a < U; a++) {
+            const df_tensor *tg = y->gate_up_exps ? y->gate_up_exps : y->gate_exps, *tu = y->gate_up_exps ? y->gate_up_exps : y->up_exps;
+            int per = y->gate_up_exps ? 2 * F : F;
+            place_next = opt_place; j = job(c, tg, 0, E, F, g->cur, g->g + 4 * (cu_ptr)(a * F), DF_POST_SWIGLU);
+            j->pick = g->pick; j->pick_i = a; j->pick_rows = per;
+            second(c, j, tu, y->gate_up_exps ? (size_t)F : 0);
+        }
+        q_carry = 1;        /* the stage before (ffn_in) read cur, and nothing writes it in between */
+        L->ffn_exp = stage(c, "ffn_exp", 0);
+        for (int a = 0; a < U; a++) {
+            j = job(c, y->down_exps, 0, F, E, g->g + 4 * (cu_ptr)(a * F), 0, DF_POST_NONE);
+            j->pick = g->pick; j->pick_i = a; j->pick_rows = E;
+        }
+        job(c, y->down_shexp, 0, Fs, E, g->g + 4 * (cu_ptr)(U * F), 0, DF_POST_NONE);
+        L->down_qk8 = fam(y->down_exps->type) == 12 && y->down_shexp->type == 8;
+        L->ffn_down = stage(c, "ffn_down", 0);
+        L->ffn_m = U > 0;
+        for (int a = 0; a < U; a++) L->ffn_m &= mcoded(jobs_of(c, L->ffn_exp) + a) && mcoded(jobs_of(c, L->ffn_down) + a);
+        L->ffn_m &= mcoded(jobs_of(c, L->ffn_down) + U);
+        L->L = put(c, &d, sizeof d);
+    }
+    c->head_norm = fvec(c, m->head_norm, (size_t)hcd);
+    decode_next = opt_f32_down; job(c, m->head_down, 0, hcd, lr, g->xn, g->lo, DF_POST_SCALE_SILU);
+    c->head_down = stage(c, "head_down", 1);
+    { df_job *j = job(c, m->head_up, 0, lr, hcd, g->lo, 0, DF_POST_GATE); j->aux = g->xn; }
+    c->head_up = stage(c, "head_up", 0);
+    job(c, m->output, 0, E, m->n_vocab, g->cur, g->logits, DF_POST_NONE);
+    c->head_out = stage(c, "head_out", 0);
+
+#define K(name, bx) c->name = kget(c, #name, &bx, 1)
+#define KM(name, bx) c->name = kget(c, #name, &bx, 2)
+    KM(k_act32, BXW); KM(k_mv, BXF); KM(k_mv_q8, BXF); KM(k_mv_qk, BXF); K(k_mv_q6, BXW); KM(k_mv_iq4, BXF); K(k_mv_deep, BXD); K(k_mv_q8_deep, BXD);
+    KM(k_out_res, BXF); KM(k_out_res_q8, BXF); K(k_ffn_out, BXF); K(k_ffn_out_qk8, BXF);
+    K(k_rms, BXW); KM(k_up_mix, BXW); KM(k_up_mix_q6, BXW); K(k_finite, BXW); K(k_gdn_conv, BXW); K(k_gdn_ab, BXW); K(k_gdn_norm, BXW);
+    K(k_softmax, BXW); K(k_route, BXW); K(k_qsa_norm, BXW); K(k_qsa_pool, BXW); K(k_qsa_dot, BXW); K(k_qsa_score, BXW); K(k_qsa_rank, BXW); K(k_qsa_cells, BXW);
+    K(k_qsa_logit, BXW); K(k_qsa_val, BXW); K(k_ple_gate, BXW);
+#undef K
+#undef KM
+    c->k_ple_conv = kget(c, "k_ple_conv", &BXW, 1);
+    c->f_ple_hist_b = kget(c, "k_ple_hist_b", &BXW, 0).f;
+    c->f_in_b = kget(c, "k_in_b", &BXW, 0).f;
+    c->f_gdn_hist_b = kget(c, "k_gdn_hist_b", &BXW, 0).f;
+    c->f_mvf_b = kget(c, "k_mvf_b", &BXW, 0).f;
+    c->f_ffn_cnt = kget_m(c, "k_ffn_cnt"); c->f_ffn_grp = kget_m(c, "k_ffn_grp");
+#ifdef DF_ED3
+    c->f_unit = kget_m(c, "k_unit");
+#endif
+    c->f_ffx = kget_m(c, "k_ffx"); c->f_ffx_iq4 = kget_m(c, "k_ffx_iq4"); c->f_ffd = kget_m(c, "k_ffd"); c->f_ffd_qk = kget_m(c, "k_ffd_qk");
+    c->k_ffn_mix.m = kget_m(c, "k_ffn_mix"); c->k_ffn_mix_q8.m = kget_m(c, "k_ffn_mix_q8"); c->k_ffn_mix.bx = c->k_ffn_mix_q8.bx = &BXF;
+    c->qcap = qa_cap;
+    if (c->mma && c->n_slot > 1) {
+        c->pq = room(c, (size_t)((c->n_slot + 31) / 32) * 32 * qa_cap);
+        c->cnt = room(c, 4 * 33 * (size_t)m->n_expert); c->perm = room(c, 4 * (size_t)c->n_slot * (size_t)U);
+        c->grp = room(c, 12 * (((size_t)c->n_slot * (size_t)U + 31) / 32 + (size_t)m->n_expert));
+    }
+    memcpy(c->img, g, sizeof *g);
+    slots_up(c);
+    wait_all();
+    {   /* the kernels that write codes behind a block barrier, each with arguments for which no thread does anything */
+        cu_ptr z = room(c, sizeof *g), pp = c->step, no = 0;
+        int zero = 0;
+        void *d[] = {&no, &zero, &pp, &no, &zero}, *u[] = {&z, &no, &no};
+        c->k_mv_deep.bar = fits(c->k_mv_deep.f, d); c->k_mv_q8_deep.bar = fits(c->k_mv_q8_deep.f, d);
+        c->k_up_mix.bar = fits(c->k_up_mix.f, u); c->k_up_mix_q6.bar = fits(c->k_up_mix_q6.f, u);
+    }
+    return c;
+}
+
+void df_card_free(df_card *c) {     /* card memory goes with the process */
+    if (!c) return;
+    free(c->tok); free(c->trace_buf); free(c->img); free(c);
+    n_seen = n_q8 = n_qreg = 0;
+}
+float *df_card_logits(df_card *c) { return c->logits; }
+void df_card_trace(df_card *c, df_layer_fn fn, void *user) { c->trace = fn; c->trace_user = user; }
+void df_card_profile(df_card *c, int on) { c->profile = on; }
+int df_card_options(int block, int block_wide, int block_deep, int f32_down, int par, int fuse) {
+    if (block < 32 || block > 1024 || block % 32 || block_deep < 32 || block_deep > 1024 || block_deep % 32) return 1;
+    if (block_wide < 32 || block_wide > 512 || block_wide % 32) return 1;     /* at 1024 the driver refuses the graph (701) */
+    BXF = (unsigned)block; BXW = (unsigned)block_wide; BXD = (unsigned)block_deep; opt_f32_down = f32_down; opt_par = par; opt_fuse = fuse;
+    return 0;
+}
+int df_card_slots(int n) {
+    if (n < 1 || n > 1024) return 1;
+    opt_slots = n;
+    return 0;
+}
+int df_card_place(int on) { opt_place = on != 0; return on != 0 && on != 1; }
+int df_card_regs(int n) { opt_regs = n; return n < 0 || n > 255; }
+int df_card_tensor(int on) {
+    if (on != 0 && on != 1) return 1;
+    opt_tensor = on;
+    return 0;
+}
+int df_card_tensor_on(const df_card *c, uint8_t sha[32]) {
+    if (c->mma) memcpy(sha, c->sha80, 32);
+    return c->mma;
+}
+void df_card_kernel_times(df_card *c, int on) { c->kprof = on; }
+int df_card_graph(df_card *c, int on) {
+#ifdef DF_EMU
+    (void)c;
+    return on != 0;
+#else
+    c->graph = 0;
+    if (!on) return 0;
+    if (graph_open()) return 1;
+    c->graph = 1; c->sms = dev_sm_count();
+    return 0;
+#endif
+}
+int df_card_dry(df_card *c, const char *probe_ptx) {
+#ifdef DF_EMU
+    (void)c; (void)probe_ptx;
+    return 1;
+#else
+    c->f_nop = function_in(load_module(probe_ptx), "p_nop");
+    c->nop_arg = room(c, 64);
+    c->dry = 1;
+    return 0;
+#endif
+}
+
+/* ---- launches ---- */
+
+static cu_ptr at(const df_card *c, cu_ptr p) { return p + c->so; }     /* an address of slot 0, in the first slot of the running launches */
+
+static void fire(df_card *c, void *fn, size_t threads, unsigned bx, void **p) {
+    const char *tag = c->tag;
+    c->tag = NULL;
+    c->qx = 0;
+    c->launches++;
+#ifndef DF_EMU
+    void *np[] = {&c->nop_arg};
+    void *real = fn;
+    if (c->dry) { fn = c->f_nop; p = np; }
+    if (c->gmode == 1) {
+        void *node = graph_add(c->gr, c->par ? c->gbase : c->gdep, c->par ? c->n_gbase : c->n_gdep, fn, (unsigned)((threads + bx - 1) / bx), bx, p);
+        if (c->par) c->gnew[c->n_gnew++] = node; else { c->gdep[0] = node; c->n_gdep = 1; }
+        return;
+    }
+    if (c->gmode == 2) return;
+    if (c->kprof) {
+        int i = 0;
+        wait_all();
+        double t0 = now();
+        go(fn, threads, bx, p);
+        wait_all();
+        double t = now() - t0;
+        for (; i < c->n_kt; i++) if (c->kt[i].fn == real && c->kt[i].threads == threads && c->kt[i].tag == tag) break;
+        if (i == 256) return;
+        if (i == c->n_kt) { c->kt[i].fn = real; c->kt[i].threads = threads; c->kt[i].tag = tag; c->kt[i].tmin = t; c->n_kt++; }
+        c->kt[i].n++; c->kt[i].t += t;
+        if (t < c->kt[i].tmin) c->kt[i].tmin = t;
+        return;
+    }
+#else
+    (void)tag;
+#endif
+    go(fn, threads, bx, p);
+}
+/* One launch of kernel k with the np arguments p: `threads` threads in a step; in a prefill pass
+   the twin, `threads` (made whole warps) for each of the pass's positions. */
+static void kick(df_card *c, kern k, size_t threads, void **p, int np) {
+    void *a[12];
+    int per = (int)((threads + 31) / 32 * 32);
+    if (!c->nb) { fire(c, k.f, threads, *k.bx, p); return; }
+    if ((threads + 31) / 32 * 32 * (size_t)c->nb > 0x7FFFFFFFu) refuse("a prefill launch of more than 2^31 threads", 0);
+    memcpy(a, p, sizeof(void *) * (size_t)np);
+    a[np] = &per; a[np + 1] = &c->nb; a[np + 2] = &c->slab;
+    fire(c, k.b, (size_t)per * (size_t)c->nb, *k.bx < BXP ? BXP : *k.bx, a);
+}
+/* The tensor-core form of k in a prefill pass: for each of the `tiles` tiles a warp for every 32
+   positions, in blocks of 8 warps that hold one tile (M_OPEN in df_fwd.cu). */
+static void kick_m(df_card *c, kern k, int tiles, void **p, int np) {
+    void *a[12];
+    int per = tiles * 32;
+    size_t threads = (size_t)tiles * (size_t)((c->nb + 255) / 256) * 256;
+    cu_ptr qa0 = at(c, c->g.qa);
+    if (threads > 0x7FFFFFFFu) refuse("a prefill launch of more than 2^31 threads", 0);
+    memcpy(a, p, sizeof(void *) * (size_t)np);
+    a[np] = &per; a[np + 1] = &c->nb; a[np + 2] = &c->slab; a[np + 3] = &qa0; a[np + 4] = &c->pq; a[np + 5] = &c->qcap;
+    fire(c, k.m, threads, BXP, a);
+}
+/* A pass takes this stage's coded rows on the tensor cores. */
+/* A pass's products with rows held as binary32 or BF16 (k_mvf_b): tiles of DF_FR rows, groups of DF_FP positions;
+   its trees use shared memory laid out for blocks of 256 threads. p: jobs, their count, the position. */
+static void kick_f(df_card *c, int tiles, void **p) {
+    int per = tiles * 32, ng = (c->nb + DF_FP - 1) / DF_FP;
+    void *a[] = {p[0], p[1], p[2], &per, &c->nb, &c->slab};
+    if ((size_t)per * (size_t)ng > 0x7FFFFFFFu) refuse("a prefill launch of more than 2^31 threads", 0);
+    fire(c, c->f_mvf_b, (size_t)per * (size_t)ng, 256, a);
+}
+static int on_m(const df_card *c, stage_t s) { return c->nb && c->mma && c->pq && s.m_ok; }
+/* In a step the kernel that writes vector x of n elements can write its codes as well. made: where
+   (0: no job reads them, or this is a pass); wrote, after that launch: the next stage that reads
+   the codes of x alone needs no launch for them. */
+static cu_ptr made(const df_card *c, int which, cu_ptr x, int n) {
+    if (c->nb || !(opt_fuse & which) || n % 32) return 0;
+    for (int i = 0; i < n_qreg; i++) if (qreg[i].x == x && qreg[i].n == n) return at(c, qreg[i].q);
+    return 0;
+}
+static void wrote(df_card *c, cu_ptr xq, cu_ptr x, int n) { c->qx = xq ? x : 0; c->qn = n; }
+/* The L-5 codes of the inputs a stage's coded products read: one launch before the stage's own. */
+static void codes(df_card *c, stage_t s) {
+    cu_ptr jobs = at(c, s.jobs);
+    void *a[] = {&jobs, &s.n};
+    if (!s.qw) return;
+    if (c->qx && s.qw == c->qn / 32) {
+        const df_job *j = jobs_of(c, s);
+        int k = 0;
+        while (j[k].q0 < 0) k++;
+        if (j[k].x == c->qx && j[k].n_in == c->qn) return;
+    }
+    c->tag = "codes";
+    if (c->nb && c->mma && c->pq) {     /* both layouts: a later stage may read either */
+        int per = s.qw * 32;
+        cu_ptr qa0 = at(c, c->g.qa);
+        void *m[] = {&jobs, &s.n, &per, &c->nb, &c->slab, &qa0, &c->pq, &c->qcap};
+        fire(c, c->k_act32.m, (size_t)per * (size_t)c->nb, BXW, m);
+#ifdef DF_ED3   /* the vectors' units, for the tile kernels (k_unit_m): a warp per (vector, 32 positions) */
+        {
+            const df_job *j = jobs_of(c, s);
+            int nv = 0;
+            void *u[] = {&jobs, &s.n, &c->nb, &qa0, &c->pq, &c->qcap};
+            for (int i = 0; i < s.n; i++) nv += j[i].q0 >= 0;
+            fire(c, c->f_unit, (size_t)nv * (size_t)((c->nb + 31) / 32) * 32, BXW, u);
+        }
+#endif
+    } else kick(c, c->k_act32, (size_t)s.qw * 32, a, 2);
+}
+static void mv_only(df_card *c, stage_t s, int at_pos) {     /* at_pos: the outputs go to the caches at the position */
+    const df_job *j = jobs_of(c, s);
+    cu_ptr jobs = at(c, s.jobs), pp = at(c, c->step + 4 * (cu_ptr)(at_pos ? DF_ST_POS : DF_ST_ZERO)), xq = 0;
+    void *a[] = {&jobs, &s.n, &pp, &xq, (void *)&j->n_out};
+    kern k = s.deep ? (s.fam == 8 ? c->k_mv_q8_deep : c->k_mv_deep) : s.fam == 8 ? c->k_mv_q8 : s.fam == 12 ? c->k_mv_qk : s.fam == 14 ? c->k_mv_q6 :
+             s.fam == 23 ? c->k_mv_iq4 : c->k_mv;
+    c->tag = s.tag;
+    if (s.deep && !c->nb) {     /* a few-row launch of a step: the codes of its first job's outputs too, if the next stage reads them */
+        if (k.bar && !at_pos) xq = made(c, 2, j->y, j->n_out);
+        if (xq) k.bx = &BX32W;
+        kick(c, k, (size_t)s.rows * 32, a, 5);
+        wrote(c, xq, j->y, j->n_out);
+        return;
+    }
+    if (on_m(c, s)) {
+        kick_m(c, s.fam == 8 ? c->k_mv_q8 : s.fam == 12 ? c->k_mv_qk : s.fam == 23 ? c->k_mv_iq4 : c->k_mv, s.tiles, a, 3);
+        if (s.riders) {
+            cu_ptr rj = at(c, s.rjobs);
+            void *r[] = {&rj, &s.riders, &pp};
+            c->tag = s.tag;
+            kick_f(c, s.ftiles, r);
+        }
+        return;
+    }
+    if (c->nb && !s.deep && s.riders == s.n) kick_f(c, s.ftiles, a);     /* a pass, every row binary32 or BF16 */
+    else kick(c, k, (size_t)s.rows * 32, a, s.deep ? 5 : 3);
+}
+static void mv(df_card *c, stage_t s, int at_pos) { codes(c, s); mv_only(c, s, at_pos); }
+/* The launches of one stage read the same input and write different outputs. With --par a recorded
+   step holds them as graph nodes that do not wait for each other. */
+static void mvs(df_card *c, const stages_t *s, int at_pos) {
+    int group = opt_par && c->gmode == 1 && s->n > 1;
+    for (int i = 0; i < s->n; i++) codes(c, s->s[i]);      /* every launch of the stage may read any of its inputs' codes */
+    if (group) { memcpy(c->gbase, c->gdep, sizeof c->gdep); c->n_gbase = c->n_gdep; c->n_gnew = 0; c->par = 1; }
+    for (int i = 0; i < s->n; i++) mv_only(c, s->s[i], at_pos);
+    if (group) { memcpy(c->gdep, c->gnew, sizeof c->gnew); c->n_gdep = c->n_gnew; c->par = 0; }
+}
+static void phase(df_card *c, int i) { double t = now(); c->ph1[i] = t - c->ph_t; c->ph_t = t; }
+static void mark(df_card *c, int what) {
+    if (!c->profile) return;
+    wait_all();
+    double t = now();
+    c->prof[what] += t - c->t_last; c->t_last = t;
+}
+/* xn for the mixer; in a step its codes too, if the next stage reads them (a run of 32 lies in one stream). */
+static void rms(df_card *c, cu_ptr wn) {
+    const df_dev *g = &c->g;
+    cu_ptr G = at(c, c->G), xq = g->E % 32 ? 0 : made(c, 1, g->xn, g->hc * g->E);
+    int n = g->hc * g->E, W = xq ? g->E / 32 : DF_RMS_W;     /* with codes a run a warp: a run's coding is reductions one after the other */
+    void *a[] = {&G, &wn, &xq, &n, &W};
+    kick(c, c->k_rms, (size_t)g->hc * (size_t)W * 32, a, 5);
+    wrote(c, xq, g->xn, n);
+}
+/* An attention block's output product (one job of E rows), added into the residual streams. */
+static void out_res(df_card *c, stage_t s) {
+    cu_ptr G = at(c, c->G), jobs = at(c, s.jobs);
+    void *a[] = {&G, &jobs};
+    if (s.n != 1 || s.rows != c->g.E) refuse("attention output stage is not one product of n_embd rows", 0);
+    codes(c, s);
+    c->tag = s.tag;
+    if (on_m(c, s)) kick_m(c, s.fam == 8 ? c->k_out_res_q8 : c->k_out_res, s.tiles, a, 2);
+    else kick(c, s.fam == 8 ? c->k_out_res_q8 : c->k_out_res, (size_t)s.rows * 32, a, 2);
+}
+/* mixer: xn is ready; down, then up and mix in one launch (in a step the codes of the mixed vector
+   too, if the next stage reads them) */
+static void hc_mix(df_card *c, stage_t down, stage_t up) {
+    const df_dev *g = &c->g;
+    kern k = up.fam == 14 && g->lr <= 512 ? c->k_up_mix_q6 : c->k_up_mix;     /* k_up_mix_q6 takes rows of at most 16 runs */
+    cu_ptr G = at(c, c->G), jobs = at(c, up.jobs), xq = 0;
+    void *a[] = {&G, &jobs, &xq};
+    mv(c, down, 0);
+    codes(c, up);
+    c->tag = up.tag;
+    if (c->nb && c->mma && c->pq && up.n == 1 && jobs_of(c, up)->xq) { kick_m(c, k, (g->E + 15) / 16, a, 2); mark(c, P_HC); return; }
+    if (k.bar) xq = made(c, 4, g->cur, g->E);
+    if (xq) k.bx = &BX32W;
+    kick(c, k, (size_t)g->E * 32, a, 3);
+    wrote(c, xq, g->cur, g->E);
+    mark(c, P_HC);
+}
+
+static void linear(df_card *c, clayer *L) {
+    const df_dev *g = &c->g;
+    cu_ptr G = at(c, c->G);
+    void *a[] = {&G, &L->L};
+    mvs(c, &L->attn_in, 0);
+    kick(c, c->k_gdn_conv, (size_t)(2 * g->nk + g->nvh) * 32, a, 2);
+    if (c->nb) {    /* a pass: the history moves once, after every position's conv; one launch takes each state row through the positions in order */
+        void *h[] = {&G, &L->L, &c->nb, &c->slab};
+        fire(c, c->f_gdn_hist_b, (size_t)(2 * g->nk + g->nvh) * g->S, BXW, h);
+        fire(c, c->k_gdn_ab.b, (size_t)g->nvh * (size_t)((g->S + DF_GR - 1) / DF_GR) * 32, 256, h);     /* a warp takes DF_GR rows; shared memory is laid out for blocks of 256 threads */
+    } else kick(c, c->k_gdn_ab, (size_t)g->nvh * g->S * 32, a, 2);
+    kick(c, c->k_gdn_norm, (size_t)g->nvh * 32, a, 2);
+    out_res(c, L->attn_out);
+    mark(c, P_LINEAR);
+}
+
+/* Position p: visible pools; whether it selects (more pools visible than are kept); kept cells. */
+static int pools_of(const df_model *m, int p) { return (p + 1) / m->kpool; }
+static int selects(const df_model *m, int p) { return pools_of(m, p) > m->idx_top_k / m->kpool; }
+static int keep_of(const df_model *m, int p) { return selects(m, p) ? m->idx_top_k / m->kpool * m->kpool + (p + 1) % m->kpool : p + 1; }
+/* The grids of a recorded step do not follow the position: the logit launch has the grid of a tier
+   of kept cells (a step that selects: of the most cells any such step keeps, since those steps are
+   keyed by visible pools alone), the selection launches that of a tier of visible pools (256, 512,
+   ...), and the kernels stop at the step's own counts. */
+static int tier_of(const df_card *c, int n_keep) {
+    int t = 0;
+    while (t < 3 && (256 << t) < n_keep) t++;
+    return t == 3 ? c->g.max_sel : 256 << t;
+}
+static int pool_tier(int nv) {
+    int t = 0;
+    while ((256 << t) < nv) t++;
+    return t;
+}
+static void sparse(df_card *c, clayer *L) {
+    const df_model *m = c->m; const df_dev *g = &c->g;
+    int n = c->nb ? c->nb : 1, p0 = c->pos, keep = 0;
+    cu_ptr G = at(c, c->G);
+    void *a[] = {&G, &L->L};
+    mvs(c, &L->attn_in, 1);
+    kick(c, c->k_qsa_norm, (size_t)(g->n_head_kv + g->n_head + g->idx_heads) * 32, a, 2);
+    kick(c, c->k_qsa_pool, 32, a, 2);
+    mark(c, P_SPARSE);
+    if (selects(m, p0 + n - 1)) {       /* a position that sees more pools than it keeps: scores, then the L-7 pick, on the card */
+        int nv = pools_of(m, p0 + n - 1);
+        size_t grid = c->gmode ? (size_t)256 << pool_tier(nv) : (size_t)nv;
+        kick(c, c->k_qsa_dot, (size_t)g->idx_heads * grid * 32, a, 2);
+        kick(c, c->k_qsa_score, grid, a, 1);
+        kick(c, c->k_qsa_rank, grid * 32, a, 1);
+        kick(c, c->k_qsa_cells, grid * 32, a, 1);
+        mark(c, P_SELECT);
+    }
+    for (int b = 0; b < n; b++) if (keep_of(m, p0 + b) > keep) keep = keep_of(m, p0 + b);
+    {
+        cu_ptr lg = at(c, g->lg), aw = at(c, g->aw), np = at(c, c->step + 4 * (cu_ptr)DF_ST_KEEP);
+        int nh = g->n_head, stride = g->max_sel;
+        void *s[] = {&lg, &aw, &np, &nh, &stride};
+        /* logits and values: in a pass a warp serves the query heads of its KV head; in a step a warp per head */
+        int hw = c->nb ? g->n_head_kv : nh;
+        if (c->nb) {    /* a pass: a warp takes 32 cells; its 4 KiB of shared memory are laid out for blocks of 256 threads */
+            static const unsigned bx256 = 256;
+            kern kl = c->k_qsa_logit;
+            kl.bx = &bx256;
+            kick(c, kl, (size_t)hw * (size_t)((keep + 31) / 32) * 32, a, 2);
+        } else kick(c, c->k_qsa_logit, (size_t)hw * (size_t)(c->gmode ? tier_of(c, selects(m, p0) ? keep - keep % m->kpool + m->kpool - 1 : keep) : keep) * 32, a, 2);
+        kick(c, c->k_softmax, (size_t)nh * 32, s, 5);
+        /* a pass: a warp takes 32 elements of DF_VR heads */
+        kick(c, c->k_qsa_val, c->nb ? (size_t)hw * (size_t)((nh / hw + DF_VR - 1) / DF_VR) * (size_t)((g->head_dim + 31) / 32) * 32 : (size_t)hw * g->head_dim * 32, a, 2);
+    }
+    out_res(c, L->attn_out);
+    mark(c, P_SPARSE);
+}
+
+static void ffn(df_card *c, clayer *L) {
+    const df_dev *g = &c->g;
+    cu_ptr G = at(c, c->G), lg = at(c, g->a), np = at(c, c->step + 4 * (cu_ptr)DF_ST_NEXP), jobs = at(c, L->ffn_down.jobs);
+    void *r[] = {&G, &lg, &np}, *o[] = {&G, &jobs};
+    mvs(c, &L->ffn_in, 0);
+    kick(c, c->k_route, (size_t)g->n_expert * 32, r, 3);
+    if (c->nb && c->mma && c->pq && L->ffn_m) {     /* the pass's (position, pick) pairs expert by expert: a tile's weights serve up to 32 of them */
+        int gmax = (c->nb * g->n_used + 31) / 32 + g->n_expert, perx = (g->F + 15) / 16 * 32, perd = (g->E + 15) / 16 * 32;
+        cu_ptr xj = at(c, L->ffn_exp.jobs), qa0 = at(c, g->qa);
+        void *n[] = {&G, &c->cnt, &c->perm, &c->grp, &c->nb, &c->slab, &gmax};
+        void *x[] = {&xj, &G, &c->perm, &c->grp, &perx, &gmax, &c->slab, &qa0, &c->pq, &c->qcap};
+        void *d[] = {&G, &jobs, &c->perm, &c->grp, &perd, &gmax, &c->slab, &qa0, &c->pq, &c->qcap};
+        c->tag = "ffn_grp";
+        fire(c, c->f_ffn_cnt, (size_t)g->n_expert * 32, BXW, n);
+        fire(c, c->f_ffn_grp, (size_t)g->n_expert * 32, BXW, n);
+        codes(c, L->ffn_exp);
+        c->tag = L->ffn_exp.tag;
+        fire(c, L->ffn_exp.fam == 23 ? c->f_ffx_iq4 : c->f_ffx, (size_t)perx * (size_t)gmax, BXP, x);
+        codes(c, L->ffn_down);
+        c->tag = L->ffn_down.tag;
+        fire(c, L->down_qk8 ? c->f_ffd_qk : c->f_ffd, (size_t)perd * (size_t)gmax, BXP, d);
+        c->tag = "ffn_mix";
+        kick_m(c, L->down_qk8 ? c->k_ffn_mix_q8 : c->k_ffn_mix, (g->E + 15) / 16, o, 2);
+        mark(c, P_FFN);
+        return;
+    }
+    mv(c, L->ffn_exp, 0);
+    codes(c, L->ffn_down);
+    c->tag = L->ffn_down.tag;
+    kick(c, L->down_qk8 && g->F <= 512 && g->Fs <= 512 ? c->k_ffn_out_qk8 : c->k_ffn_out, (size_t)g->E * 32, o, 2);     /* k_ffn_out_qk8 takes rows of at most 16 runs */
+    mark(c, P_FFN);
+}
+
+/* Every layer, for the position of a step or the positions of a prefill pass. */
+static void layers(df_card *c) {
+    const df_model *m = c->m; const df_dev *g = &c->g;
+    int hcd = m->hc * m->n_embd, n = c->nb ? c->nb : 1;
+    for (int il = 0; il < m->n_layer; il++) {
+        clayer *L = &c->L[il];
+        if (il == m->ple_layer) {
+            cu_ptr G = at(c, c->G);
+            void *q[] = {&G, &L->L};
+            mv(c, L->ple_in, 0);
+            kick(c, c->k_ple_gate, (size_t)m->hc * 32, q, 2);
+            kick(c, c->k_ple_conv, (size_t)hcd, q, 2);
+            if (c->nb) {    /* a pass: the conv's history moves once, after every position's conv */
+                void *h[] = {&G, &L->L, &c->nb, &c->slab};
+                fire(c, c->f_ple_hist_b, (size_t)hcd, BXW, h);
+            }
+            mark(c, P_NGRAM);
+        }
+        rms(c, L->hc_norm[0]);
+        hc_mix(c, L->down[0], L->up[0]);
+        if (m->recr[il]) linear(c, L); else sparse(c, L);
+        rms(c, L->hc_norm[1]);
+        hc_mix(c, L->down[1], L->up[1]);
+        ffn(c, L);
+        if (c->trace) {
+            wait_all();
+            for (int b = 0; b < n; b++) {
+                dtoh(c->trace_buf, g->res + c->so + (cu_ptr)b * c->slab, 4 * (size_t)hcd);
+                c->trace(c->trace_user, c->pos + b, il, c->trace_buf, hcd);
+            }
+            if (c->profile) c->t_last = now();
+        }
+    }
+}
+static void head(df_card *c) {
+    rms(c, c->head_norm);
+    hc_mix(c, c->head_down, c->head_up);
+    mv(c, c->head_out, 0);
+}
+
+/* ---- step ---- */
+
+/* The RoPE tables of position p (and of its pool when p closes one), kept in c->rope: they depend
+   on the position alone, so a step computes those of the next position while the card works. */
+static int rope_tables(df_card *c, int p) {
+    const df_model *m = c->m;
+    int kp = m->kpool;
+    if (c->rope_pos == p) return c->rope_bad;
+    c->rope_pos = p;
+    c->rope_bad = df_rope_table(m, p, c->rope, c->rope + 32);
+    if (!c->rope_bad && (p + 1) % kp == 0) c->rope_bad = df_rope_table(m, p - kp + 1, c->rope + 64, c->rope + 96);
+    return c->rope_bad;
+}
+/* The host part of position p (its token is in c->tok), into h: the token row in every stream, the
+   n-gram rows, the RoPE tables, the step integers. Nonzero on refusal. A step takes the tables from
+   the card's cache (rope_tables); the positions of a pass are filled side by side by several
+   threads, each with tables of its own. */
+static int host_in(df_card *c, int p, float *h, int pass) {
+    const df_model *m = c->m;
+    int E = m->n_embd, hc = m->hc, hcd = hc * E, kp = m->kpool;
+    float *in = h + hcd, rope[128] = {0.0f};
+    int *st = (int *)(in + E + 128);
+    size_t rb = df_row_bytes(m->tok_embd->type, E);
+    df_row_decode(m->tok_embd->type, m->tok_embd->data + (size_t)c->tok[p] * rb, E, h);
+    for (int s = 1; s < hc; s++) memcpy(h + s * E, h, sizeof(float) * (size_t)E);
+    if (m->ple_layer >= 0) df_ple_rows(m, c->tok, p, in);
+    if (pass) {
+        if (df_rope_table(m, p, rope, rope + 32) || ((p + 1) % kp == 0 && df_rope_table(m, p - kp + 1, rope + 64, rope + 96))) return 1;
+        memcpy(in + E, rope, sizeof rope);
+    } else {
+        if (rope_tables(c, p)) return 1;
+        memcpy(in + E, c->rope, sizeof c->rope);
+    }
+    memset(st, 0, sizeof(int) * DF_ST_N);
+    st[DF_ST_POS] = p; st[DF_ST_KEEP] = keep_of(m, p); st[DF_ST_IDENT] = !selects(m, p); st[DF_ST_NEXP] = m->n_expert; st[DF_ST_NV] = pools_of(m, p);
+    return 0;
+}
+
+int df_card_step(df_card *c, int32_t token, float *logits) {
+    const df_model *m = c->m; const df_dev *g = &c->g;
+    int E = m->n_embd, hcd = m->hc * E, p = c->pos, flag = 0, timed = 0;
+    void **gslot = NULL;
+    if (c->bad || token < 0 || token >= m->n_vocab || p >= c->n_ctx) return c->bad = 1;
+    if (c->profile) c->t_last = now();
+    c->ph_t = now();
+    c->tok[p] = token;
+    if (host_in(c, p, c->host, 0)) return c->bad = 1;
+    c->gmode = 0;
+#ifndef DF_EMU
+    if (c->graph && !c->trace && !c->profile && !c->kprof) {
+        int t = 0;
+        if (selects(m, p)) t = 4 + pool_tier(pools_of(m, p));
+        else while (t < 3 && (256 << t) < p + 1) t++;
+        if (t < GTIERS) {
+            gslot = &c->gexec[2 * t + (logits != NULL)];
+            c->gmode = *gslot ? 2 : 1;
+            if (c->gmode == 1) { c->gr = graph_new(); c->n_gdep = 0; c->par = 0; }
+        }
+    }
+#endif
+    if (c->gmode) phase(c, 0);
+    htod(g->res, c->host, 4 * ((size_t)hcd + (size_t)E + 128 + DF_ST_N));
+    if (c->gmode) phase(c, 1);
+    mark(c, P_IO);
+
+    layers(c);
+    if (logits) head(c);
+    { void *a[] = {&c->G}; kick(c, c->k_finite, (size_t)hcd, a, 1); }
+#ifndef DF_EMU
+    if (c->gmode) {
+        if (c->gmode == 1) *gslot = graph_exec(c->gr);
+        graph_run(*gslot);
+        phase(c, 2);
+        if (p + 1 < c->n_ctx) rope_tables(c, p + 1);    /* the next position's tables, while the card works */
+        wait_all();
+        phase(c, 3);
+        timed = c->gmode == 2;      /* the recording step is not a sample */
+        c->gmode = 0; c->graphed++;
+    }
+#else
+    (void)gslot;
+#endif
+    wait_all();
+    mark(c, P_HEAD);
+    dtoh(&flag, g->flag, 4);
+    if (flag) return c->bad = 1;
+    if (logits) { dtoh(logits, g->logits, 4 * (size_t)m->n_vocab); if (df_nonfinite(logits, (size_t)m->n_vocab)) return c->bad = 1; }   /* L-1: the head's own weights */
+    if (timed) { phase(c, 4); c->ph_n++; for (int i = 0; i < 5; i++) c->ph[i] += c->ph1[i]; }
+    mark(c, P_IO);
+    c->pos++; c->steps++;
+    return 0;
+}
+
+/* ---- prefill ---- */
+
+int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user) {
+    const df_model *m = c->m; const df_dev *g = &c->g;
+    int E = m->n_embd, hcd = m->hc * E, flag = 0;
+    if (c->bad || T < 0 || c->pos + T > c->n_ctx) return c->bad = 1;
+    for (int t = 0; t < T; t++) if (tok[t] < 0 || tok[t] >= m->n_vocab) return c->bad = 1;
+    memcpy(c->tok + c->pos, tok, sizeof(int32_t) * (size_t)T);
+    for (int t0 = 0, n; t0 < T; t0 += n) {
+        int w0;         /* the pass's first position whose logits are wanted */
+        long l0 = c->launches;
+        n = T - t0 < c->n_slot ? T - t0 : c->n_slot;
+        w0 = !fn ? n : from > t0 ? from - t0 : 0;
+        if (c->profile) c->t_last = now();
+        {   /* the positions' host parts side by side, one copy, then a launch that moves each into its slot */
+            int nw = hcd + E + 128 + DF_ST_N, bad = 0, b;    /* b out here: MSVC's OpenMP takes no declaration in the loop */
+            cu_ptr res = g->res;
+            void *a[] = {&c->stage, &res, &nw, &n, &c->slab};
+#ifdef _OPENMP
+            #pragma omp parallel for schedule(static) reduction(|:bad)
+#endif
+            for (b = 0; b < n; b++) bad |= host_in(c, c->pos + b, c->host_all + (size_t)b * (size_t)nw, 1);
+            if (bad) return c->bad = 1;
+            htod(c->stage, c->host_all, 4 * (size_t)nw * (size_t)n);
+            fire(c, c->f_in_b, (size_t)nw * (size_t)n, BXW, a);
+        }
+        mark(c, P_IO);
+        c->nb = n;
+        layers(c);
+        { void *a[] = {&c->G}; kick(c, c->k_finite, (size_t)hcd, a, 1); }
+        if (w0 < n) { c->so = (cu_ptr)w0 * c->slab; c->nb = n - w0; head(c); }
+        c->nb = 0; c->so = 0;
+        wait_all();
+        mark(c, P_HEAD);
+        dtoh(&flag, g->flag, 4);
+        if (flag) return c->bad = 1;
+        for (int b = w0; b < n; b++) {
+            dtoh(c->logits, g->logits + (cu_ptr)b * c->slab, 4 * (size_t)m->n_vocab);
+            if (df_nonfinite(c->logits, (size_t)m->n_vocab)) return c->bad = 1;
+            fn(user, c->pos + b, c->logits);
+        }
+        mark(c, P_IO);
+        c->pos += n; c->pre_n += n;
+        c->pre_launches += c->launches - l0; c->launches = l0;
+    }
+    return 0;
+}
+
+void df_card_report(const df_card *c, FILE *f) {
+    size_t fr = 0, tot = 0;
+    dev_mem(&fr, &tot);
+    fprintf(f, "card memory: %.2f GiB held by this context", (double)c->bytes / 1073741824.0);
+    if (tot) fprintf(f, ", %.2f of %.2f GiB free on the card", (double)fr / 1073741824.0, (double)tot / 1073741824.0);
+    fprintf(f, "\nlaunches per step %.1f; %ld of %ld steps ran as one recorded graph\n", c->steps ? (double)c->launches / (double)c->steps : 0.0, c->graphed, c->steps);
+    if (c->sms) fprintf(f, "multiprocessors on the card: %d; threads per block %u in the large products, %u in the few-row launches, %u in the others\n", c->sms, BXF, BXD, BXW);
+    if (opt_fuse) fprintf(f, "--fuse %d; kernels the driver takes in blocks of 32 warps: k_mv_deep %d, k_mv_q8_deep %d, k_up_mix %d, k_up_mix_q6 %d\n",
+                          opt_fuse, c->k_mv_deep.bar, c->k_mv_q8_deep.bar, c->k_up_mix.bar, c->k_up_mix_q6.bar);
+    if (c->ph_n) fprintf(f, "graph step, mean of %ld: host part %.3f ms, copy in %.3f, graph call %.3f, wait %.3f, copy out %.3f\n", c->ph_n,
+                         1e3 * c->ph[0] / (double)c->ph_n, 1e3 * c->ph[1] / (double)c->ph_n, 1e3 * c->ph[2] / (double)c->ph_n,
+                         1e3 * c->ph[3] / (double)c->ph_n, 1e3 * c->ph[4] / (double)c->ph_n);
+    if (c->profile && c->steps + c->pre_n)
+        for (int i = 0; i < P_N; i++) fprintf(f, "profile %-18s %9.3f ms per position\n", prof_name[i], 1e3 * c->prof[i] / (double)(c->steps + c->pre_n));
+    if (c->pre_n) fprintf(f, "prefill: %ld positions, up to %d in a pass, %.1f launches per position\n", c->pre_n, c->n_slot, (double)c->pre_launches / (double)c->pre_n);
+    if (c->kprof && c->steps + c->pre_n) {
+        long units = c->steps + c->pre_n;
+#ifndef DF_EMU
+        fprintf(f, "registers per thread:");
+        for (int k = 0; k < c->n_kn; k++) fprintf(f, " %s %d%s", c->kn[k].name, func_regs(c->kn[k].fn), k < c->n_kn - 1 ? "," : "\n");
+#endif
+        fprintf(f, "each launch waited for and timed alone (a wait is part of every figure):\n");
+        for (int i = 0; i < c->n_kt; i++) {
+            const char *n = "?";
+            for (int k = 0; k < c->n_kn; k++) if (c->kn[k].fn == c->kt[i].fn) n = c->kn[k].name;
+            fprintf(f, "kernel %-16s %-12s %10zu threads %7.1f per position  mean %8.1f us  least %8.1f us  %8.3f ms per position\n", n,
+                    c->kt[i].tag ? c->kt[i].tag : "", c->kt[i].threads, (double)c->kt[i].n / (double)units,
+                    1e6 * c->kt[i].t / (double)c->kt[i].n, 1e6 * c->kt[i].tmin, 1e3 * c->kt[i].t / (double)units);
+        }
+    }
+}
