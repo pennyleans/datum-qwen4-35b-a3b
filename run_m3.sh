@@ -10,7 +10,8 @@
 # usage: sh run_m3.sh [M2OUT] [OUT]    M2OUT is the output directory of run_m2.sh (tiny.gguf, ids.txt)
 # ED=3: the edition 3 draft (host, kernels and emulation built with -DDF_ED3, modules of ptx/e3)
 # With a real model: build as below and run  m3 --ptx ptx/df_fwd.ptx --ids IDS --grid --check avx2 MODEL.gguf [TABLE]
-# PACKED=1 builds the packed attention kernels with IQ4 byte lookups and overlapped Q8 loads.
+# PACKED=1 builds the packed CUDA modules in OUT/packed (OUT/packed-e3 for ED=3).
+# The card tests put the matching m3 beside them. PACKED_DIR points to that directory.
 # PACKED_QSA=1 builds the packed attention value kernels and their matching host in OUT.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -32,7 +33,10 @@ if [ "$packed" = 1 ]; then
     awk '{for (i=1; i<=NF; i++) {print $i; if (++n == 71) exit}} END {if (n != 71) exit 1}' "$m2/ids.txt" > "$out/top64.ids"
     ef="$ef $option"
     px=$out/ptx-packed
-    if [ "$ed" = 3 ] && [ "$option" = -DDF_PACKED ]; then px=$out/ptx-packed-e3; fi
+    if [ "$option" = -DDF_PACKED ]; then
+        px=$out/packed
+        if [ "$ed" = 3 ]; then px=$out/packed-e3; fi
+    fi
     mkdir -p "$px"
     DF_FLAGS="$ef" sh "$here/build_ptx.sh" "$px"
 fi
@@ -151,19 +155,21 @@ if [ "$card" = auto ]; then
     for l in /usr/lib/wsl/lib/libcuda.so.1 /usr/lib/x86_64-linux-gnu/libcuda.so.1 /usr/lib64/libcuda.so.1; do [ -e "$l" ] && card=1; done
 fi
 if [ "$card" = 1 ]; then
-    $cc $fl $src -ldl -lm -o "$out/m3"
-    if [ "$packed" = 1 ]; then check_packed card "$out/m3" "$px/df_fwd.ptx"; fi
-    "$out/m3" --ptx "$px/df_fwd.ptx" --ids "$m2/ids.txt" --grid --check ref "$m2/tiny.gguf" > "$out/card.log" 2>&1 || true
+    m3=$out/m3
+    if [ "$option" = -DDF_PACKED ]; then m3=$px/m3; fi
+    $cc $fl $src -ldl -lm -o "$m3"
+    if [ "$packed" = 1 ]; then check_packed card "$m3" "$px/df_fwd.ptx"; fi
+    "$m3" --ptx "$px/df_fwd.ptx" --ids "$m2/ids.txt" --grid --check ref "$m2/tiny.gguf" > "$out/card.log" 2>&1 || true
     judge "card" "$out/card.log"
     grep -E "^device|^card time|^launches" "$out/card.log"
     for b in 1-1 7-1 33-1 64-1 7-0 64-0; do
         n=${b%-*}; tc=${b#*-}
-        "$out/m3" --ptx "$px/df_fwd.ptx" --ids "$m2/ids.txt" --grid --check ref --prefill --batch $n --tensor $tc "$m2/tiny.gguf" > "$out/card-prefill-$b.log" 2>&1 || true
+        "$m3" --ptx "$px/df_fwd.ptx" --ids "$m2/ids.txt" --grid --check ref --prefill --batch $n --tensor $tc "$m2/tiny.gguf" > "$out/card-prefill-$b.log" 2>&1 || true
         judge "card, prefill with $n positions in a pass, --tensor $tc" "$out/card-prefill-$b.log"
     done
     grep -E "^tensor-core" "$out/card-prefill-64-1.log"
     # the same step recorded as a graph and replayed (no per-layer trace): the logits against the CPU
-    "$out/m3" --ptx "$px/df_fwd.ptx" --ids "$m2/ids.txt" --check ref "$m2/tiny.gguf" > "$out/graph.log" 2>&1 || true
+    "$m3" --ptx "$px/df_fwd.ptx" --ids "$m2/ids.txt" --check ref "$m2/tiny.gguf" > "$out/graph.log" 2>&1 || true
     grep -q "^check: the card's bytes equal the CPU's" "$out/graph.log" || { cat "$out/graph.log"; echo "FAIL: the graph path differs from the CPU pass"; exit 1; }
     d=$(awk '/^logits digest/ {print $3}' "$out/graph.log")
     [ -z "$want" ] || [ "$d" = "$want" ] || { echo "FAIL: graph path digest $d, run_m2.sh gave $want"; exit 1; }

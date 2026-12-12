@@ -8,7 +8,7 @@
 #   -d  also compute the logits digest with the check driver
 #   -p  print the prompt's token ids and stop (no run)
 # Environment: CC, OUT (work directory), THREADS.
-# For packed CUDA, set PACKED_DIR to the output directory of PACKED=1 sh run_m3.sh.
+# For packed CUDA, set PACKED_DIR to OUT/packed from PACKED=1 sh run_m3.sh.
 # Prints the answer, then the prompt's token count, the ID digests and, with -d, the logits digest.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -65,8 +65,8 @@ cuda="-DDF_CUDA"
 ptx=$here/ptx/df_fwd.ptx
 if [ -n "$lib" ] && [ -n "${PACKED_DIR:-}" ]; then
     cuda="$cuda -DDF_PACKED"
-    ptx=$PACKED_DIR/ptx-packed/df_fwd.ptx
-    [ -s "$ptx" ] && [ -s "$PACKED_DIR/ptx-packed/df_fwd80.ptx" ] || { echo "missing packed modules in $PACKED_DIR/ptx-packed" >&2; exit 2; }
+    ptx=$PACKED_DIR/df_fwd.ptx
+    [ -s "$ptx" ] && [ -s "$PACKED_DIR/df_fwd80.ptx" ] || { echo "missing packed modules in $PACKED_DIR" >&2; exit 2; }
 fi
 
 if [ "$digest" = 0 ]; then

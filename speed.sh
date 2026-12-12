@@ -9,8 +9,8 @@
 #   "--batch 1024"), GATE_PREFILL (tok/s this runtime's prefill must reach, default 3000),
 #   PUBLIC_ROUNDS (timed runs of stock with public benchmarks' settings, default 3; 0 skips them),
 #   TOK (path to the tokenizer, built with CC if unset).
-# For packed CUDA, set PACKED_DIR to the output directory of PACKED=1 sh run_m3.sh
-# and pass its m3 executable. Both modules and the executable must come from the same build.
+# For packed CUDA, set PACKED_DIR to OUT/packed from PACKED=1 sh run_m3.sh
+# and pass OUT/packed/m3. Both modules and the executable must come from the same build.
 # Stock runs with the flags its own serving setup uses (flash attention, q4_0 KV cache, the n-gram
 # table on the CPU), temperature 0, no draft model. Writes OUT/speed.json (format datum-speed-1) with
 # every command, every run's numbers and the logs' digests; the logs stay in OUT.
@@ -27,9 +27,10 @@ case "$stock$m3$model$table" in *" "*) echo "paths with spaces are not taken" >&
 n=${N:-256}; flags=${FLAGS:---batch 1024}; gate=${GATE_PREFILL:-3000}
 ptx=$here/ptx/df_fwd.ptx
 if [ -n "${PACKED_DIR:-}" ]; then
-    ptx=$PACKED_DIR/ptx-packed/df_fwd.ptx
+    ptx=$PACKED_DIR/df_fwd.ptx
     case "$ptx" in *" "*) echo "paths with spaces are not taken" >&2; exit 2 ;; esac
-    [ -s "$ptx" ] && [ -s "$PACKED_DIR/ptx-packed/df_fwd80.ptx" ] || { echo "missing packed modules in $PACKED_DIR/ptx-packed" >&2; exit 2; }
+    [ -s "$ptx" ] && [ -s "$PACKED_DIR/df_fwd80.ptx" ] || { echo "missing packed modules in $PACKED_DIR" >&2; exit 2; }
+    cmp -s "$m3" "$PACKED_DIR/m3" || { echo "use the m3 built in $PACKED_DIR" >&2; exit 2; }
 fi
 out=${OUT:-${TMPDIR:-/tmp}/datum-speed}
 mkdir -p "$out"
