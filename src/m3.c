@@ -6,6 +6,7 @@
  * --stop     end the generation after a step that picks this token id (repeatable, up to 8)
  * --prefill  feed the prompt layer by layer (df_card_prefill), up to --batch positions in a pass
  *            (64 unless given), instead of token by token; the same bytes for any batch.
+ *            Up to 1024 positions, or 2048 with --last and a shared logits buffer.
  *            --step-first K feeds the first K prompt tokens token by token before it.
  * --tensor   1 (unless given): a prefill pass runs its coded products on the integer tensor cores
  *            when the card has them (sm_80 on; ptx/df_fwd80.ptx beside the --ptx file); 0: never.
@@ -139,7 +140,10 @@ int main(int argc, char **argv) {
     double t0 = now();
     if (df_card_options(block, block_wide, block_deep, f32_down, par, fuse)) { fprintf(stderr, "refused: --block and --block-deep take a multiple of 32 up to 1024, --block-wide up to 512\n"); return 2; }
     if (!batch) batch = DF_CARD_BATCH;
-    if (prefill && df_card_slots(batch)) { fprintf(stderr, "refused: --batch takes 1 to 1024\n"); return 2; }
+    if (prefill && (last ? df_card_last_slots(batch) : df_card_slots(batch))) {
+        fprintf(stderr, "refused: --batch takes 1 to 1024, or up to 2048 with --last\n");
+        return 2;
+    }
     if (place >= 0 && df_card_place(place)) { fprintf(stderr, "refused: --place takes 0 or 1\n"); return 2; }
     if (tensor >= 0 && df_card_tensor(tensor)) { fprintf(stderr, "refused: --tensor takes 0 or 1\n"); return 2; }
     df_card *c = df_card_new(m, n_ctx, ptx, name, (int)sizeof name, sha);

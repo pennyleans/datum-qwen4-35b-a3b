@@ -70,6 +70,10 @@ check_packed() (
         "$2" --ptx "$3" --ids "$out/top64.ids" --grid --check ref $opts "$out/top64.gguf" > "$log" 2>&1 || { cat "$log"; exit 1; }
         judge "$1, 64 kept cells, batch $n" "$log"
     done
+    # Omit early logits but still check the state at every position.
+    log=$out/$1-top64-last.log
+    "$2" --ptx "$3" --ids "$out/top64.ids" --grid --check ref --prefill --batch 33 --last "$out/top64.gguf" > "$log" 2>&1 || { cat "$log"; exit 1; }
+    judge "$1, 64 kept cells, last logits" "$log"
 )
 
 if command -v "$cxx" >/dev/null 2>&1; then

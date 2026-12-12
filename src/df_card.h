@@ -32,13 +32,16 @@ float *df_card_logits(df_card *c);
  * binary32 values the decoder gives, so the product reads them with no decode. Same bytes out
  * either way. par: in a recorded step, the launches of one stage do not wait for each other.
  * fuse (0 unless set): in a step a kernel that writes a vector writes its L-5 codes too, so the step
- * has a launch fewer: 1 the mixer's norm, 2 its down product, 4 its up product, or a sum of these.
+ * has a launch fewer: 1 the mixer's norm (also the recurrent norm with DF_PACKED), 2 its down product, 4 its up product, or a sum of these.
  * Same bytes out either way.
  * Nonzero on a bad block size. */
 int df_card_options(int block, int block_wide, int block_deep, int f32_down, int par, int fuse);
 /* Before df_card_new: the positions one prefill pass can hold (1 unless set; up to 1024). Each
  * takes card memory for its buffers (about 2 MB on the 35B model). Nonzero on a bad count. */
 int df_card_slots(int n);
+/* For a prompt that needs only its last logits, all slots can share the output
+ * buffer. Up to 2048 positions. A request for earlier logits then fails. */
+int df_card_last_slots(int n);
 /* Before df_card_new: 1 (the default) lets a prefill pass run its coded products on the integer
  * tensor cores where the card has them (sm_80 on, with ptx/df_fwd80.ptx beside the PTX file); 0
  * keeps a warp per (output, position). The bytes are the same. */

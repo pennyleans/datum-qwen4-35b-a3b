@@ -34,6 +34,7 @@ static int opt_regs;        /* a measurement: a cap on the registers of the tens
 #endif
 /* the experts' gate and up tensors go up place by place (iq4_hd in df_fwd.cu): what a pass's tile kernels read next lies next */
 static int opt_fuse;        /* in a step the kernel that writes a vector writes its L-5 codes too: 1 the mixer's norm, 2 its down product, 4 its up product */
+static int opt_last;
 static int opt_slots = 1;   /* positions a prefill pass can hold */
 static int opt_tensor = 1;  /* a prefill pass runs its coded products on the integer tensor cores (_m kernels) where the card has them */
 #ifdef DF_EMU
@@ -111,7 +112,7 @@ struct df_card {
     df_dev g;
     cu_ptr G, head_norm;
     cu_ptr slab0, slab;         /* slot 0; bytes per slot */
-    int n_slot, n_jobs, job_cap;
+    int n_slot, n_jobs, job_cap, last_only;
     uint8_t *img;               /* slot 0's df_dev and job tables (the rest of a slot starts as zeros) */
     size_t head;                /* bytes of img */
     int nb;                     /* positions of the running prefill pass; 0 in a step */
@@ -144,6 +145,10 @@ struct df_card {
          k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route, k_ffn_out, k_ffn_out_qk8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
          k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv;
     void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b;
+#ifdef DF_PACKED_EXPERT
+    cu_ptr group_codes;
+    void *f_ff_pack;
+#endif
     void *f_ffn_cnt, *f_ffn_grp, *f_ffx, *f_ffx_iq4, *f_ffd, *f_ffd_qk;   /* a pass's FFN by expert (tensor-core module) */
     void *f_unit;       /* edition 3: k_unit_m */
     kern k_ffn_mix, k_ffn_mix_q8;
@@ -589,7 +594,12 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     int E = m->n_embd, hc = m->hc, hcd = hc * E, lr = m->hc_lr, hd = m->head_dim, nh = m->n_head, nkv = m->n_head_kv;
     int S = m->ssm_state, kd = S * m->ssm_k_heads, vd = S * m->ssm_v_heads, cd = 2 * kd + vd, U = m->n_used, F = m->n_ff_exp, Fs = m->n_ff_shexp;
     int id = m->idx_dim, ih = m->idx_heads, max_sel = m->idx_top_k + m->kpool, n_pool = n_ctx / m->kpool + 1;
-    size_t big = (size_t)hcd * 2 + (size_t)cd * 2 + (size_t)nh * (size_t)hd * 2 + (size_t)m->n_expert * 2 + 4096;
+    /* a holds QKV and its gate, the embedding keys or the router scores.
+       b holds the recurrent output or the embedding values. c holds the convolution. */
+    size_t na = (size_t)cd + vd;
+    if (na < (size_t)hcd) na = (size_t)hcd;
+    if (na < (size_t)m->n_expert) na = (size_t)m->n_expert;
+    c->last_only = opt_last;
     c->m = m; c->n_ctx = n_ctx; c->rope_pos = -1;
     c->tok = (int32_t *)xalloc((size_t)n_ctx, sizeof(int32_t));
     c->host = (float *)host_alloc(sizeof(float) * ((size_t)hcd + (size_t)E + 128 + DF_ST_N));
@@ -598,11 +608,11 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     df_dev *g = &c->g;
     /* the buffers of a slot: sizes in binary32 (or int), each rounded up to 256 bytes */
 #define SLOT_BUFS(X) \
-    X(res, (size_t)hcd + (size_t)E + 128 + DF_ST_N) X(xn, hcd) X(lo, lr) X(inj, hc) X(cur, E) X(a, big) X(b, big) X(c, big) \
+    X(res, (size_t)hcd + (size_t)E + 128 + DF_ST_N) X(xn, hcd) X(lo, lr) X(inj, hc) X(cur, E) X(a, na) X(b, vd > E ? vd : E) X(c, cd) \
     X(g, (size_t)U * F + Fs) X(pick, U) X(pw, U) X(sg, 1) X(qf, (size_t)2 * hd * nh) X(kv, (size_t)hd * nkv) X(qh, (size_t)hd * nh) \
     X(qi, (size_t)ih * id) X(att, (size_t)hd * nh) X(cells, max_sel) X(lg, (size_t)nh * max_sel) X(aw, (size_t)nh * max_sel) \
     X(sd, (size_t)ih * n_pool) X(score, n_pool) X(beta, m->ssm_v_heads) X(eg, m->ssm_v_heads) X(gated, hcd) X(nrm, hcd) \
-    X(logits, m->n_vocab) X(injw, hc) X(sel, n_pool) X(qa, qa_floats) X(dn, opt_slots > 1 ? (size_t)U * E : 1)
+    X(logits, c->last_only ? 0 : m->n_vocab) X(injw, hc) X(sel, n_pool) X(qa, qa_floats) X(dn, opt_slots > 1 ? (size_t)U * E : 1)
     /* the code arena: under 2 bytes per element of every vector a coded product reads, and room to round each record up */
     size_t qa_floats = ((size_t)hcd + (size_t)lr + 2 * (size_t)E + (size_t)hd * nh + (size_t)cd + (size_t)vd + (size_t)U * F + (size_t)Fs) / 2 + 64 * ((size_t)U + 24);
     n_qreg = 0; qa_used = 0; qa_cap = 4 * qa_floats;
@@ -626,6 +636,8 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     }
     g->in = g->res + 4 * (cu_ptr)hcd;
     c->step = g->in + 4 * (cu_ptr)(E + 128);
+    /* slots_up moves only addresses inside the first slot. */
+    if (c->last_only) g->logits = floats(c, (size_t)m->n_vocab);
     g->flag = room(c, 4);
     g->E = E; g->hc = hc; g->lr = lr; g->n_head = nh; g->n_head_kv = nkv; g->head_dim = hd;
     g->n_expert = m->n_expert; g->n_used = U; g->F = F; g->Fs = Fs;
@@ -763,13 +775,24 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 #ifdef DF_ED3
     c->f_unit = kget_m(c, "k_unit");
 #endif
-    c->f_ffx = kget_m(c, "k_ffx"); c->f_ffx_iq4 = kget_m(c, "k_ffx_iq4"); c->f_ffd = kget_m(c, "k_ffd"); c->f_ffd_qk = kget_m(c, "k_ffd_qk");
+    c->f_ffx = kget_m(c, "k_ffx"); c->f_ffd = kget_m(c, "k_ffd");
+#ifdef DF_PACKED_EXPERT
+    c->f_ff_pack = kget_m(c, "k_ff_pack");
+    c->f_ffx_iq4 = kget_m(c, "k_ffx_iq4_packed"); c->f_ffd_qk = kget_m(c, "k_ffd_qk_packed");
+#else
+    c->f_ffx_iq4 = kget_m(c, "k_ffx_iq4"); c->f_ffd_qk = kget_m(c, "k_ffd_qk");
+#endif
     c->k_ffn_mix.m = kget_m(c, "k_ffn_mix"); c->k_ffn_mix_q8.m = kget_m(c, "k_ffn_mix_q8"); c->k_ffn_mix.bx = c->k_ffn_mix_q8.bx = &BXF;
     c->qcap = qa_cap;
     if (c->mma && c->n_slot > 1) {
         c->pq = room(c, (size_t)((c->n_slot + 31) / 32) * 32 * qa_cap);
         c->cnt = room(c, 4 * 33 * (size_t)m->n_expert); c->perm = room(c, 4 * (size_t)c->n_slot * (size_t)U);
-        c->grp = room(c, 12 * (((size_t)c->n_slot * (size_t)U + 31) / 32 + (size_t)m->n_expert));
+        const size_t groups = ((size_t)c->n_slot * (size_t)U + 31) / 32 + (size_t)m->n_expert;
+        c->grp = room(c, 12 * groups);
+#ifdef DF_PACKED_EXPERT
+        /* Gate and up use 64 runs per group. Down reuses the same space for 16. */
+        if (E == 2048 || F == 512) c->group_codes = room(c, groups * (E == 2048 ? 64 * 1152 : 16 * 1280));
+#endif
     }
     memcpy(c->img, g, sizeof *g);
     slots_up(c);
@@ -806,7 +829,12 @@ int df_card_options(int block, int block_wide, int block_deep, int f32_down, int
 }
 int df_card_slots(int n) {
     if (n < 1 || n > 1024) return 1;
-    opt_slots = n;
+    opt_slots = n; opt_last = 0;
+    return 0;
+}
+int df_card_last_slots(int n) {
+    if (n < 1 || n > 2048) return 1;
+    opt_slots = n; opt_last = 1;
     return 0;
 }
 int df_card_place(int on) { opt_place = on != 0; return on != 0 && on != 1; }
@@ -1134,6 +1162,14 @@ static void sparse(df_card *c, clayer *L) {
     mark(c, P_SPARSE);
 }
 
+#ifdef DF_PACKED_EXPERT
+static void pack_group(df_card *c, cu_ptr G, cu_ptr jobs, int groups, int down) {
+    void *a[] = {&G, &jobs, &c->perm, &c->grp, &groups, &c->slab, &c->group_codes, &down};
+    const int width = down ? c->g.F : c->g.E;
+    fire(c, c->f_ff_pack, (size_t)groups * (size_t)width, BXP, a);
+}
+#endif
+
 static void ffn(df_card *c, clayer *L) {
     const df_dev *g = &c->g;
     cu_ptr G = at(c, c->G), lg = at(c, g->a), np = at(c, c->step + 4 * (cu_ptr)DF_ST_NEXP), jobs = at(c, L->ffn_down.jobs);
@@ -1149,17 +1185,33 @@ static void ffn(df_card *c, clayer *L) {
         int gmax = (c->nb * g->n_used + 31) / 32 + g->n_expert, perx = (g->F + 15) / 16 * 32, perd = (g->E + 15) / 16 * 32;
         cu_ptr xj = at(c, L->ffn_exp.jobs), qa0 = at(c, g->qa);
         void *n[] = {&G, &c->cnt, &c->perm, &c->grp, &c->nb, &c->slab, &gmax};
-        void *x[] = {&xj, &G, &c->perm, &c->grp, &perx, &gmax, &c->slab, &qa0, &c->pq, &c->qcap};
-        void *d[] = {&G, &jobs, &c->perm, &c->grp, &perd, &gmax, &c->slab, &qa0, &c->pq, &c->qcap};
+        cu_ptr px = c->pq, pd = c->pq;
+        int iq4 = L->ffn_exp.fam == 23, qk = L->down_qk8;
+        void *x[] = {&xj, &G, &c->perm, &c->grp, &perx, &gmax, &c->slab, &qa0, &px, &c->qcap};
+        void *d[] = {&G, &jobs, &c->perm, &c->grp, &perd, &gmax, &c->slab, &qa0, &pd, &c->qcap};
         DIAG(c->tag = "ffn_grp");
         fire(c, c->f_ffn_cnt, (size_t)g->n_expert * 32, BXW, n);
         fire(c, c->f_ffn_grp, (size_t)g->n_expert * 32, BXW, n);
         codes(c, L->ffn_exp);
+#ifdef DF_PACKED_EXPERT
+        iq4 = iq4 && g->E == 2048;
+        if (iq4) {
+            pack_group(c, G, xj, gmax, 0);
+            px = c->group_codes;
+        }
+#endif
         DIAG(c->tag = L->ffn_exp.tag);
-        fire(c, L->ffn_exp.fam == 23 ? c->f_ffx_iq4 : c->f_ffx, (size_t)perx * (size_t)gmax, BXP, x);
+        fire(c, iq4 ? c->f_ffx_iq4 : c->f_ffx, (size_t)perx * (size_t)gmax, BXP, x);
         codes(c, L->ffn_down);
+#ifdef DF_PACKED_EXPERT
+        qk = qk && g->F == 512;
+        if (qk) {
+            pack_group(c, G, jobs, gmax, 1);
+            pd = c->group_codes;
+        }
+#endif
         DIAG(c->tag = L->ffn_down.tag);
-        fire(c, L->down_qk8 ? c->f_ffd_qk : c->f_ffd, (size_t)perd * (size_t)gmax, BXP, d);
+        fire(c, qk ? c->f_ffd_qk : c->f_ffd, (size_t)perd * (size_t)gmax, BXP, d);
         DIAG(c->tag = "ffn_mix");
         kick_m(c, L->down_qk8 ? c->k_ffn_mix_q8 : c->k_ffn_mix, (g->E + 15) / 16, o, 2);
         mark(c, P_FFN);
@@ -1315,7 +1367,8 @@ int df_card_step(df_card *c, int32_t token, float *logits) {
 int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user) {
     const df_model *m = c->m; const df_dev *g = &c->g;
     int E = m->n_embd, hcd = m->hc * E, flag = 0;
-    if (c->bad || T < 0 || c->pos + T > c->n_ctx) return c->bad = 1;
+    if (c->bad || T < 0 || T > c->n_ctx - c->pos) return c->bad = 1;
+    if (c->last_only && fn && T > 1 && from < T - 1) return c->bad = 1;
     for (int t = 0; t < T; t++) if (tok[t] < 0 || tok[t] >= m->n_vocab) return c->bad = 1;
     memcpy(c->tok + c->pos, tok, sizeof(int32_t) * (size_t)T);
     for (int t0 = 0, n; t0 < T; t0 += n) {
@@ -1349,7 +1402,7 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
         dtoh(&flag, g->flag, 4);
         if (flag) return c->bad = 1;
         for (int b = w0; b < n; b++) {
-            dtoh(c->logits, g->logits + (cu_ptr)b * c->slab, 4 * (size_t)m->n_vocab);
+            dtoh(c->logits, g->logits + (c->last_only ? 0 : (cu_ptr)b * c->slab), 4 * (size_t)m->n_vocab);
             if (df_nonfinite(c->logits, (size_t)m->n_vocab)) return c->bad = 1;
             fn(user, c->pos + b, c->logits);
         }
