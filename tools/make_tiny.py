@@ -8,8 +8,9 @@ only an F32 file compares to it at binary32 accuracy. Two modes write one:
   split  the n-gram table goes into a second file, OUT.ple, as it does for the real model
   wide   the widths of the real model (2048 wide, 16 heads of 256 on 2 key heads, 128 state) on 4 layers and 16 experts
   top8   with wide: attention keeps 8 cells, so a short prompt reaches the selected-cells path
+  top64  keep 64 cells to test two full rounds of 32 stripes and the next partial pool
   downqk with wide: the experts' down matrices as Q4_K and Q5_K by turns, as the real file has them
-usage: PYTHONPATH=<llama.cpp>/gguf-py make_tiny.py OUT.gguf [SEED] [f32|deq] [split] [wide] [top8] [downqk]"""
+usage: PYTHONPATH=<llama.cpp>/gguf-py make_tiny.py OUT.gguf [SEED] [f32|deq] [split] [wide] [top8|top64] [downqk]"""
 import sys
 import numpy as np
 from gguf import GGUFWriter, GGUFValueType as VT, GGMLQuantizationType as T
@@ -32,6 +33,7 @@ if "wide" in MODE:
     NE, NU, FF, FS = 16, 8, 512, 512
     S, NK, NV, PG, PD, NL = 128, 16, 32, 8, 128, 4
     if "top8" in MODE: TOPK = 8
+if "top64" in MODE: TOPK = 64
 HCD = HC * E
 recr = [(i + 1) % 4 != 0 for i in range(NL)]
 vocabs = [101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179][:(NG - 1) * PG]

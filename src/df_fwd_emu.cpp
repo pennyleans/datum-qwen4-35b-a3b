@@ -144,9 +144,14 @@ extern "C" void df_fwd_emu_launch(void *fn, unsigned threads, unsigned bx, void 
 template <class... A, size_t... I> static void call(void (*f)(A...), void **p, std::index_sequence<I...>) { f(*(A *)p[I]...); }
 template <class... A> static void call(void (*f)(A...), void **p) { call(f, p, std::index_sequence_for<A...>{}); }
 /* Every kernel has a prefill twin (name_b); k_gdn_hist_b, k_ple_hist_b, k_mvf_b and k_in_b serve the prefill pass alone. */
+#ifdef DF_PACKED_QSA
+#define QSA_VALUE(X) X(k_qsa_val4)
+#else
+#define QSA_VALUE(X) X(k_qsa_val)
+#endif
 #define TWINNED(X) X(k_mv) X(k_mv_q8) X(k_mv_qk) X(k_mv_q6) X(k_mv_iq4) X(k_mv_deep) X(k_mv_q8_deep) X(k_rms) X(k_out_res) X(k_out_res_q8) X(k_up_mix) X(k_up_mix_q6) X(k_ffn_out_qk8) X(k_finite) X(k_gdn_conv) X(k_gdn_ab) X(k_gdn_norm) \
     X(k_softmax) X(k_route) X(k_ffn_out) X(k_qsa_norm) X(k_qsa_pool) X(k_qsa_dot) X(k_qsa_score) X(k_qsa_rank) X(k_qsa_cells) \
-    X(k_qsa_logit) X(k_qsa_val) X(k_ple_gate) X(k_ple_conv) X(k_act32)
+    X(k_qsa_logit) QSA_VALUE(X) X(k_ple_gate) X(k_ple_conv) X(k_act32)
 #define T(name) static void t_##name(void **p) { call(name, p); }
 #define T2(name) T(name) T(name##_b)
 /* The tensor-core kernels of a prefill pass (name_m). */
