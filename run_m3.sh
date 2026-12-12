@@ -12,10 +12,10 @@
 # With a real model: build as below and run  m3 --ptx ptx/df_fwd.ptx --ids IDS --grid --check avx2 MODEL.gguf [TABLE]
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-m2=${1:-${TMPDIR:-/tmp}/detfloat-m2}
+m2=${1:-${TMPDIR:-/tmp}/datum-m2}
 ed=${ED:-2}; ef=; px=$here/ptx; e3=
 [ "$ed" = 3 ] && { ef=-DDF_ED3; px=$here/ptx/e3; e3="--edition 3"; }
-out=${2:-${TMPDIR:-/tmp}/detfloat-m3$ef}
+out=${2:-${TMPDIR:-/tmp}/datum-m3$ef}
 mkdir -p "$out"
 [ -f "$m2/tiny.gguf" ] && [ -f "$m2/ids.txt" ] || { echo "run run_m2.sh first: $m2/tiny.gguf and ids.txt are missing"; exit 2; }
 if command -v python3 >/dev/null 2>&1; then

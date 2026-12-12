@@ -1,4 +1,4 @@
-/* detfloat NEON backend (AArch64). Same bytes as df_ref.c.
+/* Datum NEON backend (AArch64). Same bytes as df_ref.c.
    Vector lanes run across outputs (or across the 16 stripes of a standalone sum),
    never across the k of an ordered fold. Integer sums are exact, so their lanes are free. */
 #include "df.h"

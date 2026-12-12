@@ -1,4 +1,4 @@
-/* detfloat CUDA backend. Loads ptx/df_kern.ptx through the driver library, resolved by name
+/* Datum CUDA backend. Loads ptx/df_kern.ptx through the driver library, resolved by name
    at run time: no CUDA header or toolkit takes part in the build. Every wrapper copies its
    inputs to the card, launches, and copies the result back; weights are uploaded once.
    With -DDF_EMU the same wrappers run the kernels on the CPU (df_emu.cpp).

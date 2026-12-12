@@ -4,7 +4,7 @@
 # usage: sh run_cuda.sh [OUT] [exp]     (exp also runs exp over all 2^32 inputs on the card)
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-out=${1:-${TMPDIR:-/tmp}/detfloat-m1}
+out=${1:-${TMPDIR:-/tmp}/datum-m1}
 mkdir -p "$out"
 cc=${CC:-gcc}
 fl="-std=c17 -ffp-contract=off -Wall -Wextra -O2 -DDF_CUDA -I$here/src"

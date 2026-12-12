@@ -12,7 +12,7 @@
 # Needs python3 with numpy and gguf-py (pip install gguf, or GGUF_PY). OUT defaults to a temporary directory.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-out=${1:-${TMPDIR:-/tmp}/detfloat-m2}
+out=${1:-${TMPDIR:-/tmp}/datum-m2}
 tol=${TOL:-1e-4}
 mkdir -p "$out"
 [ -n "${GGUF_PY:-}" ] && export PYTHONPATH="$GGUF_PY${PYTHONPATH:+:$PYTHONPATH}"

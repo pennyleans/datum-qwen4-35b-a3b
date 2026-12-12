@@ -1,4 +1,4 @@
-/* detfloat card forward pass: the device kernels of one Qwen4 (qwen4exp) step. clang compiles this
+/* Datum card forward pass: the device kernels of one Qwen4 (qwen4exp) step. clang compiles this
    file to PTX (build_ptx.sh); ptx/df_fwd.ptx is the artifact a card runs. Each kernel does the same
    operations in the same order as the CPU pass (df_model.c), so the bytes are the same.
    All state stays on the card: the host queues the launches of a step and waits once.

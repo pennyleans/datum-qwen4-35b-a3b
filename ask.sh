@@ -16,11 +16,9 @@ shift $((OPTIND - 1))
 [ $# -eq 2 ] || [ $# -eq 3 ] || { echo "usage: sh ask.sh [-n MAX_TOKENS] [-e EFFORT] [-c] [-p] MODEL.gguf [TABLE.gguf_file] \"question\"" >&2; exit 2; }
 case $effort in xhigh|high|low|off) ;; *) echo "effort is xhigh, high, low or off" >&2; exit 2 ;; esac
 model=$1; table=""; [ $# -eq 3 ] && { table=$2; shift; }; q=$2
-out=${OUT:-${TMPDIR:-/tmp}/detfloat-ask}
+out=${OUT:-${TMPDIR:-/tmp}/datum-ask}
 mkdir -p "$out"
-cc=${CC:-}
-[ -n "$cc" ] || for c in gcc clang cc; do command -v $c >/dev/null 2>&1 && { cc=$c; break; }; done
-[ -n "$cc" ] || { echo "no C compiler (set CC)" >&2; exit 1; }
+. "$here/tools/cc.sh"
 be=ref; fl=""; extra=""
 case "$(uname -m)" in
     x86_64|amd64)
@@ -37,7 +35,7 @@ threads=${THREADS:-$( (getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu || echo 1)
 base="-std=c17 -ffp-contract=off -O2 -I$here/src"
 fwd="$here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_ref.c $here/src/sha256.c"
 sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'; }
-$cc -std=c17 -O2 -I"$here/src" "$here/src/df_tok.c" "$here/src/df_gguf.c" "$here/src/tok.c" -o "$out/tok"
+build_tok
 lib=""
 for l in /usr/lib/wsl/lib/libcuda.so.1 /usr/lib/x86_64-linux-gnu/libcuda.so.1 /usr/lib64/libcuda.so.1; do [ -e "$l" ] && lib=$l; done
 [ $cpu = 1 ] && lib=""

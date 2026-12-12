@@ -288,7 +288,7 @@ struct df_ctx {
     float *score;
 };
 
-static void *zalloc(size_t n, size_t sz) { void *p = calloc(n ? n : 1, sz); if (!p) { fprintf(stderr, "detfloat: out of memory\n"); exit(3); } return p; }
+static void *zalloc(size_t n, size_t sz) { void *p = calloc(n ? n : 1, sz); if (!p) { fprintf(stderr, "Datum: out of memory\n"); exit(3); } return p; }
 
 df_ctx *df_ctx_new(const df_model *m, const df_kernels *k, int n_ctx, int threads) {
     df_ctx *c = (df_ctx *)zalloc(1, sizeof *c);

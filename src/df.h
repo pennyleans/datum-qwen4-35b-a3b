@@ -1,4 +1,4 @@
-/* detfloat: kernels under the arithmetic law (LAW.md). C17, little-endian, binary32. */
+/* Datum: kernels under the arithmetic law (LAW.md). C17, little-endian, binary32. */
 #ifndef DF_H
 #define DF_H
 #include <stddef.h>
