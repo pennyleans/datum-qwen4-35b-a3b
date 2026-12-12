@@ -10,6 +10,7 @@
 # usage: sh run_m3.sh [M2OUT] [OUT]    M2OUT is the output directory of run_m2.sh (tiny.gguf, ids.txt)
 # ED=3: the edition 3 draft (host, kernels and emulation built with -DDF_ED3, modules of ptx/e3)
 # With a real model: build as below and run  m3 --ptx ptx/df_fwd.ptx --ids IDS --grid --check avx2 MODEL.gguf [TABLE]
+# PACKED_QSA=1 builds the packed attention value kernels and their matching host in OUT.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 m2=${1:-${TMPDIR:-/tmp}/datum-m2}
@@ -18,6 +19,16 @@ ed=${ED:-2}; ef=; px=$here/ptx; e3=
 out=${2:-${TMPDIR:-/tmp}/datum-m3$ef}
 mkdir -p "$out"
 [ -f "$m2/tiny.gguf" ] && [ -f "$m2/ids.txt" ] || { echo "run run_m2.sh first: $m2/tiny.gguf and ids.txt are missing"; exit 2; }
+packed=${PACKED_QSA:-0}
+if [ "$packed" = 1 ]; then
+    # At 68 tokens selection starts. Through 71 the open pool has every possible length.
+    python3 "$here/tools/make_tiny.py" "$out/top64.gguf" 1 top64 > /dev/null
+    awk '{for (i=1; i<=NF; i++) {print $i; if (++n == 71) exit}} END {if (n != 71) exit 1}' "$m2/ids.txt" > "$out/top64.ids"
+    ef="$ef -DDF_PACKED_QSA"
+    px=$out/ptx-packed
+    mkdir -p "$px"
+    DF_FLAGS="$ef" sh "$here/build_ptx.sh" "$px"
+fi
 if command -v python3 >/dev/null 2>&1; then
     r=$(python3 "$here/tools/check_ptx.py" "$px/df_fwd.ptx") || { echo "$r"; echo "FAIL: the PTX breaks the law (tools/check_ptx.py)"; exit 1; }
     echo "$r" | tail -1
@@ -38,6 +49,17 @@ judge() { # label, log
     grep -E "^state digest|^grid root" "$2"
 }
 root=
+
+check_packed() (
+    root=; want=
+    for n in 0 7 33 64; do
+        opts=
+        [ "$n" = 0 ] || opts="--prefill --batch $n"
+        log=$out/$1-top64-$n.log
+        "$2" --ptx "$3" --ids "$out/top64.ids" --grid --check ref $opts "$out/top64.gguf" > "$log" 2>&1 || { cat "$log"; exit 1; }
+        judge "$1, 64 kept cells, batch $n" "$log"
+    done
+)
 
 if command -v "$cxx" >/dev/null 2>&1; then
     set -- "$out/emu-kern.o"
@@ -80,6 +102,7 @@ if command -v "$cxx" >/dev/null 2>&1; then
             done
         done
     fi
+    if [ "$packed" = 1 ]; then check_packed emu "$out/m3-emu" none; fi
     # WIDE=1: also a model with the real widths (2048 wide, 16 heads of 256 on 2 key heads) that keeps
     # 8 cells, so a short prompt reaches what the small model's shape does not (about 2 minutes)
     if [ "${WIDE:-0}" = 1 ]; then
@@ -122,6 +145,7 @@ if [ "$card" = auto ]; then
 fi
 if [ "$card" = 1 ]; then
     $cc $fl $src -ldl -lm -o "$out/m3"
+    if [ "$packed" = 1 ]; then check_packed card "$out/m3" "$px/df_fwd.ptx"; fi
     "$out/m3" --ptx "$px/df_fwd.ptx" --ids "$m2/ids.txt" --grid --check ref "$m2/tiny.gguf" > "$out/card.log" 2>&1 || true
     judge "card" "$out/card.log"
     grep -E "^device|^card time|^launches" "$out/card.log"
@@ -139,5 +163,9 @@ if [ "$card" = 1 ]; then
     echo "PASS: graph path equals the CPU pass on the logits of every position; logits digest $d"
     grep -E "^card time|^launches|^graph" "$out/graph.log"
 else
+    if [ "$packed" = 1 ] && ! command -v "$cxx" >/dev/null 2>&1; then
+        echo "FAIL: packed attention needs a card or a C++ compiler for emulation"
+        exit 1
+    fi
     echo "SKIP: no NVIDIA driver library on this machine"
 fi

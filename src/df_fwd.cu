@@ -1130,6 +1130,86 @@ DEV void qsa_logit1_body(int t, const df_dev *g, const df_dlayer *l) {
 KERNEL k_qsa_logit(const df_dev *g, const df_dlayer *l) { qsa_logit1_body(tid(), g, l); }
 KERNEL k_qsa_logit_b(const df_dev *g, const df_dlayer *l, SLOT_ARGS) { SLOT_OPEN; qsa_logit_body(t, AT(const df_dev *, g), l); }
 
+#ifdef DF_PACKED_QSA
+static_assert(DF_VR == 4, "packed value tiles serve four query heads");
+
+/* In a step each warp reads four adjacent elements of one head. The head
+   width is a multiple of 32, so every v4f starts on a 16-byte boundary. */
+KERNEL k_qsa_val4(const df_dev *g, const df_dlayer *l) {
+    const int t = tid(), w = t >> 5, s = t & 31, hd = g->head_dim;
+    const int h = (4 * w) / hd, d = (4 * w) % hd;
+    if (h >= g->n_head) return;
+    const int n_keep = DF_STEP(g)[DF_ST_KEEP], ident = DF_STEP(g)[DF_ST_IDENT];
+    const int gk = h / (g->n_head / g->n_head_kv);
+    const u64 cell_sz = (u64)g->n_head_kv * hd;
+    const float *aw = CF(g->aw) + (u64)h * g->max_sel, *vc = CF(l->vc) + gk * hd + d;
+    const int *cells = MI(g->cells);
+    float acc[4] = {};
+#ifdef __clang__
+#pragma unroll 4
+#endif
+    for (int a = s; a < n_keep; a += 32) {
+        const v4f v = *(const v4f *)(vc + (u64)(ident ? a : cells[a]) * cell_sz);
+        UNROLL_ALL for (int j = 0; j < 4; j++) acc[j] = FMA(aw[a], v[j], acc[j]);
+    }
+    UNROLL_ALL for (int j = 0; j < 4; j++) {
+        const float o = wsum(acc[j], s);
+        if (s == j) MF(g->att)[h * hd + d + j] = o * sigmoid1(CF(g->qf)[h * 2 * hd + hd + d + j]);
+    }
+}
+
+/* In a pass a pair of lanes reads eight adjacent elements for four heads.
+   One warp computes 32 outputs. Pair i holds stripes i and i + 16. */
+DEV void val4_cell(float *acc, const float *const *aw, const float *vc, u64 cell_sz, const int *cells, int ident, int a) {
+    const v4f v = *(const v4f *)(vc + (u64)(ident ? a : cells[a]) * cell_sz);
+    UNROLL_ALL for (int r = 0; r < 4; r++) {
+        const float weight = aw[r][a];
+        UNROLL_ALL for (int j = 0; j < 4; j++) acc[4 * r + j] = FMA(weight, v[j], acc[4 * r + j]);
+    }
+}
+KERNEL k_qsa_val4_b(const df_dev *g0, const df_dlayer *l, SLOT_ARGS) {
+    SLOT_OPEN;
+    const df_dev *g = AT(const df_dev *, g0);
+    const int w = t >> 5, s = t & 31, stripe = s >> 1;
+    const int hd = g->head_dim, R = g->n_head / g->n_head_kv;
+    const int nd = hd / 8, nr = (R + 3) / 4, group = w / nd, gk = group / nr;
+    if (gk >= g->n_head_kv) return;
+    const int r0 = 4 * (group % nr), d0 = 8 * (w % nd) + 4 * (s & 1);
+    const int n_keep = DF_STEP(g)[DF_ST_KEEP], ident = DF_STEP(g)[DF_ST_IDENT];
+    const u64 cell_sz = (u64)g->n_head_kv * hd;
+    const float *vc = CF(l->vc) + gk * hd + d0, *aw[4];
+    const int *cells = MI(g->cells);
+    UNROLL_ALL for (int r = 0; r < 4; r++) {
+        const int h = gk * R + (r0 + r < R ? r0 + r : R - 1);
+        aw[r] = CF(g->aw) + (u64)h * g->max_sel;
+    }
+    float lo[16] = {}, hi[16] = {};
+    int a = stripe;
+    LOOP1 for (; a + 16 < n_keep; a += 32) {
+        val4_cell(lo, aw, vc, cell_sz, cells, ident, a);
+        val4_cell(hi, aw, vc, cell_sz, cells, ident, a + 16);
+    }
+    if (a < n_keep) val4_cell(lo, aw, vc, cell_sz, cells, ident, a);
+
+    /* L-4 distance 16 is local. At each smaller distance the pair keeps
+       half the outputs and sends the other half to its partner. All
+       lanes shuffle, including padded heads in the last group. */
+    UNROLL_ALL for (int i = 0; i < 16; i++) lo[i] = lo[i] + hi[i];
+    UNROLL_ALL for (int gap = 8; gap; gap >>= 1) {
+        const int upper = stripe & gap;
+        UNROLL_ALL for (int j = 0; j < gap; j++) {
+            const float x = lo[j], y = lo[j + gap];
+            const float z = wget(upper ? x : y, s, s ^ (2 * gap));
+            lo[j] = upper ? z + y : x + z;
+        }
+    }
+    const int r = r0 + (stripe >> 2), d = d0 + (stripe & 3);
+    if (r < R) {
+        const int h = gk * R + r;
+        MF(g->att)[h * hd + d] = lo[0] * sigmoid1(CF(g->qf)[h * 2 * hd + hd + d]);
+    }
+}
+#else
 /* In a prefill pass: warp per (KV head, DF_VR of its query heads, 32 elements), lane = element. For
    each (head, element) the L-4 reduction over the kept cells of weight * value, then the gate. A
    lane holds the 32 stripes of its sums and adds their tree itself (no shuffle); a cell's values
@@ -1176,6 +1256,8 @@ DEV void qsa_val1_body(int t, const df_dev *g, const df_dlayer *l) {
 }
 KERNEL k_qsa_val(const df_dev *g, const df_dlayer *l) { qsa_val1_body(tid(), g, l); }
 KERNEL k_qsa_val_b(const df_dev *g, const df_dlayer *l, SLOT_ARGS) { SLOT_OPEN; qsa_val_body(t, AT(const df_dev *, g), l); }
+
+#endif
 
 /* ---- n-gram layer (PLE) ---- */
 

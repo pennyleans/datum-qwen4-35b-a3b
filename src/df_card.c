@@ -738,7 +738,14 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     KM(k_out_res, BXF); KM(k_out_res_q8, BXF); K(k_ffn_out, BXF); K(k_ffn_out_qk8, BXF);
     K(k_rms, BXW); KM(k_up_mix, BXW); KM(k_up_mix_q6, BXW); K(k_finite, BXW); K(k_gdn_conv, BXW); K(k_gdn_ab, BXW); K(k_gdn_norm, BXW);
     K(k_softmax, BXW); K(k_route, BXW); K(k_qsa_norm, BXW); K(k_qsa_pool, BXW); K(k_qsa_dot, BXW); K(k_qsa_score, BXW); K(k_qsa_rank, BXW); K(k_qsa_cells, BXW);
-    K(k_qsa_logit, BXW); K(k_qsa_val, BXW); K(k_ple_gate, BXW);
+    K(k_qsa_logit, BXW);
+#ifdef DF_PACKED_QSA
+    /* Different entry names prevent a host and a module with different grids from running together. */
+    c->k_qsa_val = kget(c, "k_qsa_val4", &BXW, 1);
+#else
+    K(k_qsa_val, BXW);
+#endif
+    K(k_ple_gate, BXW);
 #undef K
 #undef KM
     c->k_ple_conv = kget(c, "k_ple_conv", &BXW, 1);
@@ -1097,8 +1104,14 @@ static void sparse(df_card *c, clayer *L) {
             kick(c, kl, (size_t)hw * (size_t)((keep + 31) / 32) * 32, a, 2);
         } else kick(c, c->k_qsa_logit, (size_t)hw * (size_t)(c->gmode ? tier_of(c, selects(m, p0) ? keep - keep % m->kpool + m->kpool - 1 : keep) : keep) * 32, a, 2);
         kick(c, c->k_softmax, (size_t)nh * 32, s, 5);
-        /* a pass: a warp takes 32 elements of DF_VR heads */
-        kick(c, c->k_qsa_val, c->nb ? (size_t)hw * (size_t)((nh / hw + DF_VR - 1) / DF_VR) * (size_t)((g->head_dim + 31) / 32) * 32 : (size_t)hw * g->head_dim * 32, a, 2);
+        /* Elements per warp. A pass shares the reads across DF_VR heads. */
+#ifdef DF_PACKED_QSA
+        const int elements = c->nb ? 8 : 4;
+#else
+        const int elements = c->nb ? 32 : 1;
+#endif
+        size_t groups = c->nb ? (size_t)hw * ((nh / hw + DF_VR - 1) / DF_VR) : (size_t)nh;
+        kick(c, c->k_qsa_val, groups * (g->head_dim / elements) * 32, a, 2);
     }
     out_res(c, L->attn_out);
     mark(c, P_SPARSE);
