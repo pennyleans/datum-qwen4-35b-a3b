@@ -1,12 +1,11 @@
-/* Datum NEON backend (AArch64). Same bytes as df_ref.c.
+/* Datum NEON backend (AArch64). Same bytes as the scalar reference.
    Vector lanes run across outputs (or across the 16 stripes of a standalone sum),
    never across the k of an ordered fold. Integer sums are exact, so their lanes are free. */
 #include "df.h"
+#include "df_bits.h"
 #include <arm_neon.h>
 #include <math.h>
 #include <string.h>
-
-static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 
 /* sum of the 16 products a[i] * b[i], widened to four 32-bit lanes */
 static int32x4_t dot16(int8x16_t a, int8x16_t b) {
@@ -239,8 +238,6 @@ static void softmax(const float *x, int n, float *y) {
     for (; i < n; i++) y[i] = y[i] / s;
 }
 
-static void topk(const float *x, int n, int k, int32_t *idx) { df_ref.topk(x, n, k, idx); }
-
 /* ---- L-5 exact form (edition 2): the integer sums of a block with 16-lane byte products ----
    The values are those of df_int_block; the float steps below are those of df_int_matvec, in its order. */
 
@@ -344,5 +341,5 @@ static void int_matvec(int type, const uint8_t *w, int n_in, int n_out, const df
 }
 
 const df_kernels df_neon = {"neon", act_quant, iq4xs_exact, q4k_exact, iq4xs_float, q4k_float,
-                            bf16_matvec, f32_matvec, sum, sumsq, rmsnorm, expv, softmax, topk, matvec, dot,
+                            bf16_matvec, f32_matvec, sum, sumsq, rmsnorm, expv, softmax, df_topk, matvec, dot,
     df_act32_quant, int_matvec};

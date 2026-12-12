@@ -10,7 +10,8 @@
 
 typedef struct df_card df_card;
 
-/* Uploads the weights of m. Refuses (message on stderr, exit 3) on any driver error. */
+/* Uploads the weights of m. Refuses (message on stderr, exit 3) on any driver error.
+ * With DF_INFERENCE the PTX digest is omitted. Pass NULL for ptx_sha. */
 df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *name, int cap, uint8_t ptx_sha[32]);
 void df_card_free(df_card *c);
 /* A buffer of n_vocab floats to pass to df_card_step as logits: page-locked where the driver gives
@@ -35,10 +36,10 @@ int df_card_slots(int n);
  * keeps a warp per (output, position). The bytes are the same. */
 /* 1: the expert tensors are stored place by place on the card (same bytes out). Before df_card_new. */
 int df_card_place(int on);
-int df_card_regs(int n);    /* a measurement: the most registers a thread of the tensor-core module may take (0: the driver's choice) */
 int df_card_tensor(int on);
-/* Whether the tensor-core kernels are loaded; then sha is the SHA-256 of their PTX. */
-int df_card_tensor_on(const df_card *c, uint8_t sha[32]);
+/* Record a step once per shape and replay it with one driver call. Traced and profiled
+ * steps stay queued. Nonzero if graph entry points are unavailable. */
+int df_card_graph(df_card *c, int on);
 
 /* One token, as df_step. Nonzero on refusal. */
 int df_card_step(df_card *c, int32_t token, float *logits);
@@ -47,6 +48,10 @@ int df_card_step(df_card *c, int32_t token, float *logits);
  * from index `from` on, in ascending order. Nonzero on refusal. */
 int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user);
 
+#ifndef DF_INFERENCE
+int df_card_regs(int n);    /* a measurement: the most registers a thread of the tensor-core module may take (0: the driver's choice) */
+/* Whether the tensor-core kernels are loaded; then sha is the SHA-256 of their PTX. */
+int df_card_tensor_on(const df_card *c, uint8_t sha[32]);
 /* Called with the residual streams [hc * n_embd] of a position after every layer (costs one wait
  * per layer; in a prefill pass the positions of a layer come in ascending order). */
 typedef void (*df_layer_fn)(void *user, int pos, int layer, const float *res, int n);
@@ -54,14 +59,11 @@ void df_card_trace(df_card *c, df_layer_fn fn, void *user);
 
 /* With profiling on, every group of launches is waited for and timed. */
 void df_card_profile(df_card *c, int on);
-/* Graph: the launches of a step are recorded once (per shape of step) and replayed with one
- * driver call. Traced steps and profiled steps stay queued.
- * Nonzero when the driver library has no graph entry points. Same kernels, same bytes.
- * Kernel times: every launch is waited for and timed alone, by kind.
- * Dry: every launch runs an empty kernel (p_nop of the probe PTX) with the real grid, so a step
- * costs what its launches cost and computes nothing. Nonzero when not available. */
-int df_card_graph(df_card *c, int on);
+/* Kernel timing waits for each launch and records its duration by kind.
+ * Dry runs use the empty p_nop kernel with the real grid to measure launch costs.
+ * df_card_dry returns nonzero when unavailable. */
 void df_card_kernel_times(df_card *c, int on);
 int df_card_dry(df_card *c, const char *probe_ptx);
 void df_card_report(const df_card *c, FILE *f);
+#endif
 #endif

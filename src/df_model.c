@@ -268,9 +268,11 @@ struct df_ctx {
     const df_model *m;
     const df_kernels *K;
     int n_ctx, pos, threads, bad;
+#ifndef DF_INFERENCE
     int ed1;                      /* 1 = edition 1 of L-5 (float form on coded weights); not a law run */
     int ed3;                      /* 1 = the draft of edition 3 (df_int3_matvec: one integer per output); not a law run */
     df_tap_fn tap; void *tap_user;
+#endif
     int32_t *tok;                 /* tokens fed so far */
     float *res;                   /* [hc][n_embd] residual streams */
     float *kc[DF_MAX_LAYER];      /* QSA: K cache [cell][n_head_kv][head_dim] */
@@ -338,10 +340,14 @@ void df_ctx_free(df_ctx *c) {
     free(c->sel_k); free(c->sel_v); free(c->att); free(c->vp); free(c->cells); free(c->pick); free(c->score); free(c);
 }
 int df_ctx_pos(const df_ctx *c) { return c->pos; }
+#ifdef DF_INFERENCE
+#define TAP(name, il, x, n) ((void)sizeof(il))
+#else
 void df_ctx_tap(df_ctx *c, df_tap_fn fn, void *user) { c->tap = fn; c->tap_user = user; }
 void df_ctx_edition1(df_ctx *c, int on) { c->ed1 = on; }
 void df_ctx_edition3(df_ctx *c, int on) { c->ed3 = on; }
 #define TAP(name, il, x, n) do { if (c->tap) c->tap(c->tap_user, name, il, x, n); } while (0)
+#endif
 
 /* ---------- pieces ---------- */
 
@@ -349,21 +355,34 @@ void df_ctx_edition3(df_ctx *c, int on) { c->ed3 = on; }
  * A coded tensor takes the exact form of L-5: codes once, then every row against them. */
 static void mv_plain(const df_ctx *c, const df_tensor *w, size_t row0, int n_in, int n_out, const float *x, float *y);
 static void mv(const df_ctx *c, const df_tensor *w, size_t row0, int n_in, int n_out, const float *x, float *y) {
-    if (c->ed1 || !df_int_covers(w->type, n_in)) { mv_plain(c, w, row0, n_in, n_out, x, y); return; }
+    int coded = df_int_covers(w->type, n_in);
+#ifndef DF_INFERENCE
+    if (c->ed1) coded = 0;
+#endif
+    if (!coded) { mv_plain(c, w, row0, n_in, n_out, x, y); return; }
     df_act32 a; size_t rb = df_row_bytes(w->type, n_in); const uint8_t *base = w->data + row0 * rb;
     a.n = n_in;
     a.q = (int8_t *)zalloc((size_t)n_in, 1); a.d = (float *)zalloc((size_t)(n_in / 32), sizeof(float));
     a.sub = (int32_t *)zalloc((size_t)(n_in / 32), sizeof(int32_t));
+#ifdef DF_INFERENCE
+    c->K->act32(x, &a);
+#else
     const int G = c->ed3 ? df_act3_quant(x, &a) : 0;
     if (!c->ed3) c->K->act32(x, &a);
+#endif
     int nc = (n_out + 31) / 32, i;     /* index declared outside: MSVC's OpenMP 2.0 wants that form */
 #ifdef _OPENMP
     #pragma omp parallel for schedule(static) num_threads(c->threads) if (c->threads > 1 && (long)n_in * n_out >= 200000)
 #endif
     for (i = 0; i < nc; i++) {
         int r0 = i * 32, nr = n_out - r0 < 32 ? n_out - r0 : 32;
-        if (c->ed3) df_int3_matvec(w->type, base + (size_t)r0 * rb, n_in, nr, &a, G, y + r0);
-        else c->K->int_matvec(w->type, base + (size_t)r0 * rb, n_in, nr, &a, y + r0);
+#ifndef DF_INFERENCE
+        if (c->ed3) {
+            df_int3_matvec(w->type, base + (size_t)r0 * rb, n_in, nr, &a, G, y + r0);
+            continue;
+        }
+#endif
+        c->K->int_matvec(w->type, base + (size_t)r0 * rb, n_in, nr, &a, y + r0);
     }
     free(a.q); free(a.d); free(a.sub);
 }

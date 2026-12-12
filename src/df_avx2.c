@@ -1,12 +1,11 @@
-/* Datum AVX2 + FMA backend. Same bytes as df_ref.c.
+/* Datum AVX2 + FMA backend. Same bytes as the scalar reference.
    The 32 stripes of the L-4 reduction are four 8-lane accumulators; lane l of accumulator g
    is stripe 8 g + l. Integer sums are exact, so their lanes are free. */
 #include "df.h"
+#include "df_bits.h"
 #include <immintrin.h>
 #include <math.h>
 #include <string.h>
-
-static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
 
 static int32_t hsum32(__m256i v) {
     __m128i s = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
@@ -258,8 +257,6 @@ static void softmax(const float *x, int n, float *y) {
     for (; i < n; i++) y[i] = y[i] / s;
 }
 
-static void topk(const float *x, int n, int k, int32_t *idx) { df_ref.topk(x, n, k, idx); }
-
 /* ---- L-5 exact form (edition 2): the integer sums of a 256 block in one vector ----
    Run j of a block (32 weights against 32 activation codes) gives one integer; the eight of a block
    sit in the eight lanes, which are stripes 8 (b mod 4) + j of block b: accumulator b mod 4.
@@ -393,5 +390,5 @@ static void int_matvec(int type, const uint8_t *w, int n_in, int n_out, const df
 }
 
 const df_kernels df_avx2 = {"avx2", act_quant, iq4xs_exact, q4k_exact, iq4xs_float, q4k_float,
-                            bf16_matvec, f32_matvec, sum, sumsq, rmsnorm, expv, softmax, topk, matvec, dot,
+                            bf16_matvec, f32_matvec, sum, sumsq, rmsnorm, expv, softmax, df_topk, matvec, dot,
     df_act32_quant, int_matvec};

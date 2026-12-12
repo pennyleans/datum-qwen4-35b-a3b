@@ -80,6 +80,7 @@ int df_prefill(df_ctx *c, const int32_t *tok, int T, int from, df_logits_fn fn, 
 int df_rope_table(const df_model *m, int pos, float *rc, float *rs);
 void df_ple_rows(const df_model *m, const int32_t *tok, int p, float *emb);
 
+#ifndef DF_INFERENCE
 /* Optional tap: called with named intermediate vectors (for comparison with a stock run). */
 typedef void (*df_tap_fn)(void *user, const char *name, int layer, const float *x, int n);
 void df_ctx_tap(df_ctx *c, df_tap_fn fn, void *user);
@@ -87,4 +88,5 @@ void df_ctx_tap(df_ctx *c, df_tap_fn fn, void *user);
  * Kept for comparisons and as the referee of a backend that still runs edition 1. */
 void df_ctx_edition1(df_ctx *c, int on);
 void df_ctx_edition3(df_ctx *c, int on);
+#endif
 #endif

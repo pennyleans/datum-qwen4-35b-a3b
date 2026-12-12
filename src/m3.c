@@ -37,7 +37,7 @@
  *            decoder gives (more card memory, no decode in that product); same bytes out
  * Prints the same "logits digest" line as m2, so a card and a CPU compare by one line.
  * build: cc -std=c17 -O2 -ffp-contract=off -DDF_CUDA -Isrc src/m3.c src/df_card.c src/df_model.c src/df_gguf.c
- *           src/df_math.c src/df_trig.c src/df_ref.c src/sha256.c -ldl -lm
+ *           src/df_math.c src/df_trig.c src/df_common.c src/df_ref.c src/sha256.c -ldl -lm
  *        host emulation of the card: add -DDF_EMU and link df_fwd_emu.cpp and df_emu.cpp built with a C++ compiler */
 #define _CRT_SECURE_NO_WARNINGS 1
 #include "df_card.h"
@@ -163,12 +163,13 @@ int main(int argc, char **argv) {
         printf("DRY RUN: every launch is an empty kernel. Times are launch cost. The digest and tokens below are not results.\n");
     }
     if (graph && df_card_graph(c, 1)) printf("graph: not available here; launches are queued one by one\n");
-    float *lg = df_card_logits(c), *lg2 = (float *)malloc(sizeof(float) * (size_t)m->n_vocab);
+    float *lg = df_card_logits(c), *lg2 = cpu ? (float *)malloc(sizeof(float) * (size_t)m->n_vocab) : NULL;
     int total = n_tok + greedy, next = 0, checked = 0, stepped = 0;
     n_layer = m->n_layer; n_vocab = m->n_vocab;
-    cells = (uint8_t *)calloc((size_t)total * (size_t)n_layer, 32); lsha = (uint8_t *)calloc((size_t)total, 32);
+    if (grid) cells = (uint8_t *)calloc((size_t)total * (size_t)n_layer, 32);
+    lsha = (uint8_t *)calloc((size_t)total, 32);
     top = (int *)calloc((size_t)total, sizeof(int)); top_v = (float *)calloc((size_t)total, sizeof(float));
-    if (!lg2 || !cells || !lsha || !top || !top_v) { fprintf(stderr, "refused: host memory\n"); return 3; }
+    if ((cpu && !lg2) || (grid && !cells) || !lsha || !top || !top_v) { fprintf(stderr, "refused: host memory\n"); return 3; }
     if (lout) lo = fopen(lout, "wb");
     if (lout && !lo) { fprintf(stderr, "refused: cannot write %s\n", lout); return 3; }
     printf("backend card, %d layers, n_embd %d, vocab %d, %d prompt tokens\n", m->n_layer, m->n_embd, m->n_vocab, n_tok);

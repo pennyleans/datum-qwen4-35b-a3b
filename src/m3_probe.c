@@ -10,7 +10,7 @@
  * With "mma" and ptx/probe_mma.ptx: the integer tensor-core instruction, layout derived from the card (mma_rate).
  * With "fmma" and ptx/probe_fmma.ptx: the float tensor-core instructions against host sums in candidate orders (fmma_probe).
  * usage: m3_probe ptx/probe.ptx [REPS] [read|fold|regs|batch|mma|cal]   (regs takes any PTX file of the lane)
- * build: cc -std=c17 -O2 -ffp-contract=off -DDF_CUDA -Isrc src/m3_probe.c src/df_ref.c src/sha256.c -ldl -lm */
+ * build: cc -std=c17 -O2 -ffp-contract=off -DDF_CUDA -Isrc src/m3_probe.c src/df_common.c src/df_ref.c src/sha256.c -ldl -lm */
 #define _CRT_SECURE_NO_WARNINGS 1
 #define DF_CARD 1
 #define DF_GRAPH 1

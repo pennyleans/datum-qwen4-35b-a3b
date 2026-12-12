@@ -1,6 +1,9 @@
 /* Datum: kernels under the arithmetic law (LAW.md). C17, little-endian, binary32. */
 #ifndef DF_H
 #define DF_H
+#if defined(DF_INFERENCE) && defined(DF_ED3)
+#error Generation uses edition 2. Use the check drivers for the edition 3 draft.
+#endif
 #include <stddef.h>
 #include <stdint.h>
 
@@ -19,20 +22,20 @@ typedef struct {
 } df_act;
 
 /* L-5, edition 2: activations as 8-bit codes with one scale per 32 elements, and the exact integer
- * product of a coded tensor against them (df_ref.c has the definition). */
+ * product of a coded tensor against them. */
 typedef struct {
     int n;                   /* elements, a multiple of 32 */
     int8_t *q;               /* n codes in [-127, 127] */
     float *d;                /* n/32 scales */
     int32_t *sub;            /* n/32 sums of q over each 32 elements */
 } df_act32;
-void df_act32_quant(const float *x, df_act32 *a);
 /* L-5, edition 3 (draft): a scale m * 2^h in quarter steps per 32 elements (a->d[k] holds 4 h + m - 4;
  * returned: the vector's largest h), and the product as one 64-bit integer per output. */
 int df_act3_quant(const float *x, df_act32 *a);
 void df_int3_matvec(int type, const uint8_t *w, int n_in, int n_out, const df_act32 *a, int G, float *y);
 int df_row_unit3(int type, const uint8_t *row, int n_in, int16_t *W);
-int df_int_covers(int type, int n_in);     /* the rows of this coded type are whole blocks */
+
+/* Scalar reference products, edition 2. */
 int df_int_block(int type, const uint8_t *blk, const int8_t *q, const int32_t *sub, int32_t s32[8], int32_t m32[8], float *d, float *dmin);
 void df_int_matvec(int type, const uint8_t *w, int n_in, int n_out, const df_act32 *a, float *y);
 
@@ -74,7 +77,10 @@ int df_cuda_open(const char *ptx_path, char *name, int cap, uint8_t ptx_sha[32])
 void df_cuda_exp_bits(uint32_t base, int n, float *y);
 #endif
 
-/* Shared scalar parts (df_ref.c). */
+/* Shared codecs and arithmetic (df_common.c). */
+void df_act32_quant(const float *x, df_act32 *a);
+int df_int_covers(int type, int n_in);     /* the rows of this coded type are whole blocks */
+void df_topk(const float *x, int n, int k, int32_t *idx);
 float df_half_to_f32(uint16_t h);
 float df_exp1(float x);
 #define DF_STRIPES 32
