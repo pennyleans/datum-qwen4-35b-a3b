@@ -44,21 +44,20 @@ static void *kfn(const char *n) { void *f = df_fwd_emu_lookup(n); if (!f) refuse
 static void *kfn_m(const char *n) { return opt_tensor ? kfn(n) : NULL; }
 static void go(void *fn, size_t threads, unsigned bx, void **p) { df_fwd_emu_launch(fn, (unsigned)((threads + bx - 1) / bx * bx), bx, p); }
 static void wait_all(void) {}
-static int fits(void *fn, void **p) { (void)fn; (void)p; return 1; }
+static int fits(void *fn, int threads) { (void)fn; (void)threads; return 1; }
 #else
 static void *fwd_mod, *fwd80_mod;     /* fwd80_mod: the tensor-core kernels (ptx/df_fwd80.ptx), on a card from sm_80 on */
 static void *kfn(const char *n) { return function_in(fwd_mod, n); }
 static void *kfn_m(const char *n) { return fwd80_mod ? function_in(fwd80_mod, n) : NULL; }
 static void go(void *fn, size_t threads, unsigned bx, void **p) { launch_q(fn, (unsigned)((threads + bx - 1) / bx), bx, p); }
 static void wait_all(void) { cu_wait(); }
-/* Whether the driver takes a kernel in blocks of 1024 threads (it refuses a block whose threads need
-   more than 65,536 registers together: error 701). p: arguments with which a thread does nothing. */
-static int fits(void *fn, void **p) {
-    int r = cu.launch(fn, 1, 1, 1, 1024, 1, 1, 0, NULL, p, NULL);
-    if (r == 701) return 0;
-    if (r) refuse("cuLaunchKernel", r);
-    cu_wait();
-    return 1;
+/* Code fusion needs one whole block of 32 warps. If the driver cannot
+   confirm a block fits, keep the separate coding launch. */
+static int fits(void *fn, int threads) {
+    typedef int (CU_API *occupancy_fn)(int *, void *, int, size_t);
+    occupancy_fn occupancy = (occupancy_fn)lib_sym(cu_lib, "cuOccupancyMaxActiveBlocksPerMultiprocessor");
+    int blocks = 0;
+    return occupancy && !occupancy(&blocks, fn, threads, 0) && blocks > 0;
 }
 #endif
 
@@ -797,13 +796,10 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     memcpy(c->img, g, sizeof *g);
     slots_up(c);
     wait_all();
-    {   /* the kernels that write codes behind a block barrier, each with arguments for which no thread does anything */
-        cu_ptr z = room(c, sizeof *g), pp = c->step, no = 0;
-        int zero = 0;
-        void *d[] = {&no, &zero, &pp, &no, &zero}, *u[] = {&z, &no, &no};
-        c->k_mv_deep.bar = fits(c->k_mv_deep.f, d); c->k_mv_q8_deep.bar = fits(c->k_mv_q8_deep.f, d);
-        c->k_up_mix.bar = fits(c->k_up_mix.f, u); c->k_up_mix_q6.bar = fits(c->k_up_mix_q6.f, u);
-    }
+    c->k_mv_deep.bar = fits(c->k_mv_deep.f, BX32W);
+    c->k_mv_q8_deep.bar = fits(c->k_mv_q8_deep.f, BX32W);
+    c->k_up_mix.bar = fits(c->k_up_mix.f, BX32W);
+    c->k_up_mix_q6.bar = fits(c->k_up_mix_q6.f, BX32W);
     return c;
 }
 
