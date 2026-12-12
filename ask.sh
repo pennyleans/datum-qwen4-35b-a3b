@@ -9,6 +9,7 @@
 #   -p  print the prompt's token ids and stop (no run)
 # Environment: CC, OUT (work directory), THREADS.
 # For packed CUDA, set PACKED_DIR to OUT/packed from PACKED=1 sh run_m3.sh.
+# This uses up to 1536 positions per pass on the card and needs more memory on long prompts.
 # Prints the answer, then the prompt's token count, the ID digests and, with -d, the logits digest.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)

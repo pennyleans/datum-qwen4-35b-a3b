@@ -463,10 +463,20 @@ DEV code_t act32_run(float v, u8 *q, int n, int k, int s) {
 #else
 DEV code_t act32_run(float v, u8 *q, int n, int k, int s) {
     code_t c = {0, 0.0f, 0.0f};
+#if defined(DF_SM80) && defined(DF_PACKED)
+    /* The unsigned magnitudes of binary32 values have the same order as
+       their absolute values. Inf and NaN both sort above all finite inputs. */
+    const u32 mag = __builtin_bit_cast(u32, v) & 0x7FFFFFFFu;
+    u32 peak;
+    asm volatile("redux.sync.max.u32 %0, %1, 0xffffffff;" : "=r"(peak) : "r"(mag));
+    const float amax = bits_f32(peak);
+    if (peak >= 0x7F800000u) c.dv = bits_f32(0x7FC00000u);
+#else
     const float a = bits_f32(__builtin_bit_cast(u32, v) & 0x7FFFFFFFu);
     const float nbad = wsum(a - a == 0.0f ? 0.0f : 1.0f, s);    /* a count of small integers: exact in any order */
     const float amax = wmax(a, s);                               /* with a NaN in the run the lanes may differ; nbad decides then */
     if (nbad > 0.0f) c.dv = bits_f32(0x7FC00000u);
+#endif
     else if (!(amax < 0x1p-100f)) {
         const float inv = 127.0f / amax;
         float r = rne(v * inv);
@@ -476,7 +486,13 @@ DEV code_t act32_run(float v, u8 *q, int n, int k, int s) {
         c.qi = (int)r;
     }
     q[32 * k + s] = (u8)(i8)c.qi;
+#if defined(DF_SM80) && defined(DF_PACKED)
+    int sum;
+    asm volatile("redux.sync.add.s32 %0, %1, 0xffffffff;" : "=r"(sum) : "r"(c.qi));
+    c.tot = (float)sum;
+#else
     c.tot = wsum((float)c.qi, s);                                /* at most 32 * 127: exact */
+#endif
     if (s == 0) { ((float *)(q + n))[k] = c.dv; ((int *)(q + n + 4 * (n / 32)))[k] = (int)c.tot; }
     return c;
 }
@@ -669,11 +685,23 @@ K_MVD(k_mv_deep, -1) K_MVD(k_mv_q8_deep, 8)
 /* The jobs of a pass whose rows are held as binary32 or BF16 (no pick): warp per (DF_FR rows, DF_FP
    positions), lane = stripe. A term costs the warp DF_FR + DF_FP reads for its 32 products; sum
    DF_FP r + p is row r at position p and the 32 trees go through shared memory. `per`: 32 threads
-   per tile of DF_FR rows (a job's last tile may be short); the tile's warps, one per group of DF_FP
-   positions, follow each other. jobs and pp are those of the pass's first slot. */
+   per tile of DF_FR rows (a job's last tile may be short), one warp per group of DF_FP positions.
+   jobs and pp are those of the pass's first slot. */
 KERNEL k_mvf_b(const df_job *jobs, int njobs, const int *pp, PASS_ARGS) {
+#ifdef DF_PACKED
+    /* Neighboring warps read the same group of positions across row tiles. */
+    const int t = tid(), s = t & 31, warp = t >> 5;
+    const int ng = (nslot + DF_FP - 1) / DF_FP, nt = per >> 5;
+    if (warp >= nt * ng) return;
+    const int base = (warp / (32 * ng)) * 32;
+    const int rows = nt - base >= 32 ? 32 : nt - base;
+    const int local_warp = warp - base * ng;
+    const int pg = local_warp / rows, tw = base + local_warp % rows;
+    const int slot0 = DF_FP * pg;
+#else
     const int t = tid(), s = t & 31, ng = (nslot + DF_FP - 1) / DF_FP, pg = (t >> 5) % ng, slot0 = DF_FP * pg, tw = (t >> 5) / ng;
     if (tw >= per >> 5) return;
+#endif
     int w = tw, j_ = 0;
     while (j_ < njobs) { const int ntl = (jobs[j_].n_out + DF_FR - 1) / DF_FR; if (w < ntl) break; w -= ntl; j_++; }
     if (j_ == njobs) return;
@@ -2152,6 +2180,94 @@ KERNEL_M k_ffn_grp_m(const df_dev *g, const int *cnt, int *perm, int *grp, int n
         for (int a = 0; a < U; a++) if (pk[a] == e) out[n++] = b * U + a;
     }
 }
+#ifdef DF_PACKED_EXPERT
+/* Each expert group shares its codes across all output rows. A warp reads
+   pairs of words in the order of the B operand of mma.sync. A run holds
+   1024 bytes of codes, 128 of scales and, for down, 128 of sums. Copy the
+   last live column into the tail. Only live columns reach the output. */
+KERNEL_M k_ff_pack_m(const df_dev *g, const df_job *jobs, const int *perm, const int *grp,
+                     int gmax, u64 slab, u8 *out, int down) {
+    const int t = tid(), n = jobs->n_in, gi = t / n, j = t & 31;
+    if (gi >= gmax) return;
+    const int nc = grp[3 * gi + 2];
+    if (j >= ((nc + 7) & ~7)) return;
+    const int k = (t - gi * n) >> 5, U = g->n_used;
+    const int p = perm[grp[3 * gi + 1] + (j < nc ? j : nc - 1)];
+    const u8 *q = AT_I(const u8 *, jobs[down ? p % U : 0].xq, p / U);
+    const v4u *b = (const v4u *)(q + 32 * k);
+    const v4u lo = b[0], hi = b[1];
+    u8 *dst = out + (u64)(t >> 5) * (down ? 1280 : 1152);
+    v4u *d = (v4u *)(dst + 32 * j);
+    d[0] = (v4u){lo[0], hi[0], lo[1], hi[1]};
+    d[1] = (v4u){lo[2], hi[2], lo[3], hi[3]};
+    ((float *)(dst + 1024))[j] = ((const float *)(q + n))[k];
+    if (down) ((int *)(dst + 1152))[j] = ((const int *)(q + n + n / 8))[k];
+}
+
+/* IQ4 gate and up have two runs per stripe at width 2048. The 512-wide
+   down has only the first 16 stripes. Its first fold still adds +0. */
+typedef u64 pair_bits __attribute__((may_alias));
+DEV void expert_tile(const df_job *b, const u8 *w, u64 row0, const u8 *packed, int gi, int nrow,
+                     int m0, int ncol, int s, int ty, float *v) {
+    const int down = ty != 23, nt = down ? 16 : 64, stride = down ? 1280 : 1152;
+    const int g = s >> 2, c = s & 3, nm = ((ncol + 7) >> 3) - m0;
+    const u8 *wa = w + (row0 + (g < nrow ? g : nrow - 1)) * (u64)b->rb;
+    const u8 *wb = w + (row0 + (g + 8 < nrow ? g + 8 : nrow - 1)) * (u64)b->rb;
+    const u8 *base = packed + (u64)gi * (u64)b->n_in * (down ? 40 : 36);
+    float l1[DF_MV], l2[DF_MV], l4[DF_MV], l8[DF_MV], l16[DF_MV];
+    LOOP1 for (int i1 = 0; i1 < 2; i1++) {
+        LOOP1 for (int i2 = 0; i2 < 4; i2 += 2) {
+            LOOP1 for (int i4 = 0; i4 < 8; i4 += 4) {
+                UNROLL_ALL for (int i8 = 0; i8 < 16; i8 += 8) {
+                    LOOP1 for (int i16 = 0; i16 < (down ? 16 : 32); i16 += 16) {
+                        float p[DF_MV];
+                        UNROLL_ALL for (int i = 0; i < DF_MV; i++) p[i] = 0.0f;
+                        UNROLL_ALL for (int j = 0; j < (down ? 1 : 2); j++) {
+                            const int k = i1 + i2 + i4 + i8 + i16 + j * 32;
+                            const u8 *z = base + (u64)k * stride;
+                            word_t A, B;
+                            run_word(ty, wa, 0, (int)b->pl, k, c, &A);
+                            run_word(ty, wb, 0, (int)b->pl, k, c, &B);
+                            u32 xb[DF_MG][2];
+                            float fx[2 * DF_MG];
+                            int sq[2 * DF_MG];
+                            UNROLL_ALL for (int m = 0; m < DF_MG; m++) if (m < nm) {
+                                const int h = m0 + m, pair = 4 * h + c;
+                                const u64 x = ((const pair_bits *)z)[32 * h + s];
+                                const u64 f = ((const pair_bits *)(z + 1024))[pair];
+                                xb[m][0] = (u32)x; xb[m][1] = (u32)(x >> 32);
+                                fx[2 * m] = bits_f32((u32)f); fx[2 * m + 1] = bits_f32((u32)(f >> 32));
+                                if (down) {
+                                    const u64 q = ((const pair_bits *)(z + 1152))[pair];
+                                    sq[2 * m] = (int)(u32)q; sq[2 * m + 1] = (int)(u32)(q >> 32);
+                                }
+                            }
+                            const u32 a[4] = {A.A, B.A, A.B, B.B};
+                            UNROLL_ALL for (int m = 0; m < DF_MG; m++) if (m < nm) {
+                                int d[4];
+                                MMA(d, a, xb[m]);
+                                UNROLL_ALL for (int cc = 0; cc < 2; cc++) UNROLL_ALL for (int r = 0; r < 2; r++) {
+                                    const word_t *R = r ? &B : &A;
+                                    const int i = 4 * m + 2 * r + cc;
+                                    p[i] = FMA((float)(R->sa * d[2 * r + cc]), R->dw * fx[2 * m + cc], p[i]);
+                                    if (down) p[i] = FMA(-(float)(R->mn * sq[2 * m + cc]), R->dmin * fx[2 * m + cc], p[i]);
+                                }
+                            }
+                        }
+                        UNROLL_ALL for (int i = 0; i < DF_MV; i++) l16[i] = down ? p[i] + 0.0f : i16 ? l16[i] + p[i] : p[i];
+                    }
+                    UNROLL_ALL for (int i = 0; i < DF_MV; i++) l8[i] = i8 ? l8[i] + l16[i] : l16[i];
+                }
+                UNROLL_ALL for (int i = 0; i < DF_MV; i++) l4[i] = i4 ? l4[i] + l8[i] : l8[i];
+            }
+            UNROLL_ALL for (int i = 0; i < DF_MV; i++) l2[i] = i2 ? l2[i] + l4[i] : l4[i];
+        }
+        UNROLL_ALL for (int i = 0; i < DF_MV; i++) l1[i] = i1 ? l1[i] + l2[i] : l2[i];
+    }
+    UNROLL_ALL for (int i = 0; i < DF_MV; i++) v[i] = l1[i];
+}
+#endif
+
 /* A launch over the groups: `per` threads per group; the thread's tile is tw, its columns the
    group's pairs perm[r0 ..], all of expert ex. */
 #define G_ARGS const int *perm, const int *grp, int per, int gmax, u64 slab, Q_ARGS
@@ -2170,10 +2286,18 @@ DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
     const u64 row0 = (u64)ex * (u64)b->pick_rows + (u64)(16 * tw);
     M_ROUNDS(ncol) {
         cols_t C;
-        COLS(C, ncol, b->n_in, pr[j], (u64)b->xq - qa0, p / U);
+#ifdef DF_PACKED_EXPERT
+        if (T < 0)
+#endif
+            COLS(C, ncol, b->n_in, pr[j], (u64)b->xq - qa0, p / U);
         float v[2][DF_MV], a0[DF_MV], a1[DF_MV];
         int pc[M_NQ];
         const u64 gg = (u64)g->g;
+#ifdef DF_PACKED_EXPERT
+        if (T == 23) {
+            LOOP1 for (int h = 0; h < 2; h++) expert_tile(b, (const u8 *)(h ? b->w2 : b->w), row0, pq, gi, nrow, m0, ncol, s, ty, v[h]);
+        } else
+#endif
         LOOP1 for (int h = 0; h < 2; h++) M_TILE(b, h ? b->w2 : b->w, h ? b->ws2 : b->ws, row0, &C, nrow, ncol, ty, v[h]);
         UNROLL_ALL for (int q = 0; q < M_NQ; q++) pc[q] = pr[M_CQC(q, ncol)];
         UNROLL_ALL for (int i = 0; i < DF_MV; i++) { a0[i] = v[0][i]; a1[i] = v[1][i]; }
@@ -2185,7 +2309,12 @@ DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
 }
 #define K_FFX(name, T) \
     KERNEL_M name(const df_job *jobs, const df_dev *g, G_ARGS) { ffx_m_body(jobs, g, T, perm, grp, per, gmax, slab, qa0, pq, qcap); }
-K_FFX(k_ffx_m, -1) K_FFX(k_ffx_iq4_m, 23)
+K_FFX(k_ffx_m, -1)
+#ifdef DF_PACKED_EXPERT
+K_FFX(k_ffx_iq4_packed_m, 23)
+#else
+K_FFX(k_ffx_iq4_m, 23)
+#endif
 /* Down of the picked experts: dn[pick][i] = down row i . g[pick], tile tw of the E rows. jobs: the
    ffn_down table in the pass's first slot (job a reads g[a]). */
 DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
@@ -2197,10 +2326,18 @@ DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
     const u64 row0 = (u64)ex * (u64)b->pick_rows + (u64)(16 * tw);
     M_ROUNDS(ncol) {
         cols_t C;
-        COLS(C, ncol, b->n_in, pr[j], (u64)jobs[p % U].xq - qa0, p / U);
+#ifdef DF_PACKED_EXPERT
+        if (T < 0)
+#endif
+            COLS(C, ncol, b->n_in, pr[j], (u64)jobs[p % U].xq - qa0, p / U);
         float v[DF_MV];
         int pc[M_NQ];
         const u64 dn = (u64)g->dn;
+#ifdef DF_PACKED_EXPERT
+        if (T == 12) {
+            expert_tile(b, (const u8 *)b->w, row0, pq, gi, nrow, m0, ncol, s, ty, v);
+        } else
+#endif
         M_TILE(b, b->w, b->ws, row0, &C, nrow, ncol, ty, v);
         UNROLL_ALL for (int q = 0; q < M_NQ; q++) pc[q] = pr[M_CQC(q, ncol)];
         UNROLL_ALL for (int i = 0; i < DF_MV; i++) if (M_OK(i, nrow, ncol)) {
@@ -2211,7 +2348,12 @@ DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
 }
 #define K_FFD(name, T) \
     KERNEL_M name(const df_dev *g, const df_job *jobs, G_ARGS) { ffd_m_body(g, jobs, T, perm, grp, per, gmax, slab, qa0, pq, qcap); }
-K_FFD(k_ffd_m, -1) K_FFD(k_ffd_qk_m, 12)
+K_FFD(k_ffd_m, -1)
+#ifdef DF_PACKED_EXPERT
+K_FFD(k_ffd_qk_packed_m, 12)
+#else
+K_FFD(k_ffd_qk_m, 12)
+#endif
 /* The tail: the shared expert's down product, tile tw of the E rows for a group of positions; then
    per position the picked ones from dn, weighted and summed as in ffn_out_body. */
 DEV void ffn_mix_m_body(const df_dev *g, const df_job *jobs, int TS, M_ARGS) {

@@ -61,7 +61,7 @@ int main(int argc, char **argv) {
 #ifdef DF_CUDA
     char name[128];
     if (df_card_options(DF_CARD_BLOCK, DF_CARD_WIDE, DF_CARD_DEEP, DF_CARD_F32_DOWN, DF_CARD_PAR, DF_CARD_FUSE) ||
-        df_card_slots(DF_CARD_BATCH)) { fprintf(stderr, "refused: invalid card defaults\n"); return 3; }
+        df_card_last_slots(df_card_prompt_batch(n))) { fprintf(stderr, "refused: invalid card defaults\n"); return 3; }
     df_card *c = df_card_new(m, ctx, argv[1], name, (int)sizeof name, NULL);
     int queued = df_card_graph(c, DF_CARD_GRAPH);
     float *lg = df_card_logits(c);
