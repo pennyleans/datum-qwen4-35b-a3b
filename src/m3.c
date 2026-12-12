@@ -71,7 +71,10 @@ static void on_logits(void *user, int pos, const float *lg) {
 
 int main(int argc, char **argv) {
     const char *ptx = NULL, *ids = NULL, *lout = NULL, *check = NULL, *dry = NULL, *paths[8];
-    int threads = 1, n_ctx = 0, last = 0, greedy = 0, np = 0, grid = 0, profile = 0, kernels = 0, graph = 1, block = 64, block_deep = 256, f32_down = 0, par = 0, block_wide = 256, fuse = 5, place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0;
+    int threads = 1, n_ctx = 0, last = 0, greedy = 0, np = 0, grid = 0, profile = 0, kernels = 0;
+    int graph = DF_CARD_GRAPH, block = DF_CARD_BLOCK, block_wide = DF_CARD_WIDE, block_deep = DF_CARD_DEEP;
+    int f32_down = DF_CARD_F32_DOWN, par = DF_CARD_PAR, fuse = DF_CARD_FUSE;
+    int place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--ptx") && i + 1 < argc) ptx = argv[++i];
         else if (!strcmp(argv[i], "--threads") && i + 1 < argc) threads = atoi(argv[++i]);
@@ -135,7 +138,8 @@ int main(int argc, char **argv) {
     if (n_ctx <= 0) n_ctx = n_tok + greedy;
     double t0 = now();
     if (df_card_options(block, block_wide, block_deep, f32_down, par, fuse)) { fprintf(stderr, "refused: --block and --block-deep take a multiple of 32 up to 1024, --block-wide up to 512\n"); return 2; }
-    if (prefill && df_card_slots(batch ? batch : 64)) { fprintf(stderr, "refused: --batch takes 1 to 1024\n"); return 2; }
+    if (!batch) batch = DF_CARD_BATCH;
+    if (prefill && df_card_slots(batch)) { fprintf(stderr, "refused: --batch takes 1 to 1024\n"); return 2; }
     if (place >= 0 && df_card_place(place)) { fprintf(stderr, "refused: --place takes 0 or 1\n"); return 2; }
     if (tensor >= 0 && df_card_tensor(tensor)) { fprintf(stderr, "refused: --tensor takes 0 or 1\n"); return 2; }
     df_card *c = df_card_new(m, n_ctx, ptx, name, (int)sizeof name, sha);
@@ -223,7 +227,7 @@ int main(int argc, char **argv) {
     }
     if (cpu) printf("check: the card's bytes equal the CPU's (%s) at %d positions%s; CPU %.2f tok/s\n", K->name, checked,
                     grid ? ", every layer state and the logits" : ", logits", cpu_s > 0 ? checked / cpu_s : 0.0);
-    if (prefill) printf("prefill %d tokens layer by layer, up to %d in a pass: %.2f s, %.2f tok/s\n", n_tok - first, batch ? batch : 64, pre_s, pre_s > 0 ? (n_tok - first) / pre_s : 0.0);
+    if (prefill) printf("prefill %d tokens layer by layer, up to %d in a pass: %.2f s, %.2f tok/s\n", n_tok - first, batch, pre_s, pre_s > 0 ? (n_tok - first) / pre_s : 0.0);
     printf("card time %.2f s, %d steps, %.2f tok/s\n", card_s, stepped, card_s > 0 ? stepped / card_s : 0.0);
     df_card_report(c, stdout);
     if (cpu) df_ctx_free(cpu);

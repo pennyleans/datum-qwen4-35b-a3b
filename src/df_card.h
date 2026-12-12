@@ -10,8 +10,16 @@
 
 typedef struct df_card df_card;
 
+/* Shared command-line defaults for m3 and ask. */
+enum {
+    DF_CARD_BLOCK = 64, DF_CARD_WIDE = 256, DF_CARD_DEEP = 256,
+    DF_CARD_F32_DOWN = 0, DF_CARD_PAR = 0, DF_CARD_FUSE = 5,
+    DF_CARD_BATCH = 64, DF_CARD_GRAPH = 1
+};
+
 /* Uploads the weights of m. Refuses (message on stderr, exit 3) on any driver error.
- * With DF_INFERENCE the PTX digest is omitted. Pass NULL for ptx_sha. */
+ * With DF_INFERENCE the digest is omitted and ptx_sha may be NULL.
+ * Otherwise ptx_sha must point to 32 writable bytes. */
 df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *name, int cap, uint8_t ptx_sha[32]);
 void df_card_free(df_card *c);
 /* A buffer of n_vocab floats to pass to df_card_step as logits: page-locked where the driver gives

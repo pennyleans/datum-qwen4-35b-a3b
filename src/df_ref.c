@@ -194,6 +194,7 @@ void df_int_matvec(int type, const uint8_t *w, int n_in, int n_out, const df_act
     }
 }
 
+#ifndef DF_INFERENCE
 /* ---- L-5, edition 3 (draft; not the law yet): one integer per output ----
    Edition 2 orders one or two float steps per 32 elements, because the file's block scales and the
    activations' scales per 32 are binary32 values. Here every scale is an integer or a power of two,
@@ -313,6 +314,7 @@ void df_int3_matvec(int type, const uint8_t *w, int n_in, int n_out, const df_ac
     }
     free(W);
 }
+#endif
 
 static float dot(const float *a, const float *b, int n) {
     float p[DF_STRIPES] = {0};

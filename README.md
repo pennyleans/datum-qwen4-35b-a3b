@@ -40,8 +40,8 @@ pass, and the GPU pass where there is one, and each must give its pinned digest.
 sh ask.sh MODEL.gguf TABLE.gguf_file "your question"
 ```
 
-`ask.sh` decodes greedily and takes one question per run. It prints the answer and the run's
-digests.
+`ask.sh` decodes greedily and takes one question per run. It prints the answer and the
+digests of the prompt and answer token IDs. Add `-d` to print the logits digest too.
 
 ## The law
 

@@ -65,9 +65,12 @@ if [ "$digest" = 0 ]; then
         target=$here/ptx/df_fwd.ptx
         build_ask -DDF_CUDA "$here/src/df_card.c" -ldl
     else
-        [ "$be" != ref ] || { echo "CPU generation needs AVX2 and FMA or NEON. Use -d for the scalar check." >&2; exit 1; }
         target=$threads
-        build_ask $fl "$extra"
+        if [ "$be" = ref ]; then
+            build_ask -DDF_SCALAR "$here/src/df_ref.c"
+        else
+            build_ask $fl "$extra"
+        fi
     fi
     "$out/generate" "$target" "$n" "$max" $last "$model" ${table:+"$table"} < "$out/prompt.ids" > "$out/answer.ids" 2> "$out/run.log" ||
         { cat "$out/run.log" >&2; exit 1; }

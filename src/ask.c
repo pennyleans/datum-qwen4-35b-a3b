@@ -60,10 +60,10 @@ int main(int argc, char **argv) {
     answer a = {m->n_vocab, 0};
 #ifdef DF_CUDA
     char name[128];
-    df_card_options(64, 256, 256, 0, 0, 5);
-    df_card_slots(64);
+    if (df_card_options(DF_CARD_BLOCK, DF_CARD_WIDE, DF_CARD_DEEP, DF_CARD_F32_DOWN, DF_CARD_PAR, DF_CARD_FUSE) ||
+        df_card_slots(DF_CARD_BATCH)) { fprintf(stderr, "refused: invalid card defaults\n"); return 3; }
     df_card *c = df_card_new(m, ctx, argv[1], name, (int)sizeof name, NULL);
-    int queued = df_card_graph(c, 1);
+    int queued = df_card_graph(c, DF_CARD_GRAPH);
     float *lg = df_card_logits(c);
     fprintf(stderr, "device %s%s\n", name, queued ? " (queued launches)" : "");
     double start = now();
@@ -73,8 +73,10 @@ int main(int argc, char **argv) {
     const df_kernels *k = &df_avx2;
 #elif defined(DF_NEON)
     const df_kernels *k = &df_neon;
+#elif defined(DF_SCALAR)
+    const df_kernels *k = &df_ref;
 #else
-#error Build with DF_CUDA, DF_AVX2 or DF_NEON
+#error Build with DF_CUDA, DF_AVX2, DF_NEON or DF_SCALAR
 #endif
     int threads = number(argv[1]);
     if (!threads) { fprintf(stderr, "refused: expected a positive thread count\n"); return 2; }

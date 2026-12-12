@@ -55,7 +55,7 @@ for b in ref $be; do
 done
 [ $kern_ok = 1 ] && note PASS "11 kernels equal the pinned digests (ref${extra:+, $be})"
 
-# Exercise the same binary as ask.sh without linking the reference or digest code.
+# IDs 999 and 998 cannot stop generation because the tiny model has only 512 tokens.
 check_ask() {
     "$out/generate" "$1" 5 8 999 998 "$tiny" < "$out/start.ids" > "$out/got.ids" &&
     cmp -s "$out/got.ids" "$out/want.ids" &&
@@ -91,6 +91,8 @@ if [ -f "$tiny" ]; then
         "$out/m2" --backend ref --ids "$out/start.ids" --last --greedy 7 "$tiny" > "$out/greedy.log"
         awk '/^pos / {print $7}' "$out/greedy.log" > "$out/want.ids"
         head -1 "$out/want.ids" > "$out/first.ids"
+        build_ask -DDF_SCALAR "$here/src/df_ref.c"
+        check_ask 1 ref
         if [ -n "$extra" ]; then
             build_ask $fl "$extra"
             check_ask 1 "$be"
