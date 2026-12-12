@@ -10,6 +10,7 @@
 # usage: sh run_m3.sh [M2OUT] [OUT]    M2OUT is the output directory of run_m2.sh (tiny.gguf, ids.txt)
 # ED=3: the edition 3 draft (host, kernels and emulation built with -DDF_ED3, modules of ptx/e3)
 # With a real model: build as below and run  m3 --ptx ptx/df_fwd.ptx --ids IDS --grid --check avx2 MODEL.gguf [TABLE]
+# PACKED=1 builds the packed attention kernels with IQ4 byte lookups and overlapped Q8 loads.
 # PACKED_QSA=1 builds the packed attention value kernels and their matching host in OUT.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -20,12 +21,18 @@ out=${2:-${TMPDIR:-/tmp}/datum-m3$ef}
 mkdir -p "$out"
 [ -f "$m2/tiny.gguf" ] && [ -f "$m2/ids.txt" ] || { echo "run run_m2.sh first: $m2/tiny.gguf and ids.txt are missing"; exit 2; }
 packed=${PACKED_QSA:-0}
+option=-DDF_PACKED_QSA
+if [ "${PACKED:-0}" = 1 ]; then
+    packed=1
+    option=-DDF_PACKED
+fi
 if [ "$packed" = 1 ]; then
     # At 68 tokens selection starts. Through 71 the open pool has every possible length.
     python3 "$here/tools/make_tiny.py" "$out/top64.gguf" 1 top64 > /dev/null
     awk '{for (i=1; i<=NF; i++) {print $i; if (++n == 71) exit}} END {if (n != 71) exit 1}' "$m2/ids.txt" > "$out/top64.ids"
-    ef="$ef -DDF_PACKED_QSA"
+    ef="$ef $option"
     px=$out/ptx-packed
+    if [ "$ed" = 3 ] && [ "$option" = -DDF_PACKED ]; then px=$out/ptx-packed-e3; fi
     mkdir -p "$px"
     DF_FLAGS="$ef" sh "$here/build_ptx.sh" "$px"
 fi

@@ -9,6 +9,8 @@
 #   "--batch 1024"), GATE_PREFILL (tok/s this runtime's prefill must reach, default 3000),
 #   PUBLIC_ROUNDS (timed runs of stock with public benchmarks' settings, default 3; 0 skips them),
 #   TOK (path to the tokenizer, built with CC if unset).
+# For packed CUDA, set PACKED_DIR to the output directory of PACKED=1 sh run_m3.sh
+# and pass its m3 executable. Both modules and the executable must come from the same build.
 # Stock runs with the flags its own serving setup uses (flash attention, q4_0 KV cache, the n-gram
 # table on the CPU), temperature 0, no draft model. Writes OUT/speed.json (format datum-speed-1) with
 # every command, every run's numbers and the logs' digests; the logs stay in OUT.
@@ -23,6 +25,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 stock=$1; m3=$2; model=$3; table=$4; rounds=${5:-5}
 case "$stock$m3$model$table" in *" "*) echo "paths with spaces are not taken" >&2; exit 2 ;; esac
 n=${N:-256}; flags=${FLAGS:---batch 1024}; gate=${GATE_PREFILL:-3000}
+ptx=$here/ptx/df_fwd.ptx
+if [ -n "${PACKED_DIR:-}" ]; then
+    ptx=$PACKED_DIR/ptx-packed/df_fwd.ptx
+    case "$ptx" in *" "*) echo "paths with spaces are not taken" >&2; exit 2 ;; esac
+    [ -s "$ptx" ] && [ -s "$PACKED_DIR/ptx-packed/df_fwd80.ptx" ] || { echo "missing packed modules in $PACKED_DIR/ptx-packed" >&2; exit 2; }
+fi
 out=${OUT:-${TMPDIR:-/tmp}/datum-speed}
 mkdir -p "$out"
 sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi | awk '{print $1}'; }   # from stdin: no file name, no escaped prefix
@@ -51,7 +59,7 @@ n_ids=$(wc -w < "$here/fixtures/p1.ids" | tr -d ' ')
 echo >> "$out/p1.feed.txt"
 stock_cmd="$stock -m $model --ple $table -ot per_layer_token_embd=CPU --load-mode mmap --lazy-mode on -fa on -c 16384 -ctk q4_0 -ctv q4_0 --temp 0 --seed 1 --ignore-eos -no-cnv --no-display-prompt --simple-io --log-colors off -ngl 99 -n $n -f $out/p1.feed.txt"
 public_cmd="$stock -m $model --ple $table -ot per_layer_token_embd=CPU --load-mode mmap --lazy-mode off -fa on -c 16384 --temp 0 --seed 1 --ignore-eos -no-cnv --no-display-prompt --simple-io --log-colors off -ngl 99 -n $n -f $out/p1.feed.txt"
-ours_cmd="$m3 --ptx $here/ptx/df_fwd.ptx --ids $here/fixtures/p1.ids --prefill $flags --last --greedy $((n - 1)) $model $table"
+ours_cmd="$m3 --ptx $ptx --ids $here/fixtures/p1.ids --prefill $flags --last --greedy $((n - 1)) $model $table"
 # one line per run in runs.txt: side round prefill_tok/s decode_tok/s prompt_tokens decode_steps log_sha256 logits_digest
 num() { sed -n "s/.*$1 time *= *[0-9.]* ms *\/ *\([0-9]*\) [a-z]* *( *[0-9.]* ms per token, *\([0-9.]*\) tokens per second.*/\\$2/p" "$3" | head -1; }
 run() {
