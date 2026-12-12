@@ -507,15 +507,15 @@ DEV void block_code(float v, u8 *xq, int n, int i, int s) {
     BSYNC();
     if ((i & 31) == 0 && i < n) act32_run(sb[s], xq, n, i >> 5, s);
 }
-DEV void act32_body(int t, const df_job *jobs, int njobs, const u8 *qa, u8 *pz, int sl) {
+DEV void act32_body(int t, const df_job *jobs, int njobs, const u8 *qa, u8 *pz, int sl, u64 offset = 0) {
     int w = t >> 5, s = t & 31, j = 0;
     while (j < njobs && (jobs[j].q0 < 0 || w >= jobs[j].q0 + jobs[j].n_in / 32)) j++;
     if (j == njobs) return;
     const df_job *b = jobs + j;
     const int k = w - b->q0, n = b->n_in;
     if (k < 0) return;
-    u8 *q = (u8 *)b->xq;
-    const code_t cd = act32_run(CF(b->x)[32 * k + s], q, n, k, s);
+    u8 *q = (u8 *)(b->xq + offset);
+    const code_t cd = act32_run(CF(b->x + offset)[32 * k + s], q, n, k, s);
     const int qi = cd.qi;
     const float dv = cd.dv, tot = cd.tot;
     if (!pz) return;
@@ -2020,6 +2020,128 @@ DEV float pw_sum(const float *pw, int U) {
     return p[0];
 }
 
+#if defined(DF_PACKED) && !defined(DF_ED3) && DF_MG == 4
+/* Each of the eight warps stages two rows. A lane unpacks one run of
+   32 weights for each row. The low three bits of the run select a row
+   permutation so that adjacent vector stores use different banks.
+   Each run has 128 words of weights and three planes of 16 scales. */
+enum { DENSE_CODES = 32 * 128, DENSE_SIZE = DENSE_CODES + 32 * 48 };
+typedef u64 dense_pair __attribute__((may_alias));
+DEV u32 *dense_stage_words(void) {
+#ifdef DF_EMU
+    static v4u st[DENSE_SIZE / 4];
+#else
+    static __attribute__((shared)) v4u st[DENSE_SIZE / 4];
+#endif
+    return (u32 *)st;
+}
+DEV void stage_dense(int ty, const u8 *w, int rb, const float *sc, int nt, int sh,
+                     int ph, int nr, int t, int s) {
+    u32 *sm = dense_stage_words();
+    const int wi = (t >> 5) & 7;
+    BSYNC();
+    UNROLL_ALL for (int i = 0; i < 2; i++) {
+        const int r = wi + 8 * i, rc = r < nr ? r : nr - 1;
+        const int k = (s << sh) + ph;
+        if (k < nt) {
+            const u8 *row = w + (u64)rc * rb;
+            v4u a, b;
+            float dw, dm = 0.0f;
+            u32 pair = 1;
+            if (ty == 8) {
+                const v4u *v = (const v4u *)(row + 32 * k);
+                a = v[0]; b = v[1]; dw = sc[rc * nt + k];
+            } else {
+                const u8 *blk = row + (ty == 13 ? 176 : 144) * (k >> 3);
+                const int j = k & 7;
+                const v4u hd = *(const v4u *)blk, v = ((const v4u *)blk)[1 + j];
+                const u32 hi = ty == 13 ? ld32(blk + 144 + 4 * j) : 0;
+                UNROLL_ALL for (int c = 0; c < 4; c++) {
+                    a[c] = v[c] & 0x0f0f0f0fu;
+                    b[c] = (v[c] >> 4) & 0x0f0f0f0fu;
+                    if (ty == 13) {
+                        a[c] |= spread4((hi >> (4 * c)) & 15) << 4;
+                        b[c] |= spread4((hi >> (16 + 4 * c)) & 15) << 4;
+                    }
+                }
+                pair = (u32)q4k_sc(hd[1], hd[3], j) | ((u32)q4k_mn(hd[2], hd[3], j) << 8);
+                dw = W_HALF(hd[0] & 65535); dm = W_HALF(hd[0] >> 16);
+            }
+            v4u *dst = (v4u *)(sm + 128 * s + 32 * (r >> 3) + 4 * ((r ^ s) & 7));
+            dst[0] = a; dst[16] = b;
+            u32 *q = sm + DENSE_CODES + 48 * s + (r ^ ((s >> 1) & 7));
+            q[0] = __builtin_bit_cast(u32, dw);
+            if (ty != 8) { q[16] = pair; q[32] = __builtin_bit_cast(u32, dm); }
+        }
+    }
+    BSYNC();
+}
+
+/* The side-by-side arena always reserves a complete 32-column group.
+   Even the last group has room for aligned pairs. Each padded column
+   is independent of all live columns and mv_put_m masks its store. */
+DEV void tile_dense(int ty, const u8 *w, int rb, const float *sc, const u8 *z, int n,
+                    int nr, int live, int t, int s, float *v) {
+    /* The host limits these tiles to 256 runs. Stage one residue class
+       at a time in the order visited by the five nested folds. */
+    const int nt = n >> 5, sh = nt <= 32 ? 0 : nt <= 64 ? 1 : nt <= 128 ? 2 : 3;
+    const int c = s & 3, g = s >> 2;
+    const u8 *xz = z + 32 * g + 4 * c, *xf = z + 32 * n + 8 * c;
+    const u32 *sm = dense_stage_words();
+    float l1[DF_MV], l2[DF_MV], l4[DF_MV], l8[DF_MV], l16[DF_MV];
+    LOOP1 for (int i1 = 0; i1 < 2; i1++) {
+        LOOP1 for (int i2 = 0; i2 < 4; i2 += 2) {
+            LOOP1 for (int i4 = 0; i4 < 8; i4 += 4) {
+                const int ph = i1 + i2 + i4;
+                if (ph < (1 << sh)) stage_dense(ty, w, rb, sc, nt, sh, ph, nr, t, s);
+                LOOP1 for (int i8 = 0; i8 < 16; i8 += 8) {
+                    LOOP1 for (int i16 = 0; i16 < 32; i16 += 16) {
+                        float p[DF_MV];
+                        UNROLL_ALL for (int i = 0; i < DF_MV; i++) p[i] = 0.0f;
+                        LOOP1 for (int k = ph + i8 + i16; live && k < nt; k += 32) {
+                            u32 xb[32/8][2];
+                            u64 fx[32/8], sq[32/8];
+                            UNROLL_ALL for (int m = 0; m < DF_MG; m++) {
+                                const u8 *x = xz + 1024 * k + 256 * m;
+                                const u8 *f = xf + 128 * k + 32 * m;
+                                xb[m][0] = ld32(x); xb[m][1] = ld32(x + 16);
+                                fx[m] = *(const dense_pair *)f;
+                                sq[m] = ty == 8 ? 0 : *(const dense_pair *)(f + 4 * n);
+                            }
+                            const int kk = k >> sh;
+                            const u32 *a = sm + 128 * kk + (s ^ (4 * (kk & 7)));
+                            const u32 *q = sm + DENSE_CODES + 48 * kk + (g ^ ((kk >> 1) & 7));
+                            const u32 aw[4] = {a[0], a[32], a[64], a[96]};
+                            UNROLL_ALL for (int m = 0; m < DF_MG; m++) {
+                                int d[4];
+                                MMA(d, aw, xb[m]);
+                                UNROLL_ALL for (int cc = 0; cc < 2; cc++) {
+                                    const float scale = bits_f32((u32)(fx[m] >> (32 * cc)));
+                                    /* Padded columns may contain arbitrary bits. Keep the product unsigned. */
+                                    const u32 sum = (u32)(sq[m] >> (32 * cc));
+                                    UNROLL_ALL for (int r = 0; r < 2; r++) {
+                                        const int i = 4 * m + 2 * r + cc;
+                                        const u32 smn = ty == 8 ? 1 : q[16 + 8 * r];
+                                        p[i] = FMA((float)((int)(smn & 255) * d[2 * r + cc]), bits_f32(q[8 * r]) * scale, p[i]);
+                                        if (ty != 8) p[i] = FMA(-(float)__builtin_bit_cast(int, (smn >> 8) * sum), bits_f32(q[32 + 8 * r]) * scale, p[i]);
+                                    }
+                                }
+                            }
+                        }
+                        UNROLL_ALL for (int i = 0; i < DF_MV; i++) l16[i] = i16 ? l16[i] + p[i] : p[i];
+                    }
+                    UNROLL_ALL for (int i = 0; i < DF_MV; i++) l8[i] = i8 ? l8[i] + l16[i] : l16[i];
+                }
+                UNROLL_ALL for (int i = 0; i < DF_MV; i++) l4[i] = i4 ? l4[i] + l8[i] : l8[i];
+            }
+            UNROLL_ALL for (int i = 0; i < DF_MV; i++) l2[i] = i2 ? l2[i] + l4[i] : l4[i];
+        }
+        UNROLL_ALL for (int i = 0; i < DF_MV; i++) l1[i] = i1 ? l1[i] + l2[i] : l2[i];
+    }
+    UNROLL_ALL for (int i = 0; i < DF_MV; i++) v[i] = l1[i];
+}
+#endif
+
 /* The coded jobs of a k_mv launch: tile w of a group belongs to the job whose tiles (16 rows each,
    the last one short) hold w. jobs and pp are those of the pass's first slot. */
 DEV void mvm_body(const df_job *jobs, int njobs, const int *pp, int T, M_ARGS) {
@@ -2035,7 +2157,17 @@ DEV void mvm_body(const df_job *jobs, int njobs, const int *pp, int T, M_ARGS) {
         cols_t C;
         COLS(C, npos, b->n_in, 0, (u64)b->xq - qa0, slot0 + j);
         float v[2][DF_MV], a0[DF_MV], a1[DF_MV], o[DF_MV];
-        LOOP1 for (int h = 0; h < nh; h++) M_TILE_ST(b, h ? b->w2 : b->w, h ? b->ws2 : b->ws, 16 * w, &C, nrow, npos, ty, v[h]);
+#if defined(DF_PACKED) && !defined(DF_ED3) && DF_MG == 4
+        if (T == 8 || T == 12) {
+            LOOP1 for (int h = 0; h < nh; h++) {
+                const u8 *weights = (const u8 *)(h ? b->w2 : b->w) + (u64)(16 * w) * b->rb;
+                const float *scale = ty == 8 ? CF(h ? b->ws2 : b->ws) + (u64)(16 * w) * (b->n_in / 32) : 0;
+                const u8 *z = z_rec(pq, qcap, (u64)b->xq - qa0, slot0);
+                tile_dense(ty, weights, b->rb, scale, z, b->n_in, nrow, live, t, s, v[h]);
+            }
+        } else
+#endif
+            LOOP1 for (int h = 0; h < nh; h++) M_TILE_ST(b, h ? b->w2 : b->w, h ? b->ws2 : b->ws, 16 * w, &C, nrow, npos, ty, v[h]);
         if (M_ST_IDLE) continue;
         UNROLL_ALL for (int i = 0; i < DF_MV; i++) { a0[i] = v[0][i]; a1[i] = v[nh - 1][i]; }
         UNROLL_ALL for (int i = 0; i < DF_MV; i++) o[i] = nh == 2 ? silu1(a0[i]) * a1[i] : a0[i];
@@ -2101,7 +2233,13 @@ K_UPM(k_up_mix, -1) K_UPM(k_up_mix_q6, 14)
 /* k_act32 of a pass that feeds tensor-core launches: the codes in both layouts. */
 KERNEL_M k_act32_m(const df_job *jobs, int njobs, SLOT_ARGS, u64 qa0, u8 *pq, u64 qcap) {
     SLOT_OPEN;
+#ifdef DF_PACKED_EXPERT
+    /* The first slot has the same jobs. Both the input and code vectors
+       move by one slab per slot. */
+    act32_body(t, jobs, njobs, (const u8 *)(qa0 + so), pq + (u64)(sb >> 5) * 32 * qcap, sb & 31, so);
+#else
     act32_body(t, AT(const df_job *, jobs), njobs, (const u8 *)(qa0 + so), pq + (u64)(sb >> 5) * 32 * qcap, sb & 31);
+#endif
 }
 #ifdef DF_ED3
 /* After k_act32_m, for the tile kernels: warp per (coded vector of the stage, 32 positions), a lane
@@ -2152,6 +2290,21 @@ KERNEL_M k_unit_m(const df_job *jobs, int njobs, int nslot, u64 qa0, u8 *pq, u64
 KERNEL_M k_ffn_cnt_m(const df_dev *g, int *cnt, int *perm, int *grp, int nslot, u64 slab, int gmax) {
     (void)perm; (void)grp; (void)gmax;
     X_OPEN;
+#ifdef DF_PACKED_EXPERT
+    /* Normalize the picked weights once per position. The mix kernel
+       uses the same weights for every output row. */
+    for (int slot = t; slot < nslot; slot += NE * 32) {
+        float *pw = AT_I(float *, g->pw, slot);
+        float den = pw_sum(pw, U);
+        if (den < 6.103515625e-5f) den = 6.103515625e-5f;
+        const float es = g->expert_scale;
+        for (int a = 0; a < U; a++) {
+            float w = pw[a] / den;
+            if (es != 0.0f && es != 1.0f) w *= es;
+            pw[a] = w;
+        }
+    }
+#endif
     int n = 0, before = 0;
     for (int b = b0; b < b1; b++) {
         const int *pk = AT_I(const int *, g->pick, b);
@@ -2365,29 +2518,35 @@ DEV void ffn_mix_m_body(const df_dev *g, const df_job *jobs, int TS, M_ARGS) {
     M_ROUNDS(npos) {
         cols_t C;
         COLS(C, npos, b->n_in, 0, (u64)b->xq - qa0, slot0 + j);
-        float v[DF_MV], acc[DF_MV], o[DF_MV], ws[M_NQ], sg[M_NQ];
+        float v[DF_MV], acc[DF_MV], o[DF_MV], sg[M_NQ];
         const float *pwq[M_NQ], *dn[DF_MV];
+#ifndef DF_PACKED_EXPERT
+        float ws[M_NQ];
         const float es = g->expert_scale;
+#endif
         M_TILE(b, b->w, b->ws, 16 * tw, &C, nrow, npos, TYPE_OF(b, TS), v);
-        /* per column the sum of its probabilities and its shared gate, then pick by pick: a pick's
-           weights and down products of the lane's 16 places, then its part of their sums */
+        /* Each column takes its shared gate and accumulates down products in pick order. */
         UNROLL_ALL for (int q = 0; q < M_NQ; q++) {
             pwq[q] = AT_I(const float *, g->pw, slot0 + M_CQC(q, npos));
             sg[q] = *AT_I(const float *, g->sg, slot0 + M_CQC(q, npos));
         }
+#ifndef DF_PACKED_EXPERT
         UNROLL_ALL for (int q = 0; q < M_NQ; q++) {
             ws[q] = pw_sum(pwq[q], U);
             if (ws[q] < 6.103515625e-5f) ws[q] = 6.103515625e-5f;
         }
+#endif
         UNROLL_ALL for (int i = 0; i < DF_MV; i++) dn[i] = AT_I(const float *, g->dn, slot0 + M_CQC(M_Q(i), npos)) + 16 * tw + M_ROWC(i, nrow);
         LOOP1 for (int a = 0; a < U; a++) {
             float wa[M_NQ], y[DF_MV];
             UNROLL_ALL for (int q = 0; q < M_NQ; q++) wa[q] = pwq[q][a];
             UNROLL_ALL for (int i = 0; i < DF_MV; i++) y[i] = dn[i][(u64)a * (u64)E];
+#ifndef DF_PACKED_EXPERT
             UNROLL_ALL for (int q = 0; q < M_NQ; q++) {
                 wa[q] = wa[q] / ws[q];
                 if (es != 0.0f && es != 1.0f) wa[q] = wa[q] * es;
             }
+#endif
             UNROLL_ALL for (int i = 0; i < DF_MV; i++) acc[i] = a == 0 ? y[i] * wa[M_Q(i)] : acc[i] + y[i] * wa[M_Q(i)];
         }
         UNROLL_ALL for (int i = 0; i < DF_MV; i++) o[i] = acc[i] + v[i] * sg[M_Q(i)];
