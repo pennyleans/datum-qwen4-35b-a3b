@@ -4,6 +4,10 @@
 #ifndef DF_FWD_H
 #define DF_FWD_H
 
+#if defined(DF_PACKED) && !defined(DF_PACKED_QSA)
+#define DF_PACKED_QSA 1
+#endif
+
 typedef unsigned long long dptr;
 
 /* One product y = post(W x) inside a k_mv launch: warp per output row, rows row0 .. row0 + n_out. */

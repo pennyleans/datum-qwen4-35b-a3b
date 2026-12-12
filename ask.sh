@@ -8,6 +8,7 @@
 #   -d  also compute the logits digest with the check driver
 #   -p  print the prompt's token ids and stop (no run)
 # Environment: CC, OUT (work directory), THREADS.
+# For packed CUDA, set PACKED_DIR to OUT/packed from PACKED=1 sh run_m3.sh.
 # Prints the answer, then the prompt's token count, the ID digests and, with -d, the logits digest.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -60,10 +61,18 @@ for t in '<|im_end|>' '<|endoftext|>'; do
 done
 n=$(wc -w < "$out/prompt.ids" | tr -d ' ')
 
+cuda="-DDF_CUDA"
+ptx=$here/ptx/df_fwd.ptx
+if [ -n "$lib" ] && [ -n "${PACKED_DIR:-}" ]; then
+    cuda="$cuda -DDF_PACKED"
+    ptx=$PACKED_DIR/df_fwd.ptx
+    [ -s "$ptx" ] && [ -s "$PACKED_DIR/df_fwd80.ptx" ] || { echo "missing packed modules in $PACKED_DIR" >&2; exit 2; }
+fi
+
 if [ "$digest" = 0 ]; then
     if [ -n "$lib" ]; then
-        target=$here/ptx/df_fwd.ptx
-        build_ask -DDF_CUDA "$here/src/df_card.c" -ldl
+        target=$ptx
+        build_ask $cuda "$here/src/df_card.c" -ldl
     else
         target=$threads
         if [ "$be" = ref ]; then
@@ -79,8 +88,8 @@ if [ "$digest" = 0 ]; then
 else
     fwd="$here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
     if [ -n "$lib" ]; then
-        $cc $base $fl $omp -DDF_CUDA "$here/src/m3.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/m3"
-        "$out/m3" --ptx "$here/ptx/df_fwd.ptx" --ids "$out/prompt.ids" --prefill --last --greedy $((max - 1)) $stop "$model" ${table:+"$table"} > "$out/run.log"
+        $cc $base $fl $omp $cuda "$here/src/m3.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/m3"
+        "$out/m3" --ptx "$ptx" --ids "$out/prompt.ids" --prefill --last --greedy $((max - 1)) $stop "$model" ${table:+"$table"} > "$out/run.log"
         where=$(awk '/^device / {sub(/^device /, ""); sub(/, ptx .*/, ""); print; exit}' "$out/run.log")
         speed=$(grep '^card time' "$out/run.log")
     else

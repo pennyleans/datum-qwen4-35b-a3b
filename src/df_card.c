@@ -736,8 +736,14 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 #define KM(name, bx) c->name = kget(c, #name, &bx, 2)
     KM(k_act32, BXW); KM(k_mv, BXF); KM(k_mv_q8, BXF); KM(k_mv_qk, BXF); K(k_mv_q6, BXW); KM(k_mv_iq4, BXF); K(k_mv_deep, BXD); K(k_mv_q8_deep, BXD);
     KM(k_out_res, BXF); KM(k_out_res_q8, BXF); K(k_ffn_out, BXF); K(k_ffn_out_qk8, BXF);
-    K(k_rms, BXW); KM(k_up_mix, BXW); KM(k_up_mix_q6, BXW); K(k_finite, BXW); K(k_gdn_conv, BXW); K(k_gdn_ab, BXW); K(k_gdn_norm, BXW);
-    K(k_softmax, BXW); K(k_route, BXW); K(k_qsa_norm, BXW); K(k_qsa_pool, BXW); K(k_qsa_dot, BXW); K(k_qsa_score, BXW); K(k_qsa_rank, BXW); K(k_qsa_cells, BXW);
+    K(k_rms, BXW); KM(k_up_mix, BXW); KM(k_up_mix_q6, BXW); K(k_finite, BXW); K(k_gdn_conv, BXW); K(k_gdn_ab, BXW);
+#ifdef DF_PACKED
+    c->k_gdn_norm = kget(c, "k_gdn_norm_code", &BXW, 1);
+    c->k_route = kget(c, "k_route_group", &BXW, 1);
+#else
+    K(k_gdn_norm, BXW); K(k_route, BXW);
+#endif
+    K(k_softmax, BXW); K(k_qsa_norm, BXW); K(k_qsa_pool, BXW); K(k_qsa_dot, BXW); K(k_qsa_score, BXW); K(k_qsa_rank, BXW); K(k_qsa_cells, BXW);
     K(k_qsa_logit, BXW);
 #ifdef DF_PACKED_QSA
     /* Different entry names prevent a host and a module with different grids from running together. */
@@ -1049,7 +1055,18 @@ static void linear(df_card *c, clayer *L) {
         fire(c, c->f_gdn_hist_b, (size_t)(2 * g->nk + g->nvh) * g->S, BXW, h);
         fire(c, c->k_gdn_ab.b, (size_t)g->nvh * (size_t)((g->S + DF_GR - 1) / DF_GR) * 32, 256, h);     /* a warp takes DF_GR rows; shared memory is laid out for blocks of 256 threads */
     } else kick(c, c->k_gdn_ab, (size_t)g->nvh * g->S * 32, a, 2);
+#ifdef DF_PACKED
+    /* Only a step with a coded output product and whole 32-element runs per head. */
+    const df_job *out = jobs_of(c, L->attn_out);
+    const int vd = g->nvh * g->S;
+    cu_ptr xq = (opt_fuse & 1) && !c->nb && !(g->S % 32) && out->x == g->b && out->n_in == vd &&
+                L->attn_out.qw == vd / 32 && out->q0 == 0 ? out->xq : 0;
+    void *norm[] = {&G, &L->L, &xq};
+    kick(c, c->k_gdn_norm, (size_t)(xq ? vd / 32 : g->nvh) * 32, norm, 3);
+    wrote(c, xq, g->b, vd);
+#else
     kick(c, c->k_gdn_norm, (size_t)g->nvh * 32, a, 2);
+#endif
     out_res(c, L->attn_out);
     mark(c, P_LINEAR);
 }
@@ -1122,7 +1139,12 @@ static void ffn(df_card *c, clayer *L) {
     cu_ptr G = at(c, c->G), lg = at(c, g->a), np = at(c, c->step + 4 * (cu_ptr)DF_ST_NEXP), jobs = at(c, L->ffn_down.jobs);
     void *r[] = {&G, &lg, &np}, *o[] = {&G, &jobs};
     mvs(c, &L->ffn_in, 0);
+#ifdef DF_PACKED
+    const int per_warp = c->nb ? 8 : 1;
+    kick(c, c->k_route, (size_t)((g->n_expert + per_warp - 1) / per_warp) * 32, r, 3);
+#else
     kick(c, c->k_route, (size_t)g->n_expert * 32, r, 3);
+#endif
     if (c->nb && c->mma && c->pq && L->ffn_m) {     /* the pass's (position, pick) pairs expert by expert: a tile's weights serve up to 32 of them */
         int gmax = (c->nb * g->n_used + 31) / 32 + g->n_expert, perx = (g->F + 15) / 16 * 32, perd = (g->E + 15) / 16 * 32;
         cu_ptr xj = at(c, L->ffn_exp.jobs), qa0 = at(c, g->qa);

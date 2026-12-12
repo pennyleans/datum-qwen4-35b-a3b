@@ -228,6 +228,38 @@ DEV u32 spread2(u32 v) { return (v | (v << 6) | (v << 12) | (v << 18)) & 0x03030
 /* each byte, a code 0..63, minus 32 as a signed byte */
 DEV u32 minus32(u32 x) { return ((x | 0x80808080u) - 0x20202020u) ^ 0x80808080u; }
 
+#ifdef DF_PACKED
+/* Each selector nibble copies a byte when below 8 and repeats its sign
+   bit otherwise. Both halves of the IQ4 table fit in seven bits after
+   removing the sign. A third permutation restores that bit. */
+DEV u32 iq4_perm(u32 a, u32 b, u32 sel) {
+#ifdef DF_EMU
+    const u64 data = ((u64)b << 32) | a;
+    u32 out = 0;
+    for (int j = 0; j < 4; j++) {
+        const u32 n = (sel >> (4 * j)) & 15u;
+        const u32 v = (u32)(data >> (8 * (n & 7u))) & 255u;
+        out |= (n < 8 ? v : (v & 128u ? 255u : 0u)) << (8 * j);
+    }
+    return out;
+#else
+    u32 out;
+    asm("prmt.b32 %0, %1, %2, %3;" : "=r"(out) : "r"(a), "r"(b), "r"(sel));
+    return out;
+#endif
+}
+DEV u32 iq4_four(u32 n) {
+    const u32 neg = iq4_perm(0x3F2D1801u, 0x766A5D4Fu, n);
+    const u32 pos = iq4_perm(0x26190D01u, 0x71594535u, n ^ 0x8888u);
+    const u32 sign = iq4_perm(0x01010101u, 0x01010101u, n) << 7;
+    return neg | pos | sign;
+}
+DEV void iq4_word(u32 w, u32 *A, u32 *B) {
+    const u32 x = iq4_four(w), y = iq4_four(w >> 16);
+    *A = iq4_perm(x, y, 0x6420u);
+    *B = iq4_perm(x, y, 0x7531u);
+}
+#else
 /* The IQ4_XS code values of the four low codes (A) and the four high codes (B) of the bytes of w,
    as signed bytes in place: -127 -104 -83 -65 -49 -35 -22 -10 1 13 25 38 53 69 89 113, eight to a
    register. (A table of 256 entries gave the same a byte at a time, at the cost of a scattered load a byte:
@@ -238,6 +270,7 @@ DEV void iq4_word(u32 w, u32 *A, u32 *B) {
     UNROLL_ALL for (int i = 0; i < 4; i++) { a |= iq4_val((w >> (8 * i)) & 15) << (8 * i); b |= iq4_val((w >> (8 * i + 4)) & 15) << (8 * i); }
     *A = a; *B = b;
 }
+#endif
 
 /* Where block b's header and its run of place j lie in an IQ4_XS row (blocks of 136 bytes, the
    header 8). pl 0: block by block. pl = the row's count of blocks: place by place, the headers of
@@ -521,8 +554,39 @@ DEV float dot3(const df_job *b, dptr w, dptr ws, u64 row, int ty, int L, int s, 
 }
 #define ROW_DOT(b, w, ws, row, deep, TY) (CODED(TY) ? dot3(b, w, ws, row, TY, 32, s, 1) : wsum(lane_dot(TY, (const u8 *)(w) + (row) * (u64)(b)->rb, CF((b)->x), (b)->n_in, s, deep), s))
 #else
+#ifdef DF_PACKED
+/* Pull a stripe's independent Q8 loads forward. The integer dots are
+   independent. The eight binary32 folds stay in stripe order. */
+DEV float q8_stripe(const u8 *row, const float *sc, const u8 *xq, int s) {
+    const int N = 8;
+    const v4u *w = (const v4u *)row, *x = (const v4u *)xq;
+    const float *sx = (const float *)(xq + 1024 * N);
+    v4u wa[N], wb[N], xa[N], xb[N];
+    float scale[N];
+    UNROLL_ALL for (int i = 0; i < N; i++) {
+        const int k = s + 32 * i;
+        wa[i] = w[2 * k]; wb[i] = w[2 * k + 1];
+        xa[i] = x[2 * k]; xb[i] = x[2 * k + 1];
+        scale[i] = sc[k] * sx[k];
+    }
+    float acc = 0.0f;
+    UNROLL_ALL for (int i = 0; i < N; i++) {
+        int a = 0, b = 0;
+        UNROLL_ALL for (int j = 0; j < 4; j++) {
+            a = dp4(wa[i][j], xa[i][j], a);
+            b = dp4(wb[i][j], xb[i][j], b);
+        }
+        acc = FMA((float)(a + b), scale[i], acc);
+    }
+    return acc;
+}
+#endif
 DEV float row_lane(const df_job *b, dptr w, dptr ws, u64 row, int deep, int ty, int s) {
     const u8 *r = (const u8 *)w + row * (u64)b->rb;
+#ifdef DF_PACKED
+    if (ty == 8 && deep && b->n_in == 8192)
+        return q8_stripe(r, scale_row(b, ws, row), (const u8 *)b->xq, s);
+#endif
     if (CODED(ty)) return lane_int(ty, r, scale_row(b, ws, row), (int)b->pl, (const u8 *)b->xq, b->n_in, s);
     return lane_dot(ty, r, CF(b->x), b->n_in, s, deep);
 }
@@ -625,13 +689,32 @@ KERNEL k_mvf_b(const df_job *jobs, int njobs, const int *pp, PASS_ARGS) {
         float acc[32];
         UNROLL_ALL for (int r = 0; r < DF_FR; r++) wr[r] = (const u8 *)(h ? b->w2 : b->w) + (u64)(DF_FR * w + (r < nrow ? r : nrow - 1)) * (u64)b->rb + (bf ? 2 : 4) * s;
         UNROLL_ALL for (int i = 0; i < 32; i++) acc[i] = 0.0f;
-        LOOP1 for (int k = 0; k + s < n; k += 32) {
+#if defined(DF_PACKED) && defined(__clang__)
+#pragma unroll 2
+#else
+        LOOP1
+#endif
+        for (int k = 0; k + s < n; k += 32) {
             float wv[DF_FR], xv[DF_FP];
             UNROLL_ALL for (int r = 0; r < DF_FR; r++) wv[r] = bf ? bits_f32((u32)((const unsigned short *)wr[r])[k] << 16) : ((const float *)wr[r])[k];
             UNROLL_ALL for (int p = 0; p < DF_FP; p++) xv[p] = x[p][k];
             UNROLL_ALL for (int r = 0; r < DF_FR; r++) UNROLL_ALL for (int p = 0; p < DF_FP; p++) acc[DF_FP * r + p] = FMA(wv[r], xv[p], acc[DF_FP * r + p]);
         }
+#ifdef DF_PACKED
+        /* Each partner keeps half the outputs. The lower stripe is always
+           the left operand of the L-4 sum. */
+        UNROLL_ALL for (int gap = 16; gap; gap >>= 1) {
+            const int upper = s & gap;
+            UNROLL_ALL for (int j = 0; j < gap; j++) {
+                const float x = acc[j], y = acc[j + gap];
+                const float z = wget(upper ? x : y, s, s ^ gap);
+                acc[j] = upper ? z + y : x + z;
+            }
+        }
+        v[h] = acc[0];
+#else
         v[h] = trees32(acc, 32, s);
+#endif
     }
     const int r = s / DF_FP, p = s % DF_FP;
     if (r < nrow && p < npos) mv_put(AT_I(const df_job *, b, slot0 + p), DF_FR * w + r, *AT_I(const int *, pp, slot0 + p), nh == 2 ? silu1(v[0]) * v[1] : v[0]);
@@ -855,6 +938,34 @@ KERNEL k_gdn_ab_b(const df_dev *g, const df_dlayer *l, int nslot, u64 slab) {
         if (j0 + r < S && s + 32 * q < S) st[(u64)(j0 + r) * S + s + 32 * q] = rv[r][q];
 }
 
+#ifdef DF_PACKED
+/* A coded step uses one warp per run. Each of those warps computes
+   the same norm of the head. A pass uses one warp per head. */
+DEV void gdn_norm_body(int t, const df_dev *g, const df_dlayer *l, u8 *xq) {
+    const int w = t >> 5, s = t & 31, S = g->S, h = xq ? 32 * w / S : w;
+    if (h >= g->nvh) return;
+    float *o = MF(g->b) + h * S;
+    const float *z = CF(g->a) + (2 * g->nk + g->nvh) * S + h * S, *nw = CF(l->ssm_norm);
+    float acc = 0.0f;
+    for (int i = s; i < S; i += 32) acc = FMA(o[i], o[i], acc);
+    float rr = 1.0f / SQRT(wsum(acc, s) / (float)S + g->eps);
+    /* The coded product reads xq alone. Keep o unchanged so all
+       warps computing this head's norm see the same input. */
+    if (xq) {
+        const int i = 32 * w - h * S + s;
+        const float v = ((o[i] * rr) * nw[i]) * sigmoid1(z[i]);
+        act32_run(v, xq, g->nvh * S, w, s);
+    } else {
+        for (int i = s; i < S; i += 32) o[i] = ((o[i] * rr) * nw[i]) * sigmoid1(z[i]);
+    }
+}
+KERNEL k_gdn_norm_code(const df_dev *g, const df_dlayer *l, u8 *xq) { gdn_norm_body(tid(), g, l, xq); }
+KERNEL k_gdn_norm_code_b(const df_dev *g, const df_dlayer *l, u8 *xq, SLOT_ARGS) {
+    SLOT_OPEN;
+    (void)xq;
+    gdn_norm_body(t, AT(const df_dev *, g), l, 0);
+}
+#else
 /* Warp per value head: out = rms_norm(out) * ssm_norm * sigmoid(z). */
 DEV void gdn_norm_body(int t, const df_dev *g, const df_dlayer *l) {
     int h = t >> 5, s = t & 31, S = g->S;
@@ -867,6 +978,7 @@ DEV void gdn_norm_body(int t, const df_dev *g, const df_dlayer *l) {
     for (int i = s; i < S; i += 32) o[i] = ((o[i] * rr) * nw[i]) * sigmoid1(z[i]);
 }
 K_GL(k_gdn_norm, gdn_norm_body)
+#endif
 
 /* ---- softmax, warp per vector: max, pinned exp, L-4 sum, divide ---- */
 DEV void softmax_body(int t, const float *x, float *y, const int *np, int nvec, int stride) {
@@ -887,6 +999,39 @@ KERNEL k_softmax_b(const float *x, float *y, const int *np, int nvec, int stride
 
 /* ---- FFN ---- */
 
+#ifdef DF_PACKED
+/* Each warp ranks a consecutive group within a stripe of 32 experts.
+   Compare the rounded probabilities, with lower index first on ties. */
+DEV void route_body(int t, const df_dev *g, const float *x, const int *np, int group) {
+    const int first = (t >> 5) * group, s = t & 31, n = *np;
+    if (first >= n) return;
+    float m = bits_f32(0xFF800000u), acc = 0.0f, e[8], mine = 0.0f;
+    UNROLL_ALL for (int q = 0; q < 8; q++) { int k = s + 32 * q; e[q] = k < n ? x[k] : m; }
+    UNROLL_ALL for (int q = 0; q < 8; q++) if (s + 32 * q < n && e[q] > m) m = e[q];
+    m = wmax(m, s);
+    UNROLL_ALL for (int q = 0; q < 8; q++) if (s + 32 * q < n) { e[q] = exp1(e[q] - m); acc = acc + e[q]; }
+    float sum = wsum(acc, s);
+    UNROLL_ALL for (int q = 0; q < 8; q++) if (s + 32 * q < n) { e[q] = e[q] / sum; if (q == first >> 5) mine = e[q]; }
+    UNROLL_ALL for (int a = 0; a < group; a++) {
+        const int i = first + a;
+        if (i < n) {
+            const float pi = wget(mine, s, i & 31);
+            int cnt = 0;
+            UNROLL_ALL for (int q = 0; q < 8; q++) {
+                const int k = s + 32 * q;
+                if (k < n) cnt += e[q] > pi || (e[q] == pi && k < i);
+            }
+            const int rank = (int)wsum((float)cnt, s);
+            if (s == 0 && rank < g->n_used) { MI(g->pick)[rank] = i; MF(g->pw)[rank] = pi; }
+        }
+    }
+}
+KERNEL k_route_group(const df_dev *g, const float *x, const int *np) { route_body(tid(), g, x, np, 1); }
+KERNEL k_route_group_b(const df_dev *g, const float *x, const int *np, SLOT_ARGS) {
+    SLOT_OPEN;
+    route_body(t, AT(const df_dev *, g), AT(const float *, x), AT(const int *, np), 8);
+}
+#else
 /* The router's tail, warp per expert i: the softmax of the logits by the operations of k_softmax
    (every warp computes the same probabilities; lane s holds those of its stripe), then the rank of
    expert i under L-7 (larger probability first, then lower index). The n_used first write their
@@ -908,6 +1053,7 @@ DEV void route_body(int t, const df_dev *g, const float *x, const int *np) {
 }
 KERNEL k_route(const df_dev *g, const float *x, const int *np) { route_body(tid(), g, x, np); }
 KERNEL k_route_b(const df_dev *g, const float *x, const int *np, SLOT_ARGS) { SLOT_OPEN; route_body(t, AT(const df_dev *, g), AT(const float *, x), AT(const int *, np)); }
+#endif
 
 /* The L-4 sum of the picked probabilities: n_used values in stripes 0 .., the rest +0, the fixed tree. */
 #define PW(j) ((j) < U ? 0.0f + pw[j] : 0.0f)
