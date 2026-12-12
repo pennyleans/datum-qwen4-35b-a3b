@@ -1,4 +1,4 @@
-/* detfloat device kernels. clang compiles this file to PTX (build_ptx.sh); the PTX text in
+/* Datum device kernels. clang compiles this file to PTX (build_ptx.sh); the PTX text in
    ptx/df_kern.ptx is the artifact a card runs, loaded through the driver with no toolkit.
    Same operations in the same order as df_ref.c. Every float instruction in the PTX carries
    an explicit .rn, which the PTX rules forbid the driver to fuse or reorder

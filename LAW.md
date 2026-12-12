@@ -1,4 +1,4 @@
-# detfloat arithmetic law
+# Datum arithmetic law
 
 Status: edition 2, 2026-12-11. Edition 1 (2026-12-10) kept binary32 activations in every product;
 edition 2 changes L-5 only: products against coded weights are exact integer sums. Every digest of a

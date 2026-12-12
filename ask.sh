@@ -16,7 +16,7 @@ shift $((OPTIND - 1))
 [ $# -eq 2 ] || [ $# -eq 3 ] || { echo "usage: sh ask.sh [-n MAX_TOKENS] [-e EFFORT] [-c] [-p] MODEL.gguf [TABLE.gguf_file] \"question\"" >&2; exit 2; }
 case $effort in xhigh|high|low|off) ;; *) echo "effort is xhigh, high, low or off" >&2; exit 2 ;; esac
 model=$1; table=""; [ $# -eq 3 ] && { table=$2; shift; }; q=$2
-out=${OUT:-${TMPDIR:-/tmp}/detfloat-ask}
+out=${OUT:-${TMPDIR:-/tmp}/datum-ask}
 mkdir -p "$out"
 cc=${CC:-}
 [ -n "$cc" ] || for c in gcc clang cc; do command -v $c >/dev/null 2>&1 && { cc=$c; break; }; done

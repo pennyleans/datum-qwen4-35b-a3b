@@ -1,4 +1,4 @@
-/* detfloat device helpers shared by the kernel files (df_kern.cu, df_fwd.cu). Same operations in
+/* Datum device helpers shared by the kernel files (df_kern.cu, df_fwd.cu). Same operations in
    the same order as df_ref.c and df_math.c. With DF_EMU the same source builds for the host. */
 #ifndef DF_DEV_H
 #define DF_DEV_H

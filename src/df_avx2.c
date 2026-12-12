@@ -1,4 +1,4 @@
-/* detfloat AVX2 + FMA backend. Same bytes as df_ref.c.
+/* Datum AVX2 + FMA backend. Same bytes as df_ref.c.
    The 32 stripes of the L-4 reduction are four 8-lane accumulators; lane l of accumulator g
    is stripe 8 g + l. Integer sums are exact, so their lanes are free. */
 #include "df.h"

@@ -1,4 +1,4 @@
-/* detfloat scalar reference. Every other backend must reproduce these bytes.
+/* Datum scalar reference. Every other backend must reproduce these bytes.
    Rules: binary32 only; fma by name; one order per reduction; no libm except
    fmaf and sqrtf, which IEEE 754 rounds correctly. Build with contraction off. */
 #include "df.h"

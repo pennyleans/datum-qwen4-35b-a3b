@@ -11,7 +11,7 @@
 # Prints PASS, SKIP or FAIL per step and writes OUT/receipt.json. Exit status 0 only when no step failed.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-out=${OUT:-${TMPDIR:-/tmp}/detfloat-check}
+out=${OUT:-${TMPDIR:-/tmp}/datum-check}
 mkdir -p "$out"
 pin() { awk -v k="$1" '$1 == k {print $2}' "$here/DIGESTS"; }
 fail=0
@@ -157,7 +157,7 @@ fi
 [ $fail = 0 ] && res=PASS || res=FAIL
 commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/null || echo "")   # an archive of the tree may carry its commit in a file COMMIT
 {
-    printf '{\n "format": "detfloat-receipt-1",\n "result": "%s",\n "source_commit": "%s",\n' "$res" "$commit"
+    printf '{\n "format": "datum-receipt-1",\n "result": "%s",\n "source_commit": "%s",\n' "$res" "$commit"
     printf ' "machine": {"os": "%s", "arch": "%s", "compiler": "%s", "backend": "%s", "threads": %s},\n' "$os" "$arch" "$ccv" "$be" "$threads"
     printf ' "kernels": {'; awk '{printf "%s\"%s\": \"%s\"", (NR > 1 ? ", " : ""), $1, $2}' "$out/kernels.txt"; printf '},\n'
     printf ' "synthetic": {"file_sha256": "%s", "logits": "%s"},\n' "$tiny_sha" "$tiny_logits"

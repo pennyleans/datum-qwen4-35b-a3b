@@ -9,7 +9,7 @@
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 L=$1; B=$2; shift 2
-out=${OUT:-${TMPDIR:-/tmp}/detfloat-tok}
+out=${OUT:-${TMPDIR:-/tmp}/datum-tok}
 mkdir -p "$out"
 ${CC:-cc} -std=c17 -O2 -Wall -Wextra -I"$here/src" "$here/src/df_tok.c" "$here/src/df_gguf.c" "$here/src/tok.c" -o "$out/tok" || exit 1
 ${CXX:-c++} -std=c++17 -O2 -I"$L/include" -I"$L/ggml/include" "$here/tools/stock_tok.cpp" -L"$B" -lllama -Wl,-rpath,"$B" -o "$out/stock_tok" || exit 1
