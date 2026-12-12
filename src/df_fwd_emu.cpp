@@ -150,12 +150,14 @@ template <class... A> static void call(void (*f)(A...), void **p) { call(f, p, s
 #define QSA_VALUE(X) X(k_qsa_val)
 #endif
 #ifdef DF_PACKED
-#define NORM_ROUTE(X) X(k_gdn_norm_code) X(k_route_group)
+#define NORM(X) X(k_gdn_norm_code)
+#define ROUTE(X) X(k_route_group)
 #else
-#define NORM_ROUTE(X) X(k_gdn_norm) X(k_route)
+#define NORM(X) X(k_gdn_norm)
+#define ROUTE(X) X(k_route)
 #endif
-#define TWINNED(X) X(k_mv) X(k_mv_q8) X(k_mv_qk) X(k_mv_q6) X(k_mv_iq4) X(k_mv_deep) X(k_mv_q8_deep) X(k_rms) X(k_out_res) X(k_out_res_q8) X(k_up_mix) X(k_up_mix_q6) X(k_ffn_out_qk8) X(k_finite) X(k_gdn_conv) X(k_gdn_ab) NORM_ROUTE(X) \
-    X(k_softmax) X(k_route) X(k_ffn_out) X(k_qsa_norm) X(k_qsa_pool) X(k_qsa_dot) X(k_qsa_score) X(k_qsa_rank) X(k_qsa_cells) \
+#define TWINNED(X) X(k_mv) X(k_mv_q8) X(k_mv_qk) X(k_mv_q6) X(k_mv_iq4) X(k_mv_deep) X(k_mv_q8_deep) X(k_rms) X(k_out_res) X(k_out_res_q8) X(k_up_mix) X(k_up_mix_q6) X(k_ffn_out_qk8) X(k_finite) X(k_gdn_conv) X(k_gdn_ab) NORM(X) \
+    X(k_softmax) ROUTE(X) X(k_ffn_out) X(k_qsa_norm) X(k_qsa_pool) X(k_qsa_dot) X(k_qsa_score) X(k_qsa_rank) X(k_qsa_cells) \
     X(k_qsa_logit) QSA_VALUE(X) X(k_ple_gate) X(k_ple_conv) X(k_act32)
 #define T(name) static void t_##name(void **p) { call(name, p); }
 #define T2(name) T(name) T(name##_b)
