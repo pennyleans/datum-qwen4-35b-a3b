@@ -2123,7 +2123,13 @@ DEV void res_add_m(const df_dev *g, u64 slab, int slot0, int row0, int nrow, int
     LOOP1 for (int st = 0; st < hc; st++) {
         float wv[M_NQ], x[DF_MV];
         UNROLL_ALL for (int q = 0; q < M_NQ; q++) wv[q] = w[q][st];
+#if defined(DF_PACKED) && !defined(DF_ED3)
+        /* A padded lane shares an address with a live lane. Only the
+           live lane may read the residual it will update in place. */
+        UNROLL_ALL for (int i = 0; i < DF_MV; i++) if (M_OK(i, nrow, ncol)) x[i] = r[i][(u64)st * (u64)E];
+#else
         UNROLL_ALL for (int i = 0; i < DF_MV; i++) x[i] = r[i][(u64)st * (u64)E];
+#endif
         UNROLL_ALL for (int i = 0; i < DF_MV; i++) if (M_OK(i, nrow, ncol)) r[i][(u64)st * (u64)E] = x[i] + v[i] * wv[M_Q(i)];
     }
 }
@@ -2183,7 +2189,11 @@ DEV void stage_dense(int ty, const u8 *w, int rb, const float *sc, int nt, int s
                 dw = W_HALF(hd[0] & 65535); dm = W_HALF(hd[0] >> 16);
             }
             v4u *dst = (v4u *)(sm + 128 * s + 32 * (r >> 3) + 4 * ((r ^ s) & 7));
-            dst[0] = a; dst[16] = b;
+            /* A lane reads consecutive words 2c and 2c+1 of the input.
+               Permute the weights once for all eight warps. Each run
+               has one integer dot and one scale for its 32 elements. */
+            dst[0] = (v4u){a[0], a[2], b[0], b[2]};
+            dst[16] = (v4u){a[1], a[3], b[1], b[3]};
             u32 *q = sm + DENSE_CODES + 48 * s + (r ^ ((s >> 1) & 7));
             q[0] = __builtin_bit_cast(u32, dw);
             if (ty != 8) { q[16] = pair; q[32] = __builtin_bit_cast(u32, dm); }
@@ -2201,7 +2211,7 @@ DEV void tile_dense(int ty, const u8 *w, int rb, const float *sc, const u8 *z, i
        at a time in the order visited by the five nested folds. */
     const int nt = n >> 5, sh = nt <= 32 ? 0 : nt <= 64 ? 1 : nt <= 128 ? 2 : 3;
     const int c = s & 3, g = s >> 2;
-    const u8 *xz = z + 32 * g + 4 * c, *xf = z + 32 * n + 8 * c;
+    const u8 *xz = z + 8 * s, *xf = z + 32 * n + 8 * c;
     const u32 *sm = dense_stage_words();
     float l1[DF_MV], l2[DF_MV], l4[DF_MV], l8[DF_MV], l16[DF_MV];
     LOOP1 for (int i1 = 0; i1 < 2; i1++) {
@@ -2219,7 +2229,8 @@ DEV void tile_dense(int ty, const u8 *w, int rb, const float *sc, const u8 *z, i
                             UNROLL_ALL for (int m = 0; m < DF_MG; m++) {
                                 const u8 *x = xz + 1024 * k + 256 * m;
                                 const u8 *f = xf + 128 * k + 32 * m;
-                                xb[m][0] = ld32(x); xb[m][1] = ld32(x + 16);
+                                const u64 pair = *(const dense_pair *)x;
+                                xb[m][0] = (u32)pair; xb[m][1] = (u32)(pair >> 32);
                                 fx[m] = *(const dense_pair *)f;
                                 sq[m] = ty == 8 ? 0 : *(const dense_pair *)(f + 4 * n);
                             }
@@ -2274,12 +2285,18 @@ DEV void mvm_body(const df_job *jobs, int njobs, const int *pp, int T, M_ARGS) {
         float v[2][DF_MV], a0[DF_MV], a1[DF_MV], o[DF_MV];
 #if defined(DF_PACKED) && !defined(DF_ED3) && DF_MG == 4
         if (T == 8 || T == 12) {
+            float value[DF_MV] = {};
             LOOP1 for (int h = 0; h < nh; h++) {
+                float part[DF_MV];
                 const u8 *weights = (const u8 *)(h ? b->w2 : b->w) + (u64)(16 * w) * b->rb;
                 const float *scale = ty == 8 ? CF(h ? b->ws2 : b->ws) + (u64)(16 * w) * (b->n_in / 32) : 0;
                 const u8 *z = z_rec(pq, qcap, (u64)b->xq - qa0, slot0);
-                tile_dense(ty, weights, b->rb, scale, z, b->n_in, nrow, live, t, s, v[h]);
+                tile_dense(ty, weights, b->rb, scale, z, b->n_in, nrow, live, t, s, part);
+                UNROLL_ALL for (int i = 0; i < DF_MV; i++)
+                    value[i] = h ? silu1(value[i]) * part[i] : part[i];
             }
+            if (live) mv_put_m(b, pp, slab, slot0, 16 * w, nrow, npos, m0, s, value);
+            continue;
         } else
 #endif
             LOOP1 for (int h = 0; h < nh; h++) M_TILE_ST(b, h ? b->w2 : b->w, h ? b->ws2 : b->ws, 16 * w, &C, nrow, npos, ty, v[h]);
@@ -2302,7 +2319,15 @@ DEV void out_res_m_body(const df_dev *g, const df_job *b, int T, M_ARGS) {
         cols_t C;
         COLS(C, npos, b->n_in, 0, (u64)b->xq - qa0, slot0 + j);
         float v[DF_MV];
-        M_TILE_ST(b, b->w, b->ws, 16 * tw, &C, nrow, npos, TYPE_OF(b, T), v);
+#if defined(DF_PACKED) && !defined(DF_ED3) && DF_MG == 4
+        if (T == 8) {
+            const u8 *w = (const u8 *)b->w + (u64)(16 * tw) * b->rb;
+            const float *sc = CF(b->ws) + (u64)(16 * tw) * (b->n_in / 32);
+            const u8 *z = z_rec(pq, qcap, (u64)b->xq - qa0, slot0);
+            tile_dense(8, w, b->rb, sc, z, b->n_in, nrow, live, t, s, v);
+        } else
+#endif
+            M_TILE_ST(b, b->w, b->ws, 16 * tw, &C, nrow, npos, TYPE_OF(b, T), v);
         if (M_ST_IDLE) continue;
         res_add_m(g, slab, slot0, 16 * tw, nrow, npos, m0, s, v);
     }
@@ -2532,7 +2557,9 @@ KERNEL_M k_ff_pack_m(const df_dev *g, const df_job *jobs, const int *perm, const
     const int t = tid(), n = jobs->n_in, gi = t / n, j = t & 31;
     if (gi >= gmax) return;
     const int nc = grp[3 * gi + 2];
-    if (j >= ((nc + 7) & ~7)) return;
+    /* Repeat the last live column so every MMA can read a full tile.
+       Both projections restrict stores to the original column count. */
+    if (!nc) return;
     const int k = (t - gi * n) >> 5, U = g->n_used;
     const int p = perm[grp[3 * gi + 1] + (j < nc ? j : nc - 1)];
     const u8 *q = AT_I(const u8 *, jobs[down ? p % U : 0].xq, p / U);
@@ -2546,35 +2573,55 @@ KERNEL_M k_ff_pack_m(const df_dev *g, const df_job *jobs, const int *perm, const
     if (down) ((int *)(dst + 1152))[j] = ((const int *)(q + n + n / 8))[k];
 }
 
-/* IQ4 gate and up have two runs per stripe at width 2048. The 512-wide
-   down has only the first 16 stripes. Its first fold still adds +0. */
+/* The first eight rows of an IQ4 tile hold gate weights and the next
+   eight hold the matching up weights. Each stripe takes two runs. The
+   512-wide down projection uses all 16 rows and only 16 stripes. */
 typedef u64 pair_bits __attribute__((may_alias));
 DEV void expert_tile(const df_job *b, const u8 *w, u64 row0, const u8 *packed, int gi, int nrow,
-                     int m0, int ncol, int s, int ty, float *v) {
-    const int down = ty != 23, nt = down ? 16 : 64, stride = down ? 1280 : 1152;
-    const int g = s >> 2, c = s & 3, nm = ((ncol + 7) >> 3) - m0;
+                     int m0, int s, int ty, float *v) {
+    const int down = ty != 23, stride = down ? 1280 : 1152;
+    const int g = s >> 2, c = s & 3, nm = 4 % DF_MG == 0 ? DF_MG : 4 - m0;
     const u8 *wa = w + (row0 + (g < nrow ? g : nrow - 1)) * (u64)b->rb;
-    const u8 *wb = w + (row0 + (g + 8 < nrow ? g + 8 : nrow - 1)) * (u64)b->rb;
+    const u8 *wb = down ? w + (row0 + (g + 8 < nrow ? g + 8 : nrow - 1)) * (u64)b->rb
+                        : (const u8 *)b->w2 + (row0 + (g < nrow ? g : nrow - 1)) * (u64)b->rb;
     const u8 *base = packed + (u64)gi * (u64)b->n_in * (down ? 40 : 36);
+    const int place = down ? 0 : (int)b->pl;
     float l1[DF_MV], l2[DF_MV], l4[DF_MV], l8[DF_MV], l16[DF_MV];
     LOOP1 for (int i1 = 0; i1 < 2; i1++) {
         LOOP1 for (int i2 = 0; i2 < 4; i2 += 2) {
             LOOP1 for (int i4 = 0; i4 < 8; i4 += 4) {
-                UNROLL_ALL for (int i8 = 0; i8 < 16; i8 += 8) {
-                    LOOP1 for (int i16 = 0; i16 < (down ? 16 : 32); i16 += 16) {
+                /* Pair stripes 16 apart for IQ4 and 8 apart for down.
+                   In down the missing upper 16 stripes contribute +0. */
+                LOOP1 for (int outer = 0; outer < (down ? 1 : 2); outer++) {
+                    UNROLL_ALL for (int inner = 0; inner < 2; inner++) {
+                        const int i8 = (down ? inner : outer) * 8, i16 = down ? 0 : inner * 16;
                         float p[DF_MV];
                         UNROLL_ALL for (int i = 0; i < DF_MV; i++) p[i] = 0.0f;
+                        const int stripe = i1 + i2 + i4 + i8 + i16;
+                        const u8 *start = base + (u64)stripe * stride;
                         UNROLL_ALL for (int j = 0; j < (down ? 1 : 2); j++) {
-                            const int k = i1 + i2 + i4 + i8 + i16 + j * 32;
-                            const u8 *z = base + (u64)k * stride;
+                            const int k = stripe + j * 32;
+                            const u8 *z = start + (u64)(j * 32) * stride;
                             word_t A, B;
-                            run_word(ty, wa, 0, (int)b->pl, k, c, &A);
-                            run_word(ty, wb, 0, (int)b->pl, k, c, &B);
+                            if (down) {
+                                run_word(ty, wa, 0, 0, k, c, &A);
+                                run_word(ty, wb, 0, 0, k, c, &B);
+                            } else {
+                                /* Each 2048-wide IQ4 row has eight blocks. In the
+                                   placed layout all eight headers precede the runs. */
+                                const int lo = i1 + i2 + i4, hi = i8 / 8 + i16 / 8 + j * 4;
+                                const int hoff = hi * (place ? 8 : 136);
+                                const int off = place ? 64 + 128 * lo + 16 * hi : 8 + 136 * hi + 16 * lo;
+                                wraw_t u, v;
+                                u.q = *(const u64 *)(wa + hoff); v.q = *(const u64 *)(wb + hoff);
+                                u.w = ld32(wa + off + 4 * c); v.w = ld32(wb + off + 4 * c);
+                                word_make(23, &u, lo, c, &A); word_make(23, &v, lo, c, &B);
+                            }
                             u32 xb[DF_MG][2];
                             float fx[2 * DF_MG];
                             int sq[2 * DF_MG];
                             UNROLL_ALL for (int m = 0; m < DF_MG; m++) if (m < nm) {
-                                const int h = m0 + m, pair = 4 * h + c;
+                                const int h = (DF_MG == 4 ? 0 : m0) + m, pair = 4 * h + c;
                                 const u64 x = ((const pair_bits *)z)[32 * h + s];
                                 const u64 f = ((const pair_bits *)(z + 1024))[pair];
                                 xb[m][0] = (u32)x; xb[m][1] = (u32)(x >> 32);
@@ -2596,9 +2643,14 @@ DEV void expert_tile(const df_job *b, const u8 *w, u64 row0, const u8 *packed, i
                                 }
                             }
                         }
-                        UNROLL_ALL for (int i = 0; i < DF_MV; i++) l16[i] = down ? p[i] + 0.0f : i16 ? l16[i] + p[i] : p[i];
+                        UNROLL_ALL for (int i = 0; i < DF_MV; i++) {
+                            if (down) l8[i] = i8 ? l8[i] + (p[i] + 0.0f) : p[i] + 0.0f;
+                            else l16[i] = i16 ? l16[i] + p[i] : p[i];
+                        }
                     }
-                    UNROLL_ALL for (int i = 0; i < DF_MV; i++) l8[i] = i8 ? l8[i] + l16[i] : l16[i];
+                    if (!down) {
+                        UNROLL_ALL for (int i = 0; i < DF_MV; i++) l8[i] = outer ? l8[i] + l16[i] : l16[i];
+                    }
                 }
                 UNROLL_ALL for (int i = 0; i < DF_MV; i++) l4[i] = i4 ? l4[i] + l8[i] : l8[i];
             }
@@ -2637,7 +2689,17 @@ DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
         const u64 gg = (u64)g->g;
 #ifdef DF_PACKED_EXPERT
         if (T == 23) {
-            LOOP1 for (int h = 0; h < 2; h++) expert_tile(b, (const u8 *)(h ? b->w2 : b->w), row0, pq, gi, nrow, m0, ncol, s, ty, v[h]);
+            LOOP1 for (int off = 0; off < nrow; off += 8) {
+                float pair[DF_MV];
+                expert_tile(b, (const u8 *)b->w, row0 + off, pq, gi, nrow - off, m0, s, ty, pair);
+                UNROLL_ALL for (int q = 0; q < M_NQ; q++) pc[q] = pr[M_CQC(q, ncol)];
+                const int r = off + (s >> 2);
+                UNROLL_ALL for (int q = 0; q < M_NQ; q++) if (r < nrow && M_CQ(q) < ncol) {
+                    const int p = pc[q], k = 4 * (q >> 1) + (q & 1);
+                    AT_I(float *, gg, p / U)[(u64)(p % U) * F + 16 * tw + r] = silu1(pair[k]) * pair[k + 2];
+                }
+            }
+            continue;
         } else
 #endif
         LOOP1 for (int h = 0; h < 2; h++) M_TILE(b, h ? b->w2 : b->w, h ? b->ws2 : b->ws, row0, &C, nrow, ncol, ty, v[h]);
@@ -2677,7 +2739,7 @@ DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
         const u64 dn = (u64)g->dn;
 #ifdef DF_PACKED_EXPERT
         if (T == 12) {
-            expert_tile(b, (const u8 *)b->w, row0, pq, gi, nrow, m0, ncol, s, ty, v);
+            expert_tile(b, (const u8 *)b->w, row0, pq, gi, nrow, m0, s, ty, v);
         } else
 #endif
         M_TILE(b, b->w, b->ws, row0, &C, nrow, ncol, ty, v);
