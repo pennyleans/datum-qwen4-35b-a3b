@@ -17,9 +17,7 @@ pin() { awk -v k="$1" '$1 == k {print $2}' "$here/DIGESTS"; }
 fail=0
 note() { echo "$1: $2"; [ "$1" = FAIL ] && fail=1; return 0; }
 
-cc=${CC:-}
-[ -n "$cc" ] || for c in gcc clang cc; do command -v $c >/dev/null 2>&1 && { cc=$c; break; }; done
-[ -n "$cc" ] || { echo "FAIL: no C compiler (set CC)"; exit 1; }
+. "$here/tools/cc.sh"
 arch=$(uname -m); os=$(uname -s)
 be=ref; fl=""; extra=""
 case "$arch" in
@@ -123,7 +121,7 @@ if [ $# -ge 2 ]; then
         note FAIL "model files are not the pinned ones: $model_sha, $table_sha"
     else
         # text in: the ids of every case of fixtures/tok.cases (control tokens off, then on), and the bytes of every token
-        $cc -std=c17 -O2 -I"$here/src" "$here/src/df_tok.c" "$here/src/df_gguf.c" "$here/src/tok.c" -o "$out/tok"
+        build_tok
         [ "$(sum "$here/fixtures/tok.cases")" = "$(pin tok_cases)" ] || note FAIL "fixtures/tok.cases is not the pinned file"
         { "$out/tok" "$1" cases "$here/fixtures/tok.cases" 0 0 && "$out/tok" "$1" cases "$here/fixtures/tok.cases" 0 1; } > "$out/tok-ids.txt" || note FAIL "tokenizer refused the model file"
         "$out/tok" "$1" pieces 1 > "$out/tok-bytes.txt" || true
