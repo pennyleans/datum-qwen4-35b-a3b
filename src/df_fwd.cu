@@ -2252,6 +2252,11 @@ DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
     const int nrow = F - 16 * tw < 16 ? F - 16 * tw : 16, ty = TYPE_OF(b, T);
     const u64 row0 = (u64)ex * (u64)b->pick_rows + (u64)(16 * tw);
     M_ROUNDS(ncol) {
+        cols_t C;
+#ifdef DF_PACKED_EXPERT
+        if (T < 0)
+#endif
+            COLS(C, ncol, b->n_in, pr[j], (u64)b->xq - qa0, p / U);
         float v[2][DF_MV], a0[DF_MV], a1[DF_MV];
         int pc[M_NQ];
         const u64 gg = (u64)g->g;
@@ -2260,11 +2265,7 @@ DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
             LOOP1 for (int h = 0; h < 2; h++) expert_tile(b, (const u8 *)(h ? b->w2 : b->w), row0, pq, gi, nrow, m0, ncol, s, ty, v[h]);
         } else
 #endif
-        {
-            cols_t C;
-            COLS(C, ncol, b->n_in, pr[j], (u64)b->xq - qa0, p / U);
-            LOOP1 for (int h = 0; h < 2; h++) M_TILE(b, h ? b->w2 : b->w, h ? b->ws2 : b->ws, row0, &C, nrow, ncol, ty, v[h]);
-        }
+        LOOP1 for (int h = 0; h < 2; h++) M_TILE(b, h ? b->w2 : b->w, h ? b->ws2 : b->ws, row0, &C, nrow, ncol, ty, v[h]);
         UNROLL_ALL for (int q = 0; q < M_NQ; q++) pc[q] = pr[M_CQC(q, ncol)];
         UNROLL_ALL for (int i = 0; i < DF_MV; i++) { a0[i] = v[0][i]; a1[i] = v[1][i]; }
         UNROLL_ALL for (int i = 0; i < DF_MV; i++) if (M_OK(i, nrow, ncol)) {
@@ -2291,6 +2292,11 @@ DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
     const int nrow = E - 16 * tw < 16 ? E - 16 * tw : 16, ty = TYPE_OF(b, T);
     const u64 row0 = (u64)ex * (u64)b->pick_rows + (u64)(16 * tw);
     M_ROUNDS(ncol) {
+        cols_t C;
+#ifdef DF_PACKED_EXPERT
+        if (T < 0)
+#endif
+            COLS(C, ncol, b->n_in, pr[j], (u64)jobs[p % U].xq - qa0, p / U);
         float v[DF_MV];
         int pc[M_NQ];
         const u64 dn = (u64)g->dn;
@@ -2299,11 +2305,7 @@ DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
             expert_tile(b, (const u8 *)b->w, row0, pq, gi, nrow, m0, ncol, s, ty, v);
         } else
 #endif
-        {
-            cols_t C;
-            COLS(C, ncol, b->n_in, pr[j], (u64)jobs[p % U].xq - qa0, p / U);
-            M_TILE(b, b->w, b->ws, row0, &C, nrow, ncol, ty, v);
-        }
+        M_TILE(b, b->w, b->ws, row0, &C, nrow, ncol, ty, v);
         UNROLL_ALL for (int q = 0; q < M_NQ; q++) pc[q] = pr[M_CQC(q, ncol)];
         UNROLL_ALL for (int i = 0; i < DF_MV; i++) if (M_OK(i, nrow, ncol)) {
             const int p = pc[M_Q(i)];
