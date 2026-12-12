@@ -24,7 +24,7 @@ if command -v python3 >/dev/null 2>&1; then
 fi
 cc=${CC:-gcc}; cxx=${CXX:-g++}
 fl="-std=c17 -ffp-contract=off -Wall -Wextra -O2 -DDF_CUDA $ef -I$here/src"
-src="$here/src/m3.c $here/src/df_card.c $here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_ref.c $here/src/sha256.c"
+src="$here/src/m3.c $here/src/df_card.c $here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
 set -- "$m2"/m2-*-O2-base
 want=$("$1" $e3 --ids "$m2/ids.txt" "$m2/tiny.gguf" 2>/dev/null | awk '/^logits digest/ {print $3; exit}' || true)
 judge() { # label, log

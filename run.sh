@@ -5,7 +5,7 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-${TMPDIR:-/tmp}/datum-m1}
 mkdir -p "$out"
-src="$here/src/df_ref.c $here/src/sha256.c $here/src/m1.c"
+src="$here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c $here/src/m1.c"
 base="-std=c17 -ffp-contract=off -Wall -Wextra"
 n=0
 : > "$out/digests.txt"

@@ -25,13 +25,15 @@ void df_emu_launch(void *fn, unsigned threads, void **params);
 static cu_ptr dev_alloc(size_t n) { void *p = malloc(n); if (!p) refuse("malloc", 0); return (cu_ptr)(uintptr_t)p; }
 #ifdef DF_CARD     /* used by the forward pass only (df_card.c) */
 static void dev_zero(cu_ptr d, size_t n) { memset((void *)(uintptr_t)d, 0, n); }
-static void dev_mem(size_t *fr, size_t *tot) { *fr = *tot = 0; }
+static inline void dev_mem(size_t *fr, size_t *tot) { *fr = *tot = 0; }
 static void *host_alloc(size_t n) { void *p = calloc(n ? n : 1, 1); if (!p) refuse("host memory", 0); return p; }
 #endif
 static void htod(cu_ptr d, const void *h, size_t n) { memcpy((void *)(uintptr_t)d, h, n); }
 static void dtoh(void *h, cu_ptr d, size_t n) { memcpy(h, (void *)(uintptr_t)d, n); }
+#ifndef DF_INFERENCE
 static void *function(const char *name) { void *f = df_emu_lookup(name); if (!f) refuse(name, 0); return f; }
 static void launch(void *fn, unsigned gx, unsigned bx, void **params) { df_emu_launch(fn, gx * bx, params); }
+#endif
 static void open_driver(const char *ptx, size_t n, char *name, int cap) { (void)ptx; (void)n; snprintf(name, (size_t)cap, "host emulation"); }
 #else
 #if defined(_WIN32)
@@ -88,17 +90,17 @@ static void htod(cu_ptr d, const void *h, size_t n) { int r = cu.copy_htod(d, h,
 static void dtoh(void *h, cu_ptr d, size_t n) { int r = cu.copy_dtoh(h, d, n); if (r) refuse("cuMemcpyDtoH", r); }
 #ifdef DF_CARD
 static void dev_zero(cu_ptr d, size_t n) { int r = cu.memset8(d, 0, n); if (r) refuse("cuMemsetD8", r); }
-static void dev_mem(size_t *fr, size_t *tot) { int r = cu.mem_info(fr, tot); if (r) refuse("cuMemGetInfo", r); }
+static inline void dev_mem(size_t *fr, size_t *tot) { int r = cu.mem_info(fr, tot); if (r) refuse("cuMemGetInfo", r); }
 #endif
 static void *function_in(void *mod, const char *name) { void *f; int r = cu.module_function(&f, mod, name); if (r) refuse(name, r); return f; }
-static void *function(const char *name) { return function_in(module, name); }
+static inline void *function(const char *name) { return function_in(module, name); }
 /* Queue a launch; cu_wait returns when everything queued has run. */
 static void launch_q(void *fn, unsigned gx, unsigned bx, void **params) {
     int r = cu.launch(fn, gx, 1, 1, bx, 1, 1, 0, NULL, params, NULL);
     if (r) refuse("cuLaunchKernel", r);
 }
 static void cu_wait(void) { int r = cu.sync(); if (r) refuse("cuCtxSynchronize", r); }
-static void launch(void *fn, unsigned gx, unsigned bx, void **params) { launch_q(fn, gx, bx, params); cu_wait(); }
+static inline void launch(void *fn, unsigned gx, unsigned bx, void **params) { launch_q(fn, gx, bx, params); cu_wait(); }
 static int jit_regs;        /* not 0: the most registers a thread of the next modules may take (the driver's compiler spills the rest) */
 static void *load_module(const char *ptx) {
     static char log[8192];
@@ -187,11 +189,12 @@ static void *graph_add(void *g, void **deps, int n, void *fn, unsigned gx, unsig
 }
 static void *graph_exec(void *g) { void *e; int r = cg.instantiate(&e, g, 0); if (r) refuse("cuGraphInstantiate", r); return e; }
 static void graph_run(void *e) { int r = cg.run(e, NULL); if (r) refuse("cuGraphLaunch", r); }
-static int dev_sm_count(void) { int v = 0, r = cg.dev_attr(&v, 16, cu_dev); if (r) refuse("cuDeviceGetAttribute", r); return v; }
+static inline int dev_sm_count(void) { int v = 0, r = cg.dev_attr(&v, 16, cu_dev); if (r) refuse("cuDeviceGetAttribute", r); return v; }
 #endif
 #endif
 
-/* ---- buffers ---- */
+#ifndef DF_INFERENCE
+/* ---- M1 kernel wrappers ---- */
 
 enum { BX = 128, NSCRATCH = 6, NWEIGHTS = 16 };
 static struct { cu_ptr p; size_t cap; } scratch[NSCRATCH];
@@ -327,8 +330,6 @@ static void softmax(const float *x, int n, float *y) {
     dtoh(y, Y, 4 * (size_t)n);
 }
 
-static void topk(const float *x, int n, int k, int32_t *idx) { df_ref.topk(x, n, k, idx); }   /* integer compares only */
-
 /* y[i] = exp(bits(base + i)) for i < n, computed on the card. */
 void df_cuda_exp_bits(uint32_t base, int n, float *y) {
     cu_ptr Y = buf(4, 4 * (size_t)n);
@@ -344,5 +345,6 @@ static void matvec_any(int type, const void *w, int n_in, int n_out, const float
 }
 
 const df_kernels df_cuda = {"cuda", act_quant, iq4xs_exact, q4k_exact, iq4xs_float, q4k_float,
-                            bf16_matvec, f32_matvec, sum, sumsq, rmsnorm, expv, softmax, topk, matvec_any, dot_host,
+                            bf16_matvec, f32_matvec, sum, sumsq, rmsnorm, expv, softmax, df_topk, matvec_any, dot_host,
     df_act32_quant, df_int_matvec};
+#endif

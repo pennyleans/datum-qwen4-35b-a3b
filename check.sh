@@ -33,7 +33,7 @@ $cc -fopenmp "$out/omp.c" -o "$out/omp" 2>/dev/null && omp="-fopenmp"
 threads=${THREADS:-$( (getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu || echo 1) 2>/dev/null | head -1)}
 [ -n "$omp" ] || threads=1
 base="-std=c17 -ffp-contract=off -O2 -I$here/src"
-core="$here/src/df_ref.c $here/src/sha256.c"
+core="$here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
 fwd="$here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $core"
 ccv=$($cc --version 2>/dev/null | head -1 | tr -d '"\\')
 echo "compiler $ccv; $os $arch; backends ref${extra:+ and $be}; $threads thread(s)"
@@ -54,6 +54,17 @@ for b in ref $be; do
     cp "$out/m1-$b.txt" "$out/kernels.txt"
 done
 [ $kern_ok = 1 ] && note PASS "11 kernels equal the pinned digests (ref${extra:+, $be})"
+
+# IDs 999 and 998 cannot stop generation because the tiny model has only 512 tokens.
+check_ask() {
+    "$out/generate" "$1" 5 8 999 998 "$tiny" < "$out/start.ids" > "$out/got.ids" &&
+    cmp -s "$out/got.ids" "$out/want.ids" &&
+    "$out/generate" "$1" 5 1 999 998 "$tiny" < "$out/start.ids" > "$out/got.ids" &&
+    cmp -s "$out/got.ids" "$out/first.ids" &&
+    "$out/generate" "$1" 5 8 999 "$(cat "$out/first.ids")" "$tiny" < "$out/start.ids" > "$out/got.ids" &&
+    cmp -s "$out/got.ids" "$out/first.ids" &&
+    note PASS "greedy IDs, one-token limit and stop token ($2)" || note FAIL "greedy generation ($2)"
+}
 
 # ---- 2. synthetic model ----
 $cc $base $fl $omp "$here/src/m2.c" $fwd $extra -lm -o "$out/m2"
@@ -76,6 +87,16 @@ if [ -f "$tiny" ]; then
         done
         d=$("$out/m2" --backend $be --threads $threads --prefill --ids "$here/fixtures/tiny.ids" "$tiny" | awk '/^logits digest/ {print $3}')
         [ "$d" = "$(pin tiny_logits)" ] || { note FAIL "synthetic model, prompt fed layer by layer, gave $d"; ok=0; }
+        awk '{for (i = 1; i <= NF && n < 5; i++) {print $i; n++}}' "$here/fixtures/tiny.ids" > "$out/start.ids"
+        "$out/m2" --backend ref --ids "$out/start.ids" --last --greedy 7 "$tiny" > "$out/greedy.log"
+        awk '/^pos / {print $7}' "$out/greedy.log" > "$out/want.ids"
+        head -1 "$out/want.ids" > "$out/first.ids"
+        build_ask -DDF_SCALAR "$here/src/df_ref.c"
+        check_ask 1 ref
+        if [ -n "$extra" ]; then
+            build_ask $fl "$extra"
+            check_ask 1 "$be"
+        fi
         [ $ok = 1 ] && note PASS "synthetic model: logits digest $tiny_logits (token by token and layer by layer)"
     fi
 else
@@ -95,6 +116,8 @@ if [ "$card" = 1 ] && [ -z "$lib" ]; then
 elif [ "$card" = 1 ]; then
     $cc $base $fl $omp -DDF_CUDA "$here/src/m3.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/m3"
     if [ -n "$tiny_logits" ]; then
+        build_ask -DDF_CUDA "$here/src/df_card.c" -ldl
+        check_ask "$ptx" card
         "$out/m3" --ptx "$ptx" --ids "$here/fixtures/tiny.ids" --grid --check ref "$tiny" > "$out/card-tiny.log" 2>&1 || true
         device=$(awk '/^device / {sub(/^device /, ""); sub(/, ptx .*/, ""); print; exit}' "$out/card-tiny.log" | tr -d '"\\')
         card_logits=$(awk '/^logits digest/ {print $3}' "$out/card-tiny.log")

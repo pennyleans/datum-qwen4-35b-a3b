@@ -26,7 +26,7 @@ awk 'BEGIN { x = 7; for (i = 0; i < 300; i++) { x = (x * 75 + 74) % 65537; id[i]
              for (i = 100; i < 140; i++) id[i] = id[i - 100]; id[200] = 510; id[201] = 511;
              for (i = 0; i < 300; i++) printf "%d ", id[i]; print "" }' > "$out/ids.txt"
 
-src="$here/src/m2.c $here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_ref.c $here/src/sha256.c"
+src="$here/src/m2.c $here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
 base="-std=c17 -ffp-contract=off -Wall -Wextra"
 n=0
 : > "$out/digests.txt"; : > "$out/digests-f32.txt"
@@ -76,7 +76,7 @@ echo "PASS: $n runs, one digest (and one for the F32 copy and edition 1)"
 
 # witnesses for the decoders (gguf-py) and the pinned functions (mpmath, when installed)
 for kc in gcc clang cc; do command -v "$kc" >/dev/null 2>&1 && break; done
-$kc $base -O2 -I"$here/src" "$here/src/dump_math.c" "$here/src/df_math.c" "$here/src/df_trig.c" "$here/src/df_ref.c" -lm -o "$out/dump_math"
+$kc $base -O2 -I"$here/src" "$here/src/dump_math.c" "$here/src/df_math.c" "$here/src/df_trig.c" "$here/src/df_common.c" "$here/src/df_ref.c" -lm -o "$out/dump_math"
 python3 "$here/tools/check_decode_all.py" "$out/dump_math"
 if python3 -c "import mpmath" 2>/dev/null; then python3 "$here/tools/check_math.py" "$out/dump_math"
 else echo "SKIP: check_math.py needs mpmath"; fi

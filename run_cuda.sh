@@ -8,7 +8,7 @@ out=${1:-${TMPDIR:-/tmp}/datum-m1}
 mkdir -p "$out"
 cc=${CC:-gcc}
 fl="-std=c17 -ffp-contract=off -Wall -Wextra -O2 -DDF_CUDA -I$here/src"
-lib="$here/src/df_ref.c $here/src/sha256.c $here/src/df_cuda.c"
+lib="$here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c $here/src/df_cuda.c"
 ptx="$here/ptx/df_kern.ptx"
 if command -v python3 >/dev/null 2>&1; then
     r=$(python3 "$here/tools/check_ptx.py" "$ptx") || { echo "$r"; echo "FAIL: the PTX breaks the law (tools/check_ptx.py)"; exit 1; }
