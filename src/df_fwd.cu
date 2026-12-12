@@ -1568,7 +1568,7 @@ DEV void tile_m(int ty, const u8 *w0, u64 rb, const float *ws0, int pl, const co
 #define M_TILE(b, w, ws, row0, C, nrow, ncol, ty, v) tile_m(ty, (const u8 *)(w) + (u64)(row0) * (u64)(b)->rb, (u64)(b)->rb, \
     M_WS(b, ws, row0, ty), (int)(b)->pl, C, (b)->n_in, nrow, ncol, m0, s, v, 0, 0, 0)
 #define M_TILE_ST(b, w, ws, row0, C, nrow, ncol, ty, v) tile_m(ty, (const u8 *)(w) + (u64)(row0) * (u64)(b)->rb, (u64)(b)->rb, \
-    M_WS(b, ws, row0, ty), 0, C, (b)->n_in, nrow, ncol, m0, s, v, 1, t, !live)
+    M_WS(b, ws, row0, ty), 0, C, (b)->n_in, nrow, ncol, m0, s, v, 1, t, M_ST_IDLE)
 #else
 DEV void tile_m(int ty, const u8 *w0, u64 rb, const float *ws0, int pl, const cols_t *C, int n, int nrow, int ncol, int m0, int s, float *v, int st, int t, int idle) {
     const int g = s >> 2, c = s & 3, nt = n / 32, nm = ((ncol + 7) >> 3) - m0, np = st_parts(nt), sh = np >> 1;
@@ -1703,6 +1703,16 @@ DEV void tile_m(int ty, const u8 *w0, u64 rb, const float *ws0, int pl, const co
     if (tw >= per >> 5) return; \
     const int live = pg < ng_, slot0 = 32 * (live ? pg : ng_ - 1), npos = nslot - slot0 < 32 ? nslot - slot0 : 32; (void)live
 
+/* Every warp supplies two rows to stage_m in every round. A short group or an idle
+   warp must keep staging until the first group of the block finishes its columns. */
+#if defined(DF_ED3) && DF_MG < 4
+#define M_ST_ROUNDS M_ROUNDS((pg & ~7) + 1 < ng_ ? 32 : npos)
+#define M_ST_IDLE (!live || 8 * m0 >= npos)
+#else
+#define M_ST_ROUNDS M_ROUNDS(npos)
+#define M_ST_IDLE (!live)
+#endif
+
 /* mv_put for a lane's products v (rows from row0 on): the jobs of its columns' slots and their
    positions first, then the vectors a gate or a decay reads, then the values. */
 DEV void mv_put_m(const df_job *b, const int *pp, u64 slab, int slot0, int row0, int nrow, int ncol, int m0, int s, const float *v) {
@@ -1765,12 +1775,12 @@ DEV void mvm_body(const df_job *jobs, int njobs, const int *pp, int T, M_ARGS) {
     if (!MCODED(b->type)) return;       /* rows held as binary32: a k_mv_b launch over the riders' table computes them */
     const int ty = TYPE_OF(b, T), nrow = b->n_out - 16 * w < 16 ? b->n_out - 16 * w : 16;
     const int nh = b->post == DF_POST_SWIGLU ? 2 : 1;
-    M_ROUNDS(npos) {
+    M_ST_ROUNDS {
         cols_t C;
         COLS(C, npos, b->n_in, 0, (u64)b->xq - qa0, slot0 + j);
         float v[2][DF_MV], a0[DF_MV], a1[DF_MV], o[DF_MV];
         LOOP1 for (int h = 0; h < nh; h++) M_TILE_ST(b, h ? b->w2 : b->w, h ? b->ws2 : b->ws, 16 * w, &C, nrow, npos, ty, v[h]);
-        if (!live) return;
+        if (M_ST_IDLE) continue;
         UNROLL_ALL for (int i = 0; i < DF_MV; i++) { a0[i] = v[0][i]; a1[i] = v[nh - 1][i]; }
         UNROLL_ALL for (int i = 0; i < DF_MV; i++) o[i] = nh == 2 ? silu1(a0[i]) * a1[i] : a0[i];
         mv_put_m(b, pp, slab, slot0, 16 * w, nrow, npos, m0, s, o);
@@ -1785,12 +1795,12 @@ DEV void out_res_m_body(const df_dev *g, const df_job *b, int T, M_ARGS) {
     M_OPEN;
     if (16 * tw >= g->E) return;
     const int nrow = g->E - 16 * tw < 16 ? g->E - 16 * tw : 16;
-    M_ROUNDS(npos) {
+    M_ST_ROUNDS {
         cols_t C;
         COLS(C, npos, b->n_in, 0, (u64)b->xq - qa0, slot0 + j);
         float v[DF_MV];
         M_TILE_ST(b, b->w, b->ws, 16 * tw, &C, nrow, npos, TYPE_OF(b, T), v);
-        if (!live) return;
+        if (M_ST_IDLE) continue;
         res_add_m(g, slab, slot0, 16 * tw, nrow, npos, m0, s, v);
     }
 }

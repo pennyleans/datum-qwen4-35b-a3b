@@ -40,10 +40,18 @@ judge() { # label, log
 root=
 
 if command -v "$cxx" >/dev/null 2>&1; then
-    for f in $src; do $cc $fl -DDF_EMU -c "$f" -o "$out/emu-$(basename "$f" .c).o"; done
-    $cxx -std=c++17 -O2 -ffp-contract=off $ef -I"$here/src" -c "$here/src/df_fwd_emu.cpp" -o "$out/emu-fwd.o"
+    set -- "$out/emu-kern.o"
+    for f in $src; do
+        obj="$out/emu-$(basename "$f" .c).o"
+        $cc $fl -DDF_EMU -c "$f" -o "$obj"
+        set -- "$@" "$obj"
+    done
     $cxx -std=c++17 -O2 -ffp-contract=off $ef -I"$here/src" -c "$here/src/df_emu.cpp" -o "$out/emu-kern.o"
-    $cxx "$out"/emu-*.o -lm -o "$out/m3-emu"
+    build_emu() {
+        bin=$1; width=$2; shift 2
+        $cxx -std=c++17 -O2 -ffp-contract=off $ef $width -I"$here/src" "$here/src/df_fwd_emu.cpp" "$@" -lm -o "$bin"
+    }
+    build_emu "$out/m3-emu" "" "$@"
     "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref "$m2/tiny.gguf" > "$out/emu.log" 2>&1 || true
     judge "host emulation" "$out/emu.log"
     for f in 0 1 2 4 7; do
@@ -60,6 +68,18 @@ if command -v "$cxx" >/dev/null 2>&1; then
     judge "host emulation, --place 0" "$out/emu-place.log"
     "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref --place 0 --prefill --batch 33 --tensor 1 "$m2/tiny.gguf" > "$out/emu-place-33.log" 2>&1 || true
     judge "host emulation, --place 0, prefill with 33 positions in a pass, --tensor 1" "$out/emu-place-33.log"
+    if [ "$ed" = 3 ]; then
+        # At 33 positions the second warp runs out of columns after one round.
+        # At 64 both live warps need the idle warps to stage rows in later rounds.
+        for mg in 2 1; do
+            build_emu "$out/m3-emu-$mg" "-DDF_MG=$mg" "$@"
+            for n in 33 64; do
+                log="$out/emu-mg$mg-$n.log"
+                "$out/m3-emu-$mg" --ptx none --ids "$m2/ids.txt" --grid --check ref --prefill --batch "$n" --tensor 1 "$m2/tiny.gguf" > "$log" 2>&1 || { cat "$log"; exit 1; }
+                judge "host emulation, DF_MG=$mg, prefill with $n positions in a pass, --tensor 1" "$log"
+            done
+        done
+    fi
     # WIDE=1: also a model with the real widths (2048 wide, 16 heads of 256 on 2 key heads) that keeps
     # 8 cells, so a short prompt reaches what the small model's shape does not (about 2 minutes)
     if [ "${WIDE:-0}" = 1 ]; then
