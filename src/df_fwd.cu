@@ -2943,7 +2943,7 @@ DEV u32 act_scale(u32 peak) {
 DEV u32 act_byte(float v, float inv) {
     return __builtin_bit_cast(u32, v * inv + 12582912.0f) & 255u;
 }
-KERNEL_M k_act32_m(const df_job *jobs, int njobs, SLOT_ARGS, u64 qa0, u8 *pq, u64 qcap) {
+KERNEL_M k_act32_x8_m(const df_job *jobs, int njobs, SLOT_ARGS, u64 qa0, u8 *pq, u64 qcap) {
     const int L = 4, P = 32 / L;
     const u32 t = (u32)tid(), s = t & 31, lane = s & (L - 1);
     const u32 runs = (u32)per >> 5, warp = t >> 5;
