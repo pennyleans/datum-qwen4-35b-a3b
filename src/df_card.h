@@ -21,7 +21,7 @@ enum {
 /* Packed edition 2 can share the final logits buffer across a long prompt.
  * A shorter prompt needs no more slots than it has tokens. */
 static inline int df_card_prompt_batch(int n) {
-#if defined(DF_PACKED) && !defined(DF_ED3)
+#ifdef DF_PACKED
     return n < 1536 ? n : 1536;
 #else
     (void)n;

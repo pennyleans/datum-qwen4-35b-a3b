@@ -87,6 +87,5 @@ void df_ctx_tap(df_ctx *c, df_tap_fn fn, void *user);
 /* Not a law run: edition 1 of L-5, binary32 activations against decoded weights for every tensor.
  * Kept for comparisons and as the referee of a backend that still runs edition 1. */
 void df_ctx_edition1(df_ctx *c, int on);
-void df_ctx_edition3(df_ctx *c, int on);
 #endif
 #endif

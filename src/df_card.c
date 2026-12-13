@@ -24,11 +24,7 @@ static unsigned BXD = 256;  /* threads per block of the few-row launches (k_mv_d
 enum { BXP = 256 };         /* threads per block of a prefill pass's launches (measured on the 3090 Ti: the binary32 products of the n-gram layer run at their least time, 45 against 77 ms) */
 static int opt_f32_down;    /* hyper-connection down weights held decoded (binary32) on the card */
 static int opt_par;         /* launches of one stage as graph nodes that do not wait for each other */
-#ifdef DF_ED3
-static int opt_place = 0;   /* edition 3 takes a row's runs in ascending order: block by block is what lies next */
-#else
 static int opt_place = 1;
-#endif
 #ifndef DF_INFERENCE
 static int opt_regs;        /* a measurement: a cap on the registers of the tensor-core module (df_card_regs) */
 #endif
@@ -149,7 +145,6 @@ struct df_card {
     void *f_ff_pack;
 #endif
     void *f_ffn_cnt, *f_ffn_grp, *f_ffx, *f_ffx_iq4, *f_ffd, *f_ffd_qk;   /* a pass's FFN by expert (tensor-core module) */
-    void *f_unit;       /* edition 3: k_unit_m */
     kern k_ffn_mix, k_ffn_mix_q8;
     cu_ptr cnt, perm, grp;      /* pairs per expert; the pass's (position, pick) pairs by expert; their groups of at most 32 */
     int mma;                    /* the tensor-core kernels are loaded */
@@ -207,11 +202,7 @@ static void relay_block(int type, const uint8_t *in, uint8_t *out) {
             }
         }
     } else {
-#ifdef DF_ED3
-        int d = (int16_t)(in[208] | (in[209] << 8));        /* the block's integer scale (unit_rows), as int */
-#else
         float d = df_half_to_f32((uint16_t)(in[208] | (in[209] << 8)));
-#endif
         memset(out, 0, 224);
         for (int j = 0; j < 8; j++) {
             const uint8_t *ql = in + 64 * (j >> 2) + 32 * (j & 1), *qh = in + 128 + 32 * (j >> 2);
@@ -233,60 +224,18 @@ static void place_row(int pl, const uint8_t *in, uint8_t *out) {
         for (int j = 0; j < 8; j++) memcpy(out + 8 * (size_t)pl + 16 * ((size_t)pl * j + b), in + 136 * (size_t)b + 8 + 16 * j, 16);
     }
 }
-static struct { const df_tensor *t; cu_ptr p, ex; int pl; } seen[2048];  /* a tensor is uploaded once */
+static struct { const df_tensor *t; cu_ptr p; int pl; } seen[2048];  /* a tensor is uploaded once */
 static int n_seen;
-#ifdef DF_ED3
-/* Edition 3: a copy of a coded tensor's rows (n_in elements each) with every block's binary16 scale
-   replaced by its integer on the row's unit (df_row_unit3: the same 2 bytes), and the rows' ex, a
-   signed byte each. */
-static uint8_t *unit_rows(const df_tensor *t, int n_in, int8_t **exs) {
-    const size_t rb = df_row_bytes(t->type, n_in), bb = df_row_bytes(t->type, 256);
-    const int nblk = n_in / 256;
-    long long rows = (long long)(t->bytes / rb), r;
-    uint8_t *h = (uint8_t *)xalloc(t->bytes, 1);
-    int8_t *ex = (int8_t *)xalloc((size_t)rows, 1);
-    memcpy(h, t->data, t->bytes);
-#ifdef _OPENMP
-    #pragma omp parallel for schedule(static)
-#endif
-    for (r = 0; r < rows; r++) {
-        int16_t W[2 * 64];
-        uint8_t *row = h + (size_t)r * rb;
-        ex[r] = (int8_t)df_row_unit3(t->type, t->data + (size_t)r * rb, n_in, W);
-        for (int b = 0; b < nblk; b++) {
-            uint8_t *blk = row + (size_t)b * bb;
-            memcpy(t->type == 14 ? blk + 208 : blk, &W[2 * b], 2);
-            if (t->type == 12 || t->type == 13) memcpy(blk + 2, &W[2 * b + 1], 2);
-        }
-    }
-    *exs = ex;
-    return h;
-}
-#endif
-/* pl: the count of blocks in a row when the tensor goes up place by place (IQ4_XS), else 0; n_in: the elements of a row */
-static cu_ptr tensor(df_card *c, const df_tensor *t, int pl, int n_in, cu_ptr *ex) {
+/* pl: the count of blocks in a row when the tensor goes up place by place (IQ4_XS), else 0 */
+static cu_ptr tensor(df_card *c, const df_tensor *t, int pl) {
     for (int i = 0; i < n_seen; i++) if (seen[i].t == t) {
         if (seen[i].pl != pl) refuse("a tensor asked for in two layouts", 0);
-        *ex = seen[i].ex;
         return seen[i].p;
     }
     if (n_seen == 2048) refuse("tensor table full", 0);
     size_t cb = card_block(t->type);
     const uint8_t *data = t->data;
-    seen[n_seen].t = t; seen[n_seen].pl = pl; seen[n_seen].ex = 0;
-#ifdef DF_ED3
-    uint8_t *units = NULL;
-    if (t->type == 12 || t->type == 13 || t->type == 14 || t->type == 23) {
-        int8_t *e;
-        if (n_in > 64 * 256) refuse("a coded row longer than 16,384 elements", 0);
-        data = units = unit_rows(t, n_in, &e);
-        seen[n_seen].ex = put(c, e, t->bytes / df_row_bytes(t->type, n_in));
-        free(e);
-    }
-#else
-    (void)n_in;
-#endif
-    *ex = seen[n_seen].ex;
+    seen[n_seen].t = t; seen[n_seen].pl = pl;
     if (pl) {       /* IQ4_XS only (job) */
         size_t rb = 136 * (size_t)pl;
         long long rows = (long long)(t->bytes / rb), r;
@@ -309,19 +258,11 @@ static cu_ptr tensor(df_card *c, const df_tensor *t, int pl, int n_in, cu_ptr *e
         seen[n_seen].p = put(c, h, (size_t)nb * cb);
         free(h);
     }
-#ifdef DF_ED3
-    free(units);
-#endif
     return seen[n_seen++].p;
 }
 
 /* Q8_0 on the card: the 32 code bytes of each block together, and the block scales in a table of
    binary32, one per block: the values the decoder's half conversion gives. */
-#ifdef DF_ED3
-#define Q8_SC(nb) ((nb) + 1)    /* words of scales per row */
-#else
-#define Q8_SC(nb) (nb)
-#endif
 static struct { const df_tensor *t; cu_ptr q, sc; } q8[2048];
 static int n_q8;
 static int q8_card(df_card *c, const df_tensor *t, int n_in) {
@@ -329,25 +270,13 @@ static int q8_card(df_card *c, const df_tensor *t, int n_in) {
     if (n_q8 == 2048) refuse("Q8_0 table full", 0);
     size_t nb = (size_t)n_in / 32, rows = t->bytes / (34 * nb);
     uint8_t *q = (uint8_t *)xalloc(rows * nb * 32, 1);
-#ifdef DF_ED3   /* per row: the runs' integer scales on the row's unit, then the row's ex (df_row_unit3), as int */
-    int *sc = (int *)xalloc(rows * Q8_SC(nb), sizeof(int));
-    int16_t *W = (int16_t *)xalloc(nb, sizeof(int16_t));
-    if (nb > 512) refuse("a coded row longer than 16,384 elements", 0);
-    for (size_t r = 0; r < rows; r++) {
-        sc[r * Q8_SC(nb) + nb] = df_row_unit3(8, t->data + r * nb * 34, n_in, W);
-        for (size_t b = 0; b < nb; b++) sc[r * Q8_SC(nb) + b] = W[b];
-    }
-    free(W);
-    for (size_t b = 0; b < rows * nb; b++) memcpy(q + 32 * b, t->data + b * 34 + 2, 32);
-#else
     float *sc = (float *)xalloc(rows * nb, sizeof(float));
     for (size_t b = 0; b < rows * nb; b++) {
         const uint8_t *blk = t->data + b * 34;
         sc[b] = df_half_to_f32((uint16_t)(blk[0] | (blk[1] << 8)));
         memcpy(q + 32 * b, blk + 2, 32);
     }
-#endif
-    q8[n_q8].t = t; q8[n_q8].q = put(c, q, rows * nb * 32); q8[n_q8].sc = put(c, sc, 4 * rows * Q8_SC(nb));
+    q8[n_q8].t = t; q8[n_q8].q = put(c, q, rows * nb * 32); q8[n_q8].sc = put(c, sc, 4 * rows * nb);
     free(q); free(sc);
     return n_q8++;
 }
@@ -392,14 +321,12 @@ static df_job *job(df_card *c, const df_tensor *t, size_t first_row, int n_in, i
         j->type = 0; j->rb = 4 * n_in;
     } else if (t->type == 8) {
         int i = q8_card(c, t, n_in);
-        j->w = q8[i].q + first_row * (size_t)n_in; j->ws = q8[i].sc + 4 * (cu_ptr)(first_row * (size_t)Q8_SC(n_in / 32));
+        j->w = q8[i].q + first_row * (size_t)n_in; j->ws = q8[i].sc + 4 * (cu_ptr)(first_row * (size_t)(n_in / 32));
         j->type = 8; j->rb = n_in;
     } else {
         size_t cb = card_row_bytes(t->type, n_in);
         j->pl = place_next && t->type == 23 ? (dptr)(n_in / 256) : 0;
-        cu_ptr ex;
-        j->w = tensor(c, t, (int)j->pl, n_in, &ex) + first_row * cb;
-        if (ex) j->ws = ex + first_row;     /* edition 3: the rows' ex */
+        j->w = tensor(c, t, (int)j->pl) + first_row * cb;
         j->type = t->type; j->rb = (int)cb;
     }
     decode_next = place_next = 0;
@@ -415,11 +342,9 @@ static void second(df_card *c, df_job *j, const df_tensor *t, size_t first_row) 
     if (t->type != j->type) refuse("gate and up weights of different storage types", 0);
     if (t->type == 8) {
         int i = q8_card(c, t, j->n_in);
-        j->w2 = q8[i].q + first_row * (size_t)j->rb; j->ws2 = q8[i].sc + 4 * (cu_ptr)(first_row * (size_t)Q8_SC(j->rb / 32));
+        j->w2 = q8[i].q + first_row * (size_t)j->rb; j->ws2 = q8[i].sc + 4 * (cu_ptr)(first_row * (size_t)(j->rb / 32));
     } else {
-        cu_ptr ex;
-        j->w2 = tensor(c, t, (int)j->pl, j->n_in, &ex) + first_row * (size_t)j->rb;
-        if (ex) j->ws2 = ex + first_row;
+        j->w2 = tensor(c, t, (int)j->pl) + first_row * (size_t)j->rb;
     }
 }
 static const df_job *jobs_of(const df_card *c, stage_t s) { return (const df_job *)(c->img + (s.jobs - c->slab0)); }
@@ -779,9 +704,6 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     c->f_gdn_hist_b = kget(c, "k_gdn_hist_b", &BXW, 0).f;
     c->f_mvf_b = kget(c, "k_mvf_b", &BXW, 0).f;
     c->f_ffn_cnt = kget_m(c, "k_ffn_cnt"); c->f_ffn_grp = kget_m(c, "k_ffn_grp");
-#ifdef DF_ED3
-    c->f_unit = kget_m(c, "k_unit");
-#endif
     c->f_ffx = kget_m(c, "k_ffx"); c->f_ffd = kget_m(c, "k_ffd");
 #ifdef DF_PACKED_EXPERT
     c->f_ff_pack = kget_m(c, "k_ff_pack");
@@ -987,15 +909,6 @@ static void codes(df_card *c, stage_t s) {
         fire(c, c->k_act32.m, (size_t)per * (size_t)((c->nb + 7) / 8), BXW, m);
 #else
         fire(c, c->k_act32.m, (size_t)per * (size_t)c->nb, BXW, m);
-#endif
-#ifdef DF_ED3   /* the vectors' units, for the tile kernels (k_unit_m): a warp per (vector, 32 positions) */
-        {
-            const df_job *j = jobs_of(c, s);
-            int nv = 0;
-            void *u[] = {&jobs, &s.n, &c->nb, &qa0, &c->pq, &c->qcap};
-            for (int i = 0; i < s.n; i++) nv += j[i].q0 >= 0;
-            fire(c, c->f_unit, (size_t)nv * (size_t)((c->nb + 31) / 32) * 32, BXW, u);
-        }
 #endif
     } else kick(c, c->k_act32, (size_t)s.qw * 32, a, 2);
 }

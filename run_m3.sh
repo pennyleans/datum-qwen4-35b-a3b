@@ -8,19 +8,18 @@
 # one pass size, with the tensor-core kernels (--tensor 1; on a card from sm_80 on) and without: the
 # same bytes at every (position, layer), so the same grid root.
 # usage: sh run_m3.sh [M2OUT] [OUT]    M2OUT is the output directory of run_m2.sh (tiny.gguf, ids.txt)
-# ED=3: the edition 3 draft (host, kernels and emulation built with -DDF_ED3, modules of ptx/e3)
 # With a real model: build as below and run  m3 --ptx ptx/df_fwd.ptx --ids IDS --grid --check avx2 MODEL.gguf [TABLE]
 # Edition 2 uses the bundled packed modules. PACKED=1 rebuilds them with clang
-# in OUT/packed (OUT/packed-e3 for ED=3) and runs extra attention checks.
-# WIDE=1 also runs these checks on bundled edition 2 without a PTX rebuild.
+# in OUT/packed and runs extra attention checks.
+# WIDE=1 also runs these checks with the bundled modules, without a PTX rebuild.
 # The card tests put the matching m3 beside them. PACKED_DIR points to that directory.
 # PACKED_QSA=1 builds the packed attention value kernels and their matching host in OUT.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 m2=${1:-${TMPDIR:-/tmp}/datum-m2}
-ed=${ED:-2}; ef=; px=$here/ptx; e3=
-[ "$ed" = 3 ] && { ef=-DDF_ED3; px=$here/ptx/e3; e3="--edition 3"; }
-out=${2:-${TMPDIR:-/tmp}/datum-m3$ef}
+if [ "${ED:-2}" != 2 ]; then echo "The card runs edition 2 only." >&2; exit 2; fi
+ef=; px=$here/ptx
+out=${2:-${TMPDIR:-/tmp}/datum-m3}
 mkdir -p "$out"
 [ -f "$m2/tiny.gguf" ] && [ -f "$m2/ids.txt" ] || { echo "run run_m2.sh first: $m2/tiny.gguf and ids.txt are missing"; exit 2; }
 packed=${PACKED_QSA:-0}
@@ -30,18 +29,17 @@ if [ "${PACKED:-0}" = 1 ]; then
     option=-DDF_PACKED
 fi
 test_packed=$packed
-if [ "$ed" = 2 ] && [ "${WIDE:-0}" = 1 ]; then test_packed=1; fi
+if [ "${WIDE:-0}" = 1 ]; then test_packed=1; fi
 if [ "$test_packed" = 1 ]; then
     # At 68 tokens selection starts. Through 71 the open pool has every possible length.
     python3 "$here/tools/make_tiny.py" "$out/top64.gguf" 1 top64 > /dev/null
     awk '{for (i=1; i<=NF; i++) {print $i; if (++n == 71) exit}} END {if (n != 71) exit 1}' "$m2/ids.txt" > "$out/top64.ids"
 fi
 if [ "$packed" = 1 ]; then
-    ef="$ef $option"
+    ef=$option
     px=$out/ptx-packed
     if [ "$option" = -DDF_PACKED ]; then
         px=$out/packed
-        if [ "$ed" = 3 ]; then px=$out/packed-e3; fi
     fi
     mkdir -p "$px"
     DF_FLAGS="$ef" sh "$here/build_ptx.sh" "$px"
@@ -56,7 +54,7 @@ cc=${CC:-gcc}; cxx=${CXX:-g++}
 fl="-std=c17 -ffp-contract=off -Wall -Wextra -O2 -DDF_CUDA $ef -I$here/src"
 src="$here/src/m3.c $here/src/df_card.c $here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
 set -- "$m2"/m2-*-O2-base
-want=$("$1" $e3 --ids "$m2/ids.txt" "$m2/tiny.gguf" 2>/dev/null | awk '/^logits digest/ {print $3; exit}' || true)
+want=$("$1" --ids "$m2/ids.txt" "$m2/tiny.gguf" 2>/dev/null | awk '/^logits digest/ {print $3; exit}' || true)
 judge() { # label, log
     grep -q "^check: the card's bytes equal the CPU's" "$2" || { cat "$2"; echo "FAIL: $1 differs from the CPU pass"; exit 1; }
     d=$(awk '/^logits digest/ {print $3}' "$2")
@@ -113,18 +111,6 @@ if command -v "$cxx" >/dev/null 2>&1; then
     judge "host emulation, --place 0" "$out/emu-place.log"
     "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref --place 0 --prefill --batch 33 --tensor 1 "$m2/tiny.gguf" > "$out/emu-place-33.log" 2>&1 || true
     judge "host emulation, --place 0, prefill with 33 positions in a pass, --tensor 1" "$out/emu-place-33.log"
-    if [ "$ed" = 3 ]; then
-        # At 33 positions the second warp runs out of columns after one round.
-        # At 64 both live warps need the idle warps to stage rows in later rounds.
-        for mg in 2 1; do
-            build_emu "$out/m3-emu-$mg" "-DDF_MG=$mg" "$@"
-            for n in 33 64; do
-                log="$out/emu-mg$mg-$n.log"
-                "$out/m3-emu-$mg" --ptx none --ids "$m2/ids.txt" --grid --check ref --prefill --batch "$n" --tensor 1 "$m2/tiny.gguf" > "$log" 2>&1 || { cat "$log"; exit 1; }
-                judge "host emulation, DF_MG=$mg, prefill with $n positions in a pass, --tensor 1" "$log"
-            done
-        done
-    fi
     if [ "$test_packed" = 1 ]; then check_packed emu "$out/m3-emu" none; fi
     # WIDE=1: also a model with the real widths (2048 wide, 16 heads of 256 on 2 key heads) that keeps
     # 8 cells, so a short prompt reaches what the small model's shape does not (about 2 minutes)
@@ -147,6 +133,16 @@ if command -v "$cxx" >/dev/null 2>&1; then
         judge "host emulation, real widths, --place 0, steps" "$out/emu-wide-place-step.log"
         # the experts' down matrices as K types (the real file's), in both layouts of gate and up
         python3 "$here/tools/make_tiny.py" "$out/wideqk.gguf" 1 wide top8 downqk > /dev/null
+        # With 33 positions the second warp finishes its columns early.
+        # The first warp still needs its rows in every subsequent round.
+        root=; want=
+        awk '{for (i=1; i<=NF; i++) {print $i; if (++n == 33) exit}} END {if (n != 33) exit 1}' "$m2/ids.txt" > "$out/partial.ids"
+        for mg in 1 2; do
+            build_emu "$out/m3-emu-$mg" "-DDF_MG=$mg" "$@"
+            log=$out/emu-mg$mg.log
+            "$out/m3-emu-$mg" --ptx none --ids "$out/partial.ids" --grid --check ref --prefill --batch 33 --tensor 1 "$out/wideqk.gguf" > "$log" 2>&1 || { cat "$log"; exit 1; }
+            judge "host emulation, real widths, 33 positions, DF_MG=$mg" "$log"
+        done
         for pl in 0 1; do
             root=; want=
             "$out/m3-emu" --ptx none --ids "$out/wide-step.ids" --grid --check ref --place $pl "$out/wideqk.gguf" > "$out/emu-wideqk-step-$pl.log" 2>&1 || true

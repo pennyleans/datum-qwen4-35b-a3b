@@ -2,7 +2,6 @@
 # Compile the device kernels to PTX text with clang's NVPTX backend and check the law on the result.
 # The committed ptx/*.ptx files are the artifacts; this script reproduces them (clang 18.1.3 gave the committed bytes).
 # usage: [DF_FLAGS="-DNAME ..."] sh build_ptx.sh [OUTDIR]
-#   DF_FLAGS=-DDF_ED3 sh build_ptx.sh ptx/e3   gives the modules of the edition 3 draft (df_fwd.ptx and df_fwd80.ptx there are committed)
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$here/ptx}

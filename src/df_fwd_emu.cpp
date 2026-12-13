@@ -170,12 +170,7 @@ template <class... A> static void call(void (*f)(A...), void **p) { call(f, p, s
 #define EXPERTS(X) X(k_ffx_iq4) X(k_ffd_qk)
 #endif
 #define TENSOR(X) X(k_mv) X(k_mv_q8) X(k_mv_qk) X(k_mv_iq4) X(k_out_res) X(k_out_res_q8) ACT_M(X) \
-    X(k_up_mix) X(k_up_mix_q6) X(k_ffn_cnt) X(k_ffn_grp) X(k_ffx) X(k_ffd) EXPERTS(X) X(k_ffn_mix) X(k_ffn_mix_q8) TENSOR3(X)
-#ifdef DF_ED3
-#define TENSOR3(X) X(k_unit)
-#else
-#define TENSOR3(X)
-#endif
+    X(k_up_mix) X(k_up_mix_q6) X(k_ffn_cnt) X(k_ffn_grp) X(k_ffx) X(k_ffd) EXPERTS(X) X(k_ffn_mix) X(k_ffn_mix_q8)
 #define TM(name) T(name##_m)
 TWINNED(T2) TENSOR(TM) T(k_gdn_hist_b) T(k_ple_hist_b) T(k_mvf_b) T(k_in_b)
 #define E(name) {#name, t_##name},

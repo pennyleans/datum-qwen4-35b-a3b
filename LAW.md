@@ -133,56 +133,6 @@ both the one-column kernels (`mmvq.cu`) and the batched ones (`mmq.cu`), and
 cores. So one scale per 32 is the precision of stock's card path; the float form of this law is
 finer than stock.
 
-## L-5, edition 3 (draft, not the law)
-
-This draft asks for row sums that are integers from end to end, so that no step of a
-product is ordered. `m2 --edition 3` and the build flavor `-DDF_ED3` run this draft; every digest
-named elsewhere on this page is an edition 2 digest. The draft becomes the law only by a new status
-line here, with its own digests.
-
-Activation codes, per run of 32 elements (`df_act3_quant`): the run's scale is `m * 2^h`, `m` in
-4..7, the least such with `amax <= 127 * m * 2^h` (`amax = max |x|`). With `amax = f * 2^E`, `f` in
-[0.5, 1): `f <= 635/1024`: `m = 5, h = E - 10`; `f <= 762/1024`: `(6, E - 10)`; `f <= 889/1024`:
-`(7, E - 10)`; `f <= 1016/1024`: `(4, E - 9)`; else `(5, E - 9)`. Codes `q = rne(x * (R[m] * 2^-h))`,
-`R[m]` the binary32 nearest `1/m` (bit patterns `0x3E800000`, `0x3E4CCCCD`, `0x3E2AAAAB`,
-`0x3E124925` for `m` 4, 5, 6, 7): the scale is one binary32 (`R[m]` with its exponent lowered by
-`h`), the product one multiply and one rounding, `|q| <= 127`. A run with `amax < 2^-100`: codes 0,
-`h = -110`, `m = 4`. A run with a non-finite element: codes 0, `h = 127`. `G` is the largest `h` of
-the vector.
-
-Weights, per row (`df_row_unit3`): `ex` is the binary exponent (as `frexp` gives it) of the row's
-largest block scale in magnitude (`d`, and `dmin` for Q4_K and Q5_K; for Q8_0 the scales of its
-32-element blocks). Each block scale becomes `W = rne(d * 2^(15 - ex))`, a 16-bit integer
-(`Wmin` from `dmin`). A non-finite scale: the row's outputs are NaN.
-
-A row (`df_int3_matvec`). Run `k` has edition 2's integer sum `s` (its sub-block scale included)
-and, for Q4_K and Q5_K, the sum of its codes `M = sum(q)` and its offset code `mcode`. With
-`r = G - h[k]`, `c = min(r, 31)` and `K = 2 * m[k]` (8, 10, 12 or 14):
-
-- `a = (s * K) >> c` and `Mk = (M * K) >> c`, arithmetic shifts (floor): the run's sums on the
-  vector's unit `2^(G - 1)`. `|s| < 2^24`.
-- `S = sum over runs of W * a - Wmin * (mcode * Mk)`, in 64-bit integers. `|a| < 2^28`, so the 8
-  runs of a block sum in 32 bits before `W` multiplies, and `|S| < 2^53` for rows up to 16,384
-  elements, the bound the upload checks. The sum is exact in any order and any grouping.
-- `y = ((float)S * 2^(G - 1)) * 2^(ex - 15)`: one conversion (round to nearest even) and two exact
-  scalings. `G = 127` or a non-finite scale: `y` is NaN, and the refusal of L-1 sees it.
-
-What changes against edition 2: the activation scale of a run moves in quarter steps (the largest
-code of a run lies above 101, where edition 2 reaches 127), small block scales of a row round to 16 bits on the row's unit, runs far under the
-vector's largest lose low bits, and one rounding per output replaces one per run. What it buys: no
-float step and no order rule inside a product, so a card may sum a row in any tiling with integer
-state alone.
-
-Measured (2026-12-12, CPU, the first 2,048 ids of the 4,566-token prompt, `tools/nll.py`, mean
-negative log-likelihood of the next token against edition 2 on the same ids): +0.0046 nats, standard
-error 0.0038 (edition 2: 0.6188 nats); the top token equals edition 2's at 1,993 of 2,048
-positions. Share of runs by `r`: 0.112 at 0, 0.493 at 1, 0.284 at 2, 0.083 at 3, 0.020 at 4, 0.0083
-above (the runs that lose bits). An earlier form that kept 14 bits under the unit measured +0.0033
-(0.0039). All 4,566 tokens of the real prompt against edition 2: the power-of-two draft +0.0043
-nats (standard error 0.0022), quarter steps +0.0024 (0.0024). Synthetic model: logits digest
-`5bb1d9ea25f6db5acbe32f945d53dbe15e071f8d8cbbb1fa1dca14397d5b2223` on gcc -O0 and -O2, clang -O3,
-with threads, by pass, and from the device kernels in host emulation (`ED=3 sh run_m3.sh`).
-
 ## L-6 Elementwise functions
 
 One algorithm per function, written in L-1 and L-3 operations only. No libm, no special-function
