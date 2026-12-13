@@ -1415,6 +1415,14 @@ DEV void copy_values(const df_dev *g, const df_dlayer *l, int per, int nslot, u6
         const int cell = j >> 1, head = j & 1;
         const int plane = 2 * (cell >> 5) + head;
         const float *src = CF(l->vc) + (u64)j * 256 + 8 * s;
+        if (g->n_head == 16) {
+            /* One plane holds 32 tiles of eight dimensions. Separate the
+               two halves so a warp can fetch 32 cells with two reads. */
+            float *tile = AT_I(float *, g->xn, plane) + 256 * s + 4 * (cell & 31);
+            *(v4u *)tile = *(const v4u *)src;
+            *(v4u *)(tile + 128) = *(const v4u *)(src + 4);
+            continue;
+        }
         float *dst = AT_I(float *, g->xn, plane) + 512 * (s >> 1) + 256 * (cell & 1)
                    + 128 * (s & 1) + 8 * ((cell >> 1) & 15);
         *(v4u *)dst = *(const v4u *)src;
@@ -1715,7 +1723,7 @@ KERNEL k_qsa_logit_b(const df_dev *g, const df_dlayer *l, SLOT_ARGS) { SLOT_OPEN
 #endif
 
 #ifdef DF_PACKED_QSA
-static_assert(DF_VR == 4, "packed value tiles serve four query heads");
+static_assert(DF_VR == 4, "the packed value grid counts groups of four heads");
 
 /* In a step each warp reads four adjacent elements of one head. The head
    width is a multiple of 32, so every v4f starts on a 16-byte boundary. */
@@ -1759,6 +1767,34 @@ DEV void qsa_value_pair(float x[2][16], const float *vc, const float *aw) {
         }
     }
 }
+/* One warp takes eight dimensions of all eight heads sharing a KV
+   head. Lane s accumulates kept cells s mod 32 in ascending order. */
+DEV void qsa_tile8(const df_dev *g0, const df_dev *g, int w, int s, u64 slab) {
+    const int gk = w >> 5, dim = w & 31;
+    const int n = DF_STEP(g)[DF_ST_KEEP], ident = DF_STEP(g)[DF_ST_IDENT];
+    const int *cells = MI(g->cells);
+    const float *tile = AT_I(const float *, g0->xn, gk) + 256 * dim;
+    const float *aw[8];
+    UNROLL_ALL for (int r = 0; r < 8; r++) {
+        aw[r] = CF(g->aw) + (u64)(8 * gk + r) * g->max_sel;
+    }
+    float acc[2][32] = {};
+    LOOP1 for (int a = s; a < n; a += 32) {
+        const int cell = ident ? a : cells[a];
+        const float *src = AT_I(const float *, tile, 2 * (cell >> 5)) + 4 * (cell & 31);
+        const v4f v[2] = {*(const v4f *)src, *(const v4f *)(src + 128)};
+        UNROLL_ALL for (int r = 0; r < 8; r++) {
+            const float wt = aw[r][a];
+            UNROLL_ALL for (int j = 0; j < 8; j++)
+                acc[r >> 2][8 * (r & 3) + j] = FMA(wt, v[j >> 2][j & 3], acc[r >> 2][8 * (r & 3) + j]);
+        }
+    }
+    UNROLL_ALL for (int p = 0; p < 2; p++) {
+        const float y = qsa_fold<32, 1, 32>(acc[p], s);
+        const int h = 8 * gk + 4 * p + (s >> 3), d = 8 * dim + (s & 7);
+        MF(g->att)[h * 256 + d] = y * sigmoid1(CF(g->qf)[h * 512 + 256 + d]);
+    }
+}
 /* Keep room for the largest supported --block-wide launch. */
 KERNEL
 #ifndef DF_EMU
@@ -1766,13 +1802,17 @@ __attribute__((launch_bounds(512)))
 #endif
 k_qsa_val4_b(const df_dev *g0, const df_dlayer *l, SLOT_ARGS) {
     const int t = tid(), s = t & 31, wave = t >> 5;
-    /* The pass launches one warp per eight elements. Each active warp
-       covers sixteen, so the second half of the grid exits together. */
+    /* A warp processes 64 results, either four heads by sixteen
+       dimensions or eight heads by eight. Half the grid is idle. */
     const int count = per >> 6;
     if (wave >= count * nslot) return;
     const int sb = wave / count, w = wave % count;
     const df_dev *g = AT_I(const df_dev *, g0, sb);
     const int hd = g->head_dim, nk = g->n_head_kv, R = g->n_head / nk;
+    if (g0->n_head == 16 && use_value_copy(g0, nslot)) {
+        qsa_tile8(g0, g, w, s, slab);
+        return;
+    }
     const int nr = (R + 3) / 4, nd = hd / 16, gk = w / (nd * nr);
     const int r0 = 4 * (w % nr), d0 = 16 * ((w / nr) % nd) + 4 * (s % 2);
     const int n = DF_STEP(g)[DF_ST_KEEP], ident = DF_STEP(g)[DF_ST_IDENT];
@@ -2620,10 +2660,9 @@ DEV int dense_next(int k, int nt) {
     return (int)stripe;
 }
 
-/* One warp owns two buffers for its columns. Queue the following run
-   before consuming this one, even when the next stripe is in another
-   stage of the weight tile. Each buffer holds 1024 bytes of codes,
-   128 of scales and 128 of sums. At the end we drain one extra copy. */
+/* Each warp has two buffers for its columns. Each holds 1024 bytes
+   of codes, 128 of scales and 128 of sums. A copy group fills one
+   or both buffers, even across stages of the weight tile. */
 DEV u8 *dense_queues(int t) {
 #ifdef DF_EMU
     static v4u input[8 * 2 * 80];
@@ -2641,7 +2680,7 @@ DEV void dense_copy(u8 *to, const u8 *from) {
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" :: "r"((u32)addr), "l"((u64)from) : "memory");
 #endif
 }
-DEV void dense_issue(u8 *buf, int s, const u8 *z, int n, int k, int ty) {
+DEV void dense_fill(u8 *buf, int s, const u8 *z, int n, int k, int ty) {
     const u8 *x = z + 1024 * k;
     const u8 *f = z + 32 * n + 128 * k;
     dense_copy(buf + 16 * s, x + 16 * s);
@@ -2650,14 +2689,24 @@ DEV void dense_issue(u8 *buf, int s, const u8 *z, int n, int k, int ty) {
         dense_copy(buf + 1024 + 16 * s, f + 16 * s);
         if (ty != 8) dense_copy(buf + 1152 + 16 * s, f + 4 * n + 16 * s);
     }
+}
+DEV void dense_issue(u8 *buf, int s, const u8 *z, int n, int k, int ty) {
+    dense_fill(buf, s, z, n, k, ty);
 #ifndef DF_EMU
     asm volatile("cp.async.commit_group;" ::: "memory");
 #endif
 }
 
+/* The stripe has an even number of runs. Commit two at a time. */
+DEV void dense_issue_two(u8 *buf, int s, const u8 *z, int n, int k, int ty) {
+    dense_fill(buf, s, z, n, k, ty);
+    dense_issue(buf + 1280, s, z, n, k + 32, ty);
+}
+
 /* The side-by-side arena always reserves a complete 32-column group.
    Even the last group has room for aligned pairs. Each padded column
    is independent of all live columns and mv_put_m masks its store. */
+template<int Runs = 1>
 DEV void tile_dense(int ty, const u8 *w, int rb, const float *sc, const u8 *z, int n,
                     int nr, int live, int t, int s, float *v) {
     /* The host limits these tiles to 256 runs. Stage one residue class
@@ -2666,7 +2715,10 @@ DEV void tile_dense(int ty, const u8 *w, int rb, const float *sc, const u8 *z, i
     const int c = s & 3, g = s >> 2;
     int offset = 0;
     u8 *buf = dense_queues(t);
-    if (live) dense_issue(buf, s, z, n, 0, ty);
+    if (live) {
+        if (Runs == 2) dense_issue_two(buf, s, z, n, 0, ty);
+        else dense_issue(buf, s, z, n, 0, ty);
+    }
     const u32 *sm = dense_stage_words();
     float l1[DF_MV], l2[DF_MV], l4[DF_MV], l8[DF_MV], l16[DF_MV];
     LOOP1 for (int i1 = 0; i1 < 2; i1++) {
@@ -2678,41 +2730,57 @@ DEV void tile_dense(int ty, const u8 *w, int rb, const float *sc, const u8 *z, i
                     LOOP1 for (int i16 = 0; i16 < 32; i16 += 16) {
                         float p[DF_MV];
                         UNROLL_ALL for (int i = 0; i < DF_MV; i++) p[i] = 0.0f;
-                        LOOP1 for (int k = ph + i8 + i16; live && k < nt; k += 32) {
-                            const u8 *cur = buf + offset;
-                            offset = 1280 - offset;
-                            dense_issue(buf + offset, s, z, n, dense_next(k, nt), ty);
+                        /* A single run leaves one copy in flight. For a pair,
+                           read both buffers before we refill them together.
+                           The two terms enter the same accumulation in order. */
+                        if (live) LOOP1 for (int start = ph + i8 + i16; start < nt; start += 32 * Runs) {
+                            if (Runs == 1) {
+                                dense_issue(buf + (1280 - offset), s, z, n, dense_next(start, nt), ty);
 #ifndef DF_EMU
-                            asm volatile("cp.async.wait_group 1;" ::: "memory");
+                                asm volatile("cp.async.wait_group 1;" ::: "memory");
 #endif
-                            WSYNC();
-                            u32 xb[DF_MG][2];
-                            u64 fx[DF_MG], sq[DF_MG];
-                            UNROLL_ALL for (int m = 0; m < DF_MG; m++) {
-                                const u8 *x = cur + 8 * s + 256 * m;
-                                const u8 *f = cur + 1024 + 8 * c + 32 * m;
-                                const u64 pair = *(const dense_pair *)x;
-                                xb[m][0] = (u32)pair; xb[m][1] = (u32)(pair >> 32);
-                                fx[m] = *(const dense_pair *)f;
-                                sq[m] = ty == 8 ? 0 : *(const dense_pair *)(f + 128);
+                            } else {
+#ifndef DF_EMU
+                                asm volatile("cp.async.wait_group 0;" ::: "memory");
+#endif
                             }
-                            WSYNC();     /* every lane has finished reading this buffer */
-                            const int kk = k >> sh;
-                            const u32 *a = sm + 128 * kk + (s ^ (4 * (kk & 7)));
-                            const u32 *q = sm + DENSE_CODES + 48 * kk + (g ^ ((kk >> 1) & 7));
-                            const u32 aw[4] = {a[0], a[32], a[64], a[96]};
-                            UNROLL_ALL for (int m = 0; m < DF_MG; m++) {
-                                int d[4];
-                                MMA(d, aw, xb[m]);
-                                UNROLL_ALL for (int cc = 0; cc < 2; cc++) {
-                                    const float scale = bits_f32((u32)(fx[m] >> (32 * cc)));
-                                    /* Padded columns may contain arbitrary bits. Keep the product unsigned. */
-                                    const u32 sum = (u32)(sq[m] >> (32 * cc));
-                                    UNROLL_ALL for (int r = 0; r < 2; r++) {
-                                        const int i = 4 * m + 2 * r + cc;
-                                        const u32 smn = ty == 8 ? 1 : q[16 + 8 * r];
-                                        p[i] = FMA((float)((int)(smn & 255) * d[2 * r + cc]), bits_f32(q[8 * r]) * scale, p[i]);
-                                        if (ty != 8) p[i] = FMA(-(float)__builtin_bit_cast(int, (smn >> 8) * sum), bits_f32(q[32 + 8 * r]) * scale, p[i]);
+                            WSYNC();
+                            u32 xb[Runs][DF_MG][2];
+                            u64 fx[Runs][DF_MG], sq[Runs][DF_MG];
+                            UNROLL_ALL for (int u = 0; u < Runs; u++) {
+                                const u8 *cur = buf + (Runs == 2 ? 1280 * u : offset);
+                                if (Runs == 1) offset = 1280 - offset;
+                                UNROLL_ALL for (int m = 0; m < DF_MG; m++) {
+                                    const u8 *x = cur + 8 * s + 256 * m;
+                                    const u8 *f = cur + 1024 + 8 * c + 32 * m;
+                                    const u64 pair = *(const dense_pair *)x;
+                                    xb[u][m][0] = (u32)pair; xb[u][m][1] = (u32)(pair >> 32);
+                                    fx[u][m] = *(const dense_pair *)f;
+                                    sq[u][m] = ty == 8 ? 0 : *(const dense_pair *)(f + 128);
+                                }
+                            }
+                            WSYNC();
+                            if (Runs == 2 && start + 32 != nt - 1)
+                                dense_issue_two(buf, s, z, n, dense_next(start + 32, nt), ty);
+                            UNROLL_ALL for (int u = 0; u < Runs; u++) {
+                                const int k = start + 32 * u;
+                                const int kk = k >> sh;
+                                const u32 *a = sm + 128 * kk + (s ^ (4 * (kk & 7)));
+                                const u32 *q = sm + DENSE_CODES + 48 * kk + (g ^ ((kk >> 1) & 7));
+                                const u32 aw[4] = {a[0], a[32], a[64], a[96]};
+                                UNROLL_ALL for (int m = 0; m < DF_MG; m++) {
+                                    int d[4];
+                                    MMA(d, aw, xb[u][m]);
+                                    UNROLL_ALL for (int cc = 0; cc < 2; cc++) {
+                                        const float scale = bits_f32((u32)(fx[u][m] >> (32 * cc)));
+                                        /* Padded columns may contain arbitrary bits. Keep the product unsigned. */
+                                        const u32 sum = (u32)(sq[u][m] >> (32 * cc));
+                                        UNROLL_ALL for (int r = 0; r < 2; r++) {
+                                            const int i = 4 * m + 2 * r + cc;
+                                            const u32 smn = ty == 8 ? 1 : q[16 + 8 * r];
+                                            p[i] = FMA((float)((int)(smn & 255) * d[2 * r + cc]), bits_f32(q[8 * r]) * scale, p[i]);
+                                            if (ty != 8) p[i] = FMA(-(float)__builtin_bit_cast(int, (smn >> 8) * sum), bits_f32(q[32 + 8 * r]) * scale, p[i]);
+                                        }
                                     }
                                 }
                             }
@@ -2727,7 +2795,7 @@ DEV void tile_dense(int ty, const u8 *w, int rb, const float *sc, const u8 *z, i
         }
         UNROLL_ALL for (int i = 0; i < DF_MV; i++) l1[i] = i1 ? l1[i] + l2[i] : l2[i];
     }
-    if (live) {
+    if (live && Runs == 1) {
 #ifndef DF_EMU
         asm volatile("cp.async.wait_group 0;" ::: "memory");
 #endif
@@ -2755,14 +2823,21 @@ DEV void mvm_body(const df_job *jobs, int njobs, const int *pp, int T, M_ARGS) {
 #if defined(DF_PACKED) && !defined(DF_ED3) && DF_MG == 4
         if (T == 8 || T == 12) {
             float value[DF_MV] = {};
-            LOOP1 for (int h = 0; h < nh; h++) {
-                float part[DF_MV];
-                const u8 *weights = (const u8 *)(h ? b->w2 : b->w) + (u64)(16 * w) * b->rb;
-                const float *scale = ty == 8 ? CF(h ? b->ws2 : b->ws) + (u64)(16 * w) * (b->n_in / 32) : 0;
+            if (nh == 1 && b->n_in == 2048) {
+                const u8 *weights = (const u8 *)b->w + (u64)(16 * w) * b->rb;
+                const float *scale = ty == 8 ? CF(b->ws) + (u64)(16 * w) * (2048 / 32) : 0;
                 const u8 *z = z_rec(pq, qcap, (u64)b->xq - qa0, slot0);
-                tile_dense(ty, weights, b->rb, scale, z, b->n_in, nrow, live, t, s, part);
-                UNROLL_ALL for (int i = 0; i < DF_MV; i++)
-                    value[i] = h ? silu1(value[i]) * part[i] : part[i];
+                tile_dense<2>(ty, weights, b->rb, scale, z, 2048, nrow, live, t, s, value);
+            } else {
+                LOOP1 for (int h = 0; h < nh; h++) {
+                    float part[DF_MV];
+                    const u8 *weights = (const u8 *)(h ? b->w2 : b->w) + (u64)(16 * w) * b->rb;
+                    const float *scale = ty == 8 ? CF(h ? b->ws2 : b->ws) + (u64)(16 * w) * (b->n_in / 32) : 0;
+                    const u8 *z = z_rec(pq, qcap, (u64)b->xq - qa0, slot0);
+                    tile_dense(ty, weights, b->rb, scale, z, b->n_in, nrow, live, t, s, part);
+                    UNROLL_ALL for (int i = 0; i < DF_MV; i++)
+                        value[i] = h ? silu1(value[i]) * part[i] : part[i];
+                }
             }
             if (live) mv_put_m(b, pp, slab, slot0, 16 * w, nrow, npos, m0, s, value);
             continue;
