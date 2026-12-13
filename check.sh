@@ -108,9 +108,18 @@ card=${CARD:-auto}; lib=""
 for l in /usr/lib/wsl/lib/libcuda.so.1 /usr/lib/x86_64-linux-gnu/libcuda.so.1 /usr/lib64/libcuda.so.1; do [ -e "$l" ] && lib=$l; done
 [ "$card" = auto ] && { [ -n "$lib" ] && card=1 || card=0; }
 ptx=$here/ptx/df_fwd.ptx
-ptx_sha=$(sum "$ptx"); device=""; card_logits=""; card_root=""
+ptx_sha=$(sum "$ptx"); ptx80_sha=$(sum "$here/ptx/df_fwd80.ptx")
+device=""; card_logits=""; card_root=""; tensor=""; prefill_root=""
 [ "$ptx_sha" = "$(pin ptx_fwd)" ] || note FAIL "ptx/df_fwd.ptx is $ptx_sha, pinned $(pin ptx_fwd)"
-[ "$(sum "$here/ptx/df_fwd80.ptx")" = "$(pin ptx_fwd80)" ] || note FAIL "ptx/df_fwd80.ptx is $(sum "$here/ptx/df_fwd80.ptx"), pinned $(pin ptx_fwd80)"
+[ "$ptx80_sha" = "$(pin ptx_fwd80)" ] || note FAIL "ptx/df_fwd80.ptx is $ptx80_sha, pinned $(pin ptx_fwd80)"
+check_card() {
+    log=$1; shift
+    "$out/m3" --ptx "$ptx" --ids "$here/fixtures/tiny.ids" --grid --check ref "$@" "$tiny" > "$log" 2>&1 &&
+        grep -Fq ", ptx $ptx_sha" "$log" &&
+        grep -q "^check: the card's bytes equal the CPU's" "$log" &&
+        [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$(pin tiny_logits)" ] &&
+        [ "$(awk '/^grid root/ {print $3}' "$log")" = "$(pin tiny_root)" ]
+}
 if [ "$card" = 1 ] && [ -z "$lib" ]; then
     note FAIL "CARD=1 and no NVIDIA driver library on this machine"
 elif [ "$card" = 1 ]; then
@@ -118,15 +127,23 @@ elif [ "$card" = 1 ]; then
     if [ -n "$tiny_logits" ]; then
         build_ask -DDF_CUDA "$here/src/df_card.c" -ldl
         check_ask "$ptx" card
-        "$out/m3" --ptx "$ptx" --ids "$here/fixtures/tiny.ids" --grid --check ref "$tiny" > "$out/card-tiny.log" 2>&1 || true
+        if check_card "$out/card-tiny.log"; then
+            note PASS "card: synthetic steps match the CPU at every layer and in the logits"
+        else
+            tail -5 "$out/card-tiny.log"; note FAIL "card: synthetic steps differ (log: $out/card-tiny.log)"
+        fi
         device=$(awk '/^device / {sub(/^device /, ""); sub(/, ptx .*/, ""); print; exit}' "$out/card-tiny.log" | tr -d '"\\')
         card_logits=$(awk '/^logits digest/ {print $3}' "$out/card-tiny.log")
         card_root=$(awk '/^grid root/ {print $3}' "$out/card-tiny.log")
-        if grep -q "^check: the card's bytes equal the CPU's" "$out/card-tiny.log" &&
-           [ "$card_logits" = "$(pin tiny_logits)" ] && [ "$card_root" = "$(pin tiny_root)" ]; then
-            note PASS "card ($device): synthetic model equal to the CPU at every (position, layer); grid root $card_root"
+        if check_card "$out/card-prefill.log" --prefill --batch 33; then
+            prefill_root=$(awk '/^grid root/ {print $3}' "$out/card-prefill.log")
+            tensor=$(awk '/^tensor-core kernels:/ {print $NF}' "$out/card-prefill.log")
+            case "$tensor" in
+                "$ptx80_sha"|off) note PASS "card ($device): prefill grid root $prefill_root, tensor kernels $tensor" ;;
+                *) note FAIL "unexpected tensor module in $out/card-prefill.log" ;;
+            esac
         else
-            tail -5 "$out/card-tiny.log"; note FAIL "card: synthetic model differs (log: $out/card-tiny.log)"
+            tail -5 "$out/card-prefill.log"; note FAIL "card: synthetic prefill differs (log: $out/card-prefill.log)"
         fi
     else
         note SKIP "card: synthetic model not run (no tiny.gguf)"
@@ -161,7 +178,8 @@ if [ $# -ge 2 ]; then
         elif [ "$model_logits" = "$(pin model_logits)" ]; then note PASS "real model on the CPU ($be): logits digest $model_logits"
         else note FAIL "real model on the CPU gave $model_logits, pinned $(pin model_logits)"; fi
         if [ "$card" = 1 ] && [ -n "$lib" ]; then
-            "$out/m3" --ptx "$ptx" --ids "$here/fixtures/model.ids" --greedy 27 "$1" "$2" > "$out/model-card.log" 2>&1 || true
+            "$out/m3" --ptx "$ptx" --ids "$here/fixtures/model.ids" --prefill --batch 33 --greedy 27 "$1" "$2" > "$out/model-card.log" 2>&1 ||
+                note FAIL "real model on the card failed (log: $out/model-card.log)"
             model_card=$(awk '/^logits digest/ {print $3}' "$out/model-card.log")
             [ -n "$device" ] || device=$(awk '/^device / {sub(/^device /, ""); sub(/, ptx .*/, ""); print; exit}' "$out/model-card.log" | tr -d '"\\')
             if [ -n "$model_card" ] && [ "$model_card" = "$model_logits" ] && [ -z "$(pin model_logits)" ]; then
@@ -182,7 +200,7 @@ commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/
     printf ' "machine": {"os": "%s", "arch": "%s", "compiler": "%s", "backend": "%s", "threads": %s},\n' "$os" "$arch" "$ccv" "$be" "$threads"
     printf ' "kernels": {'; awk '{printf "%s\"%s\": \"%s\"", (NR > 1 ? ", " : ""), $1, $2}' "$out/kernels.txt"; printf '},\n'
     printf ' "synthetic": {"file_sha256": "%s", "logits": "%s"},\n' "$tiny_sha" "$tiny_logits"
-    printf ' "card": {"device": "%s", "ptx_sha256": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "model_logits": "%s"},\n' "$device" "$ptx_sha" "$card_logits" "$card_root" "$model_card"
+    printf ' "card": {"device": "%s", "ptx_sha256": "%s", "ptx80_sha256": "%s", "tensor_module": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "prefill_grid_root": "%s", "model_logits": "%s"},\n' "$device" "$ptx_sha" "$ptx80_sha" "$tensor" "$card_logits" "$card_root" "$prefill_root" "$model_card"
     printf ' "tokenizer": {"cases_sha256": "%s", "ids": "%s", "bytes": "%s"},\n' "$(pin tok_cases)" "$tok_ids" "$tok_bytes"
     printf ' "model": {"file_sha256": "%s", "table_sha256": "%s", "logits": "%s"}\n}\n' "$model_sha" "$table_sha" "$model_logits"
 } > "$out/receipt.json"

@@ -4,12 +4,7 @@
 #ifndef DF_FWD_H
 #define DF_FWD_H
 
-#if defined(DF_PACKED) && !defined(DF_PACKED_QSA)
-#define DF_PACKED_QSA 1
-#endif
-#if defined(DF_PACKED) && !defined(DF_ED3)
-#define DF_PACKED_EXPERT 1
-#endif
+#include "df_pack.h"
 
 typedef unsigned long long dptr;
 
