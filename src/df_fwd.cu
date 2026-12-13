@@ -2722,10 +2722,18 @@ DEV void tile_dense(int ty, const u8 *w, int rb, const float *sc, const u8 *z, i
     const u32 *sm = dense_stage_words();
     float l1[DF_MV], l2[DF_MV], l4[DF_MV], l8[DF_MV], l16[DF_MV];
     LOOP1 for (int i1 = 0; i1 < 2; i1++) {
+        /* A stage spans 32 runs. At widths 2048 and 4096 it covers
+           an entire i1 or i2 iteration. All warps stage the weights. */
+        if (Runs == 2 && nt == 64) {
+            stage_dense(ty, w, rb, sc, nt, sh, i1, nr, t, s);
+            if (!live) continue;
+        }
         LOOP1 for (int i2 = 0; i2 < 4; i2 += 2) {
+            if (Runs == 2 && nt == 128)
+                stage_dense(ty, w, rb, sc, nt, sh, i1 + i2, nr, t, s);
             LOOP1 for (int i4 = 0; i4 < 8; i4 += 4) {
                 const int ph = i1 + i2 + i4;
-                if (ph < (1 << sh)) stage_dense(ty, w, rb, sc, nt, sh, ph, nr, t, s);
+                if ((Runs == 1 || nt == 256) && ph < (1 << sh)) stage_dense(ty, w, rb, sc, nt, sh, ph, nr, t, s);
                 LOOP1 for (int i8 = 0; i8 < 16; i8 += 8) {
                     LOOP1 for (int i16 = 0; i16 < 32; i16 += 16) {
                         float p[DF_MV];
@@ -2801,7 +2809,7 @@ DEV void tile_dense(int ty, const u8 *w, int rb, const float *sc, const u8 *z, i
 #endif
         WSYNC();
     }
-    UNROLL_ALL for (int i = 0; i < DF_MV; i++) v[i] = l1[i];
+    if (Runs == 1 || live) UNROLL_ALL for (int i = 0; i < DF_MV; i++) v[i] = l1[i];
 }
 #endif
 
@@ -2823,11 +2831,12 @@ DEV void mvm_body(const df_job *jobs, int njobs, const int *pp, int T, M_ARGS) {
 #if defined(DF_PACKED) && !defined(DF_ED3) && DF_MG == 4
         if (T == 8 || T == 12) {
             float value[DF_MV] = {};
-            if (nh == 1 && b->n_in == 2048) {
+            if (nh == 1 && (b->n_in == 2048 || (T == 8 && b->n_in == 8192))) {
                 const u8 *weights = (const u8 *)b->w + (u64)(16 * w) * b->rb;
-                const float *scale = ty == 8 ? CF(b->ws) + (u64)(16 * w) * (2048 / 32) : 0;
+                const float *scale = ty == 8 ? CF(b->ws) + (u64)(16 * w) * (b->n_in / 32) : 0;
                 const u8 *z = z_rec(pq, qcap, (u64)b->xq - qa0, slot0);
-                tile_dense<2>(ty, weights, b->rb, scale, z, 2048, nrow, live, t, s, value);
+                if (b->n_in == 2048) tile_dense<2>(ty, weights, b->rb, scale, z, 2048, nrow, live, t, s, value);
+                else tile_dense<2>(ty, weights, b->rb, scale, z, 8192, nrow, live, t, s, value);
             } else {
                 LOOP1 for (int h = 0; h < nh; h++) {
                     float part[DF_MV];
@@ -2868,7 +2877,8 @@ DEV void out_res_m_body(const df_dev *g, const df_job *b, int T, M_ARGS) {
             const u8 *w = (const u8 *)b->w + (u64)(16 * tw) * b->rb;
             const float *sc = CF(b->ws) + (u64)(16 * tw) * (b->n_in / 32);
             const u8 *z = z_rec(pq, qcap, (u64)b->xq - qa0, slot0);
-            tile_dense(8, w, b->rb, sc, z, b->n_in, nrow, live, t, s, v);
+            if (b->n_in == 4096) tile_dense<2>(8, w, b->rb, sc, z, 4096, nrow, live, t, s, v);
+            else tile_dense(8, w, b->rb, sc, z, b->n_in, nrow, live, t, s, v);
         } else
 #endif
             M_TILE_ST(b, b->w, b->ws, 16 * tw, &C, nrow, npos, TYPE_OF(b, T), v);
@@ -3473,6 +3483,17 @@ K_FFX(k_ffx_iq4_m, 23)
 /* Each down row has two blocks. Expand all eight six-bit scales and
    minima in each header once, retaining four per word. */
 struct down_header { u32 sc[2], mn[2]; float dw, dm; };
+
+/* In [2^-14, 2^-13), 8192 binary32 steps equal 2^-24.
+   Subtracting the lower bound is exact. Restore the sign after the subtraction. */
+DEV float down_half(u32 h) {
+    const u32 m = h & 0x7fffu;
+    const float sub = bits_f32(0x38800000u | ((m & 1023u) << 13)) - 0.00006103515625f;
+    const u32 norm = (m << 13) + (m >= 0x7c00u ? 0x70000000u : 0x38000000u);
+    const u32 mag = m < 1024u ? __builtin_bit_cast(u32, sub) : norm;
+    return bits_f32(((h & 0x8000u) << 16) | mag);
+}
+
 DEV down_header down_load(const u8 *row) {
     const v4u h = *(const v4u *)row;
     down_header H;
@@ -3480,20 +3501,15 @@ DEV down_header down_load(const u8 *row) {
     H.mn[0] = h[2] & 0x3f3f3f3fu;
     H.sc[1] = (h[3] & 0x0f0f0f0fu) | ((h[1] >> 2) & 0x30303030u);
     H.mn[1] = ((h[3] >> 4) & 0x0f0f0f0fu) | ((h[2] >> 2) & 0x30303030u);
-    H.dw = half_f(h[0] & 65535);
-    H.dm = half_f(h[0] >> 16);
+    H.dw = down_half(h[0] & 65535);
+    H.dm = down_half(h[0] >> 16);
     return H;
 }
 
-DEV void down_tile(const df_job *b, u64 row0, const u8 *packed, int nrow, int m0, int s, int ty, float *v) {
-    const int G = 2, bs = ty == 13 ? 176 : 144, g = s >> 2, c = s & 3;
-    const u8 *row[2];
-    down_header hdr[2][2];
-    UNROLL_ALL for (int r = 0; r < 2; r++) {
-        const int rr = g + 8 * r;
-        row[r] = (const u8 *)b->w + (row0 + (rr < nrow ? rr : nrow - 1)) * (u64)b->rb;
-        UNROLL_ALL for (int j = 0; j < 2; j++) hdr[r][j] = down_load(row[r] + j * bs);
-    }
+template<int G>
+DEV void down_tile(const u8 *const *row, const down_header (*hdr)[2],
+                   const u8 *packed, int m0, int s, int ty, float *v) {
+    const int bs = ty == 13 ? 176 : 144, c = s & 3;
     float l1[4 * G], l2[4 * G], l4[4 * G], l8[4 * G];
     LOOP1 for (int i1 = 0; i1 < 2; i1++) {
         LOOP1 for (int i2 = 0; i2 < 4; i2 += 2) {
@@ -3567,10 +3583,19 @@ DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
 #if defined(DF_PACKED_EXPERT) && DF_MG == 4
     if (T == 12) {
         const u8 *packed = pq + (u64)gi * 20480;
+        /* Both 16-column rounds share the same weight rows and scales. */
+        const int bs = ty == 13 ? 176 : 144;
+        const u8 *row[2];
+        down_header hdr[2][2];
+        UNROLL_ALL for (int r = 0; r < 2; r++) {
+            const int rr = (s >> 2) + 8 * r;
+            row[r] = (const u8 *)b->w + (row0 + (rr < nrow ? rr : nrow - 1)) * (u64)b->rb;
+            UNROLL_ALL for (int j = 0; j < 2; j++) hdr[r][j] = down_load(row[r] + j * bs);
+        }
         const int G = 2;
         LOOP1 for (int m0 = 0; 8 * m0 < ncol; m0 += G) {
             float v[4 * G];
-            down_tile(b, row0, packed, nrow, m0, s, ty, v);
+            down_tile<G>(row, hdr, packed, m0, s, ty, v);
             UNROLL_ALL for (int q = 0; q < 2 * G; q++) {
                 const int col = M_CQ(q);
                 if (col < ncol) {
