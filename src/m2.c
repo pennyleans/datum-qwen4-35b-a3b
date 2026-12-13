@@ -1,6 +1,6 @@
 /* M2 harness: the CPU forward pass under the law.
  * usage: m2 [--backend ref|avx2|neon] [--threads N] [--ctx N] --ids FILE [--logits OUT] [--last]
- *           [--greedy N] [--stop ID] [--prefill] [--tap NAME] MODEL.gguf [MORE.gguf ...]
+ *           [--greedy N] [--stop ID] [--prefill] [--tap NAME] [--edition 1|2] MODEL.gguf [MORE.gguf ...]
  * --ids     text file of token ids separated by white space
  * --logits  write the binary32 logits of every fed position (or only the last with --last)
  * --greedy  after the prompt, generate N tokens by argmax (L-7: lower id wins a tie)
@@ -8,7 +8,6 @@
  * --prefill feed the prompt layer by layer (df_prefill) instead of token by token; same digest
  * --tap     print a SHA-256 per layer for the named intermediate vector (repeatable)
  * --edition 1  not a law run: the float form of L-5 edition 1 on coded weights (for comparisons)
- * --edition 3  not a law run: the draft of edition 3 (df_int3_matvec in df_ref.c), for the quality check
  * --dump    write every intermediate vector to a file (text line "pos name-layer n", then n binary32)
  * Prints one SHA-256 over all logits computed, so two machines compare by one line.
  * The time printed is wall time over the steps and is not part of the result. */
@@ -60,12 +59,17 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--stop") && i + 1 < argc && n_stop < 8) stop[n_stop++] = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--tap") && i + 1 < argc && n_taps < 16) taps[n_taps++] = argv[++i];
         else if (!strcmp(argv[i], "--dump") && i + 1 < argc) { dumpf = fopen(argv[++i], "wb"); dump_asked = 1; }
-        else if (!strcmp(argv[i], "--edition") && i + 1 < argc) edition = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--edition")) {
+            if (++i == argc || (strcmp(argv[i], "1") && strcmp(argv[i], "2"))) {
+                fprintf(stderr, "refused: --edition takes 1 or 2\n"); return 3;
+            }
+            edition = argv[i][0] - '0';
+        }
         else if (!strcmp(argv[i], "--last")) last = 1;
         else if (!strcmp(argv[i], "--prefill")) prefill = 1;
         else if (np < 8) paths[np++] = argv[i];
     }
-    if (!ids || np == 0) { fprintf(stderr, "usage: m2 [--backend B] [--threads N] [--ctx N] --ids FILE [--logits OUT] [--last] [--greedy N] [--stop ID] [--tap NAME] MODEL.gguf [MORE.gguf]\n"); return 2; }
+    if (!ids || np == 0) { fprintf(stderr, "usage: m2 [--backend B] [--threads N] [--ctx N] --ids FILE [--logits OUT] [--last] [--greedy N] [--stop ID] [--tap NAME] [--edition 1|2] MODEL.gguf [MORE.gguf]\n"); return 2; }
     const df_kernels *K = &df_ref;
 #ifdef DF_AVX2
     if (!strcmp(backend, "avx2")) K = &df_avx2;
@@ -94,8 +98,6 @@ int main(int argc, char **argv) {
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
     if (n_ctx <= 0) n_ctx = n_tok + greedy;
     df_ctx *c = df_ctx_new(m, K, n_ctx, threads);
-    if (edition < 1 || edition > 3) { fprintf(stderr, "refused: --edition takes 1, 2 or 3\n"); return 3; }
-    if (edition == 3) { df_ctx_edition3(c, 1); printf("EDITION 3 (draft): one integer per output on coded weights; not a law run\n"); }
     if (edition == 1) { df_ctx_edition1(c, 1); printf("EDITION 1: float form on coded weights; not a law run\n"); }
     int pos = 0;
     df_ctx_tap(c, n_taps || dumpf ? tap : NULL, &pos);
@@ -130,15 +132,5 @@ int main(int argc, char **argv) {
     if (dumpf) { int e = ferror(dumpf); if (fclose(dumpf) != 0 || e) { fprintf(stderr, "refused: the --dump file was not written whole\n"); return 1; } }
     df_ctx_free(c); df_model_free(m); free(lg); free(tok);
     if (lo) { int e = ferror(lo); if (fclose(lo) != 0 || e) { fprintf(stderr, "refused: the logits file was not written whole\n"); return 1; } }
-#ifdef DF_ED3_STATS
-    if (edition == 3) {
-        extern long long df_ed3_r[41];
-        long long n = 0;
-        for (int i = 0; i < 41; i++) n += df_ed3_r[i];
-        printf("edition 3 runs %lld, empty %lld; share by G - g:", n, df_ed3_r[40]);
-        for (int i = 0; i < 40; i++) if (df_ed3_r[i]) printf(" %d:%.5f", i, (double)df_ed3_r[i] / (double)n);
-        printf("\n");
-    }
-#endif
     return 0;
 }

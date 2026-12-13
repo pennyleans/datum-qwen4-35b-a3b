@@ -270,7 +270,6 @@ struct df_ctx {
     int n_ctx, pos, threads, bad;
 #ifndef DF_INFERENCE
     int ed1;                      /* 1 = edition 1 of L-5 (float form on coded weights); not a law run */
-    int ed3;                      /* 1 = the draft of edition 3 (df_int3_matvec: one integer per output); not a law run */
     df_tap_fn tap; void *tap_user;
 #endif
     int32_t *tok;                 /* tokens fed so far */
@@ -296,9 +295,6 @@ df_ctx *df_ctx_new(const df_model *m, const df_kernels *k, int n_ctx, int thread
     df_ctx *c = (df_ctx *)zalloc(1, sizeof *c);
     int E = m->n_embd, hcd = m->hc * E, hd = m->head_dim;
     c->m = m; c->K = k; c->n_ctx = n_ctx; c->threads = threads;
-#ifdef DF_ED3   /* a build of the edition 3 draft */
-    c->ed3 = 1;
-#endif
     c->tok = (int32_t *)zalloc((size_t)n_ctx, sizeof(int32_t));
     c->res = (float *)zalloc((size_t)hcd, sizeof(float));
     int S = m->ssm_state, cd = 2 * S * m->ssm_k_heads + S * m->ssm_v_heads;
@@ -345,7 +341,6 @@ int df_ctx_pos(const df_ctx *c) { return c->pos; }
 #else
 void df_ctx_tap(df_ctx *c, df_tap_fn fn, void *user) { c->tap = fn; c->tap_user = user; }
 void df_ctx_edition1(df_ctx *c, int on) { c->ed1 = on; }
-void df_ctx_edition3(df_ctx *c, int on) { c->ed3 = on; }
 #define TAP(name, il, x, n) do { if (c->tap) c->tap(c->tap_user, name, il, x, n); } while (0)
 #endif
 
@@ -364,24 +359,13 @@ static void mv(const df_ctx *c, const df_tensor *w, size_t row0, int n_in, int n
     a.n = n_in;
     a.q = (int8_t *)zalloc((size_t)n_in, 1); a.d = (float *)zalloc((size_t)(n_in / 32), sizeof(float));
     a.sub = (int32_t *)zalloc((size_t)(n_in / 32), sizeof(int32_t));
-#ifdef DF_INFERENCE
     c->K->act32(x, &a);
-#else
-    const int G = c->ed3 ? df_act3_quant(x, &a) : 0;
-    if (!c->ed3) c->K->act32(x, &a);
-#endif
     int nc = (n_out + 31) / 32, i;     /* index declared outside: MSVC's OpenMP 2.0 wants that form */
 #ifdef _OPENMP
     #pragma omp parallel for schedule(static) num_threads(c->threads) if (c->threads > 1 && (long)n_in * n_out >= 200000)
 #endif
     for (i = 0; i < nc; i++) {
         int r0 = i * 32, nr = n_out - r0 < 32 ? n_out - r0 : 32;
-#ifndef DF_INFERENCE
-        if (c->ed3) {
-            df_int3_matvec(w->type, base + (size_t)r0 * rb, n_in, nr, &a, G, y + r0);
-            continue;
-        }
-#endif
         c->K->int_matvec(w->type, base + (size_t)r0 * rb, n_in, nr, &a, y + r0);
     }
     free(a.q); free(a.d); free(a.sub);

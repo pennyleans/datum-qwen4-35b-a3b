@@ -1,9 +1,6 @@
 /* Datum: kernels under the arithmetic law (LAW.md). C17, little-endian, binary32. */
 #ifndef DF_H
 #define DF_H
-#if defined(DF_INFERENCE) && defined(DF_ED3)
-#error Generation uses edition 2. Use the check drivers for the edition 3 draft.
-#endif
 #include <stddef.h>
 #include <stdint.h>
 
@@ -29,11 +26,6 @@ typedef struct {
     float *d;                /* n/32 scales */
     int32_t *sub;            /* n/32 sums of q over each 32 elements */
 } df_act32;
-/* L-5, edition 3 (draft): a scale m * 2^h in quarter steps per 32 elements (a->d[k] holds 4 h + m - 4;
- * returned: the vector's largest h), and the product as one 64-bit integer per output. */
-int df_act3_quant(const float *x, df_act32 *a);
-void df_int3_matvec(int type, const uint8_t *w, int n_in, int n_out, const df_act32 *a, int G, float *y);
-int df_row_unit3(int type, const uint8_t *row, int n_in, int16_t *W);
 
 /* Scalar reference products, edition 2. */
 int df_int_block(int type, const uint8_t *blk, const int8_t *q, const int32_t *sub, int32_t s32[8], int32_t m32[8], float *d, float *dmin);
