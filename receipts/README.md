@@ -1,0 +1,10 @@
+# Receipts
+
+One file per run, as `check.sh` and `speed.sh` wrote it (exact bytes), all from source commit `41728589c24ecb2b1f1ff06826c6fde3f732e21d76edc297c8b6817ff2198975`.
+
+| Receipt | System | Compiler | Path | Card |
+|---|---|---|---|---|
+| `mac-mini-m4-linux-arm64.json` | Linux aarch64 | gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0 | neon, 10 thread(s) |  |
+| `mac-mini-m4-macos.json` | Darwin arm64 | Apple clang version 21.0.0 (clang-2100.4.1.1) | neon, 1 thread(s) |  |
+| `pc-wsl-3090ti.json` | Linux x86_64 | gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0 | avx2, 24 thread(s) | NVIDIA GeForce RTX 3090 Ti |
+| `speed-3090ti.json` | speed, side by side with stock | | | NVIDIA GeForce RTX 3090 Ti |
