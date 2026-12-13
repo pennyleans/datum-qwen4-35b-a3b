@@ -745,7 +745,15 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 
 #define K(name, bx) c->name = kget(c, #name, &bx, 1)
 #define KM(name, bx) c->name = kget(c, #name, &bx, 2)
-    KM(k_act32, BXW); KM(k_mv, BXF); KM(k_mv_q8, BXF); KM(k_mv_qk, BXF); K(k_mv_q6, BXW); KM(k_mv_iq4, BXF); K(k_mv_deep, BXD); K(k_mv_q8_deep, BXD);
+#ifdef DF_PACKED_EXPERT
+    /* The compact grid needs eight positions per warp. A distinct
+       symbol rejects modules that encode only one position per warp. */
+    K(k_act32, BXW);
+    c->k_act32.m = kget_m(c, "k_act32_x8");
+#else
+    KM(k_act32, BXW);
+#endif
+    KM(k_mv, BXF); KM(k_mv_q8, BXF); KM(k_mv_qk, BXF); K(k_mv_q6, BXW); KM(k_mv_iq4, BXF); K(k_mv_deep, BXD); K(k_mv_q8_deep, BXD);
     KM(k_out_res, BXF); KM(k_out_res_q8, BXF); K(k_ffn_out, BXF); K(k_ffn_out_qk8, BXF);
     K(k_rms, BXW); KM(k_up_mix, BXW); KM(k_up_mix_q6, BXW); K(k_finite, BXW); K(k_gdn_conv, BXW); K(k_gdn_ab, BXW);
 #ifdef DF_PACKED
@@ -974,7 +982,12 @@ static void codes(df_card *c, stage_t s) {
         int per = s.qw * 32;
         cu_ptr qa0 = at(c, c->g.qa);
         void *m[] = {&jobs, &s.n, &per, &c->nb, &c->slab, &qa0, &c->pq, &c->qcap};
+#ifdef DF_PACKED_EXPERT
+        /* Each packed warp encodes the same run in eight positions. */
+        fire(c, c->k_act32.m, (size_t)per * (size_t)((c->nb + 7) / 8), BXW, m);
+#else
         fire(c, c->k_act32.m, (size_t)per * (size_t)c->nb, BXW, m);
+#endif
 #ifdef DF_ED3   /* the vectors' units, for the tile kernels (k_unit_m): a warp per (vector, 32 positions) */
         {
             const df_job *j = jobs_of(c, s);

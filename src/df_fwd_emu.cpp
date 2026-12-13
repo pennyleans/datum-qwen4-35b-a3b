@@ -163,11 +163,13 @@ template <class... A> static void call(void (*f)(A...), void **p) { call(f, p, s
 #define T2(name) T(name) T(name##_b)
 /* The tensor-core kernels of a prefill pass (name_m). */
 #ifdef DF_PACKED_EXPERT
+#define ACT_M(X) X(k_act32_x8)
 #define EXPERTS(X) X(k_ff_pack) X(k_ffx_iq4_packed) X(k_ffd_qk_packed)
 #else
+#define ACT_M(X) X(k_act32)
 #define EXPERTS(X) X(k_ffx_iq4) X(k_ffd_qk)
 #endif
-#define TENSOR(X) X(k_mv) X(k_mv_q8) X(k_mv_qk) X(k_mv_iq4) X(k_out_res) X(k_out_res_q8) X(k_act32) \
+#define TENSOR(X) X(k_mv) X(k_mv_q8) X(k_mv_qk) X(k_mv_iq4) X(k_out_res) X(k_out_res_q8) ACT_M(X) \
     X(k_up_mix) X(k_up_mix_q6) X(k_ffn_cnt) X(k_ffn_grp) X(k_ffx) X(k_ffd) EXPERTS(X) X(k_ffn_mix) X(k_ffn_mix_q8) TENSOR3(X)
 #ifdef DF_ED3
 #define TENSOR3(X) X(k_unit)
