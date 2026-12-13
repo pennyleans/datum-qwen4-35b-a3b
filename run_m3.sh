@@ -10,7 +10,8 @@
 # usage: sh run_m3.sh [M2OUT] [OUT]    M2OUT is the output directory of run_m2.sh (tiny.gguf, ids.txt)
 # ED=3: the edition 3 draft (host, kernels and emulation built with -DDF_ED3, modules of ptx/e3)
 # With a real model: build as below and run  m3 --ptx ptx/df_fwd.ptx --ids IDS --grid --check avx2 MODEL.gguf [TABLE]
-# PACKED=1 builds the packed CUDA modules in OUT/packed (OUT/packed-e3 for ED=3).
+# Edition 2 uses the bundled packed modules. PACKED=1 rebuilds them with clang
+# in OUT/packed (OUT/packed-e3 for ED=3) and runs extra attention checks.
 # The card tests put the matching m3 beside them. PACKED_DIR points to that directory.
 # PACKED_QSA=1 builds the packed attention value kernels and their matching host in OUT.
 set -eu
@@ -41,8 +42,10 @@ if [ "$packed" = 1 ]; then
     DF_FLAGS="$ef" sh "$here/build_ptx.sh" "$px"
 fi
 if command -v python3 >/dev/null 2>&1; then
-    r=$(python3 "$here/tools/check_ptx.py" "$px/df_fwd.ptx") || { echo "$r"; echo "FAIL: the PTX breaks the law (tools/check_ptx.py)"; exit 1; }
-    echo "$r" | tail -1
+    for module in df_fwd df_fwd80; do
+        r=$(python3 "$here/tools/check_ptx.py" "$px/$module.ptx") || { echo "$r"; echo "FAIL: $module.ptx breaks the law"; exit 1; }
+        echo "$r" | tail -1
+    done
 fi
 cc=${CC:-gcc}; cxx=${CXX:-g++}
 fl="-std=c17 -ffp-contract=off -Wall -Wextra -O2 -DDF_CUDA $ef -I$here/src"

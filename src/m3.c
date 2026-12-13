@@ -183,7 +183,7 @@ int main(int argc, char **argv) {
     if (lout && !lo) { fprintf(stderr, "refused: cannot write %s\n", lout); return 3; }
     printf("backend card, %d layers, n_embd %d, vocab %d, %d prompt tokens\n", m->n_layer, m->n_embd, m->n_vocab, n_tok);
 
-    uint8_t chain[64] = {0}, state[64] = {0}, d[32];
+    uint8_t chain[64] = {0}, state[64] = {0}, d[32], prompt[32] = {0};
     double card_s = 0.0, cpu_s = 0.0, pre_s = 0.0;
     if (first < 0 || first > n_tok || !prefill) first = prefill ? 0 : n_tok;
     for (int i = 0; i < total; i++) {
@@ -218,10 +218,15 @@ int main(int argc, char **argv) {
         if (want) {
             memcpy(chain + 32, lsha + 32 * (size_t)i, 32);
             df_sha256(chain, 64, chain);
+            if (last && i == n_tok - 1) memcpy(prompt, chain, sizeof prompt);
             next = top[i];
             if (i >= n_tok - 1) printf("pos %d token %d -> argmax %d (%.9g)\n", i, (int)t, top[i], (double)top_v[i]);
             if (i >= n_tok - 1) for (int j = 0; j < n_stop; j++) if (next == stop[j]) total = i + 1;
         }
+    }
+    if (last) {
+        df_hex(prompt, 32, hex);
+        printf("prompt digest %s\n", hex);
     }
     df_hex(chain, 32, hex);
     printf("logits digest %s\n", hex);

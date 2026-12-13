@@ -8,8 +8,8 @@
 #   -d  also compute the logits digest with the check driver
 #   -p  print the prompt's token ids and stop (no run)
 # Environment: CC, OUT (work directory), THREADS.
-# For packed CUDA, set PACKED_DIR to OUT/packed from PACKED=1 sh run_m3.sh.
-# This uses up to 1536 positions per pass on the card and needs more memory on long prompts.
+# The bundled CUDA modules use packed edition 2, up to 1536 positions per pass.
+# PACKED_DIR can select a separate build from PACKED=1 sh run_m3.sh.
 # Prints the answer, then the prompt's token count, the ID digests and, with -d, the logits digest.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -65,7 +65,6 @@ n=$(wc -w < "$out/prompt.ids" | tr -d ' ')
 cuda="-DDF_CUDA"
 ptx=$here/ptx/df_fwd.ptx
 if [ -n "$lib" ] && [ -n "${PACKED_DIR:-}" ]; then
-    cuda="$cuda -DDF_PACKED"
     ptx=$PACKED_DIR/df_fwd.ptx
     [ -s "$ptx" ] && [ -s "$PACKED_DIR/df_fwd80.ptx" ] || { echo "missing packed modules in $PACKED_DIR" >&2; exit 2; }
 fi

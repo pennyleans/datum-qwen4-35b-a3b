@@ -6,6 +6,7 @@
 #ifndef DF_CARD_H
 #define DF_CARD_H
 #include "df_model.h"
+#include "df_pack.h"
 #include <stdio.h>
 
 typedef struct df_card df_card;
