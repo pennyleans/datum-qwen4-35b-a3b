@@ -90,7 +90,11 @@ if command -v "$cxx" >/dev/null 2>&1; then
         set -- "$@" "$obj"
     done
     $cxx -std=c++17 -O2 -ffp-contract=off $ef -I"$here/src" -c "$here/src/df_emu.cpp" -o "$out/emu-kern.o"
-    $cxx -std=c++17 -O2 -ffp-contract=off $ef -I"$here/src" "$here/src/df_fwd_emu.cpp" "$@" -lm -o "$out/m3-emu"
+    build_emu() {
+        bin=$1; width=$2; shift 2
+        $cxx -std=c++17 -O2 -ffp-contract=off $ef $width -I"$here/src" "$here/src/df_fwd_emu.cpp" "$@" -lm -o "$bin"
+    }
+    build_emu "$out/m3-emu" "" "$@"
     "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref "$m2/tiny.gguf" > "$out/emu.log" 2>&1 || true
     judge "host emulation" "$out/emu.log"
     for f in 0 1 2 4 7; do
@@ -129,6 +133,16 @@ if command -v "$cxx" >/dev/null 2>&1; then
         judge "host emulation, real widths, --place 0, steps" "$out/emu-wide-place-step.log"
         # the experts' down matrices as K types (the real file's), in both layouts of gate and up
         python3 "$here/tools/make_tiny.py" "$out/wideqk.gguf" 1 wide top8 downqk > /dev/null
+        # With 33 positions the second warp finishes its columns early.
+        # The first warp still needs its rows in every subsequent round.
+        root=; want=
+        awk '{for (i=1; i<=NF; i++) {print $i; if (++n == 33) exit}} END {if (n != 33) exit 1}' "$m2/ids.txt" > "$out/partial.ids"
+        for mg in 1 2; do
+            build_emu "$out/m3-emu-$mg" "-DDF_MG=$mg" "$@"
+            log=$out/emu-mg$mg.log
+            "$out/m3-emu-$mg" --ptx none --ids "$out/partial.ids" --grid --check ref --prefill --batch 33 --tensor 1 "$out/wideqk.gguf" > "$log" 2>&1 || { cat "$log"; exit 1; }
+            judge "host emulation, real widths, 33 positions, DF_MG=$mg" "$log"
+        done
         for pl in 0 1; do
             root=; want=
             "$out/m3-emu" --ptx none --ids "$out/wide-step.ids" --grid --check ref --place $pl "$out/wideqk.gguf" > "$out/emu-wideqk-step-$pl.log" 2>&1 || true

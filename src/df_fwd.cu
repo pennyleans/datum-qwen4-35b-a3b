@@ -2282,7 +2282,7 @@ DEV void tile_m(int ty, const u8 *w0, u64 rb, const float *ws0, int pl, const co
     (ws) ? CF(ws) + (u64)(row0) * (u64)((b)->n_in / 32) : (const float *)0, (int)(b)->pl, C, (b)->n_in, nrow, ncol, m0, s, v, 0, 0, 0)
 /* The same with the tile staged by the block (a kernel whose launch M_OPEN lays out). */
 #define M_TILE_ST(b, w, ws, row0, C, nrow, ncol, ty, v) tile_m(ty, (const u8 *)(w) + (u64)(row0) * (u64)(b)->rb, (u64)(b)->rb, \
-    (ws) ? CF(ws) + (u64)(row0) * (u64)((b)->n_in / 32) : (const float *)0, 0, C, (b)->n_in, nrow, ncol, m0, s, v, 1, t, !live)
+    (ws) ? CF(ws) + (u64)(row0) * (u64)((b)->n_in / 32) : (const float *)0, 0, C, (b)->n_in, nrow, ncol, m0, s, v, 1, t, M_ST_IDLE)
 /* qa0: the code arena of the pass's first slot; pq: the side-by-side codes, qcap bytes of arena per
    slot (32 qcap per group of 32 slots). */
 #define Q_ARGS u64 qa0, const u8 *pq, u64 qcap
@@ -2296,8 +2296,15 @@ DEV void tile_m(int ty, const u8 *w0, u64 rb, const float *ws0, int pl, const co
     if (tw >= per >> 5) return; \
     const int live = pg < ng_, slot0 = 32 * (live ? pg : ng_ - 1), npos = nslot - slot0 < 32 ? nslot - slot0 : 32; (void)live
 
+/* Each warp stages two rows for the whole block. In a narrow build the
+   first group sets the round count, even for warps with no columns left. */
+#if DF_MG < 4
+#define M_ST_ROUNDS M_ROUNDS((pg & ~7) + 1 < ng_ ? 32 : npos)
+#define M_ST_IDLE (!live || 8 * m0 >= npos)
+#else
 #define M_ST_ROUNDS M_ROUNDS(npos)
 #define M_ST_IDLE (!live)
+#endif
 
 /* mv_put for a lane's products v (rows from row0 on): the jobs of its columns' slots and their
    positions first, then the vectors a gate or a decay reads, then the values. */
