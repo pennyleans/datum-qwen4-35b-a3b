@@ -1230,6 +1230,59 @@ DEV void route_body(int t, const df_dev *g, const float *x, const int *np, int g
 }
 KERNEL k_route_group(const df_dev *g, const float *x, const int *np) { route_body(tid(), g, x, np, 1); }
 KERNEL k_route_group_b(const df_dev *g, const float *x, const int *np, SLOT_ARGS) {
+#ifndef DF_ED3
+    /* One warp computes the probabilities once for the position.
+       Rank the rounded probabilities, including ties after rounding. */
+    if (g->n_used == 8 && g->n_expert >= 8) {
+        const int p = tid() >> 5, s = tid() & 31;
+        if (p >= nslot) return;
+        const int n = *AT_I(const int *, np, p);
+        const df_dev *d = AT_I(const df_dev *, g, p);
+        const float *logits = AT_I(const float *, x, p);
+        float m = bits_f32(0xff800000u), acc = 0.0f, e[8];
+        UNROLL_ALL for (int q = 0; q < 8; q++) {
+            const int k = s + 32 * q;
+            e[q] = k < n ? logits[k] : m;
+            if (k < n && e[q] > m) m = e[q];
+        }
+        m = wmax(m, s);
+        UNROLL_ALL for (int q = 0; q < 8; q++) if (s + 32 * q < n) {
+            e[q] = exp1(e[q] - m);
+            acc = acc + e[q];
+        }
+        const float sum = wsum(acc, s);
+        /* Preserve the general route for nonfinite inputs. */
+        if (!(sum > 0.0f)) {
+            for (int j = s; j < per; j += 32) route_body(j, d, logits, AT_I(const int *, np, p), 8);
+            return;
+        }
+        /* Nonnegative binary32 probabilities have the same order as
+           their integer bits. The sentinel -1 sorts below positive zero.
+           The second reduction selects the lowest tied expert index. */
+        int keys[8];
+        UNROLL_ALL for (int q = 0; q < 8; q++) keys[q] = s + 32 * q < n ? __builtin_bit_cast(int, e[q] / sum) : -1;
+        LOOP1 for (int i = 0; i < 8; i++) {
+            int win = -1;
+            UNROLL_ALL for (int q = 0; q < 8; q++) if (keys[q] > win) win = keys[q];
+            UNROLL_ALL for (int h = 16; h; h >>= 1) {
+                const int o = __builtin_bit_cast(int, wget(bits_f32((u32)win), s, s ^ h));
+                if (o > win) win = o;
+            }
+            int k = 256;
+            UNROLL_ALL for (int q = 7; q >= 0; q--) if (keys[q] == win) k = s + 32 * q;
+            UNROLL_ALL for (int h = 16; h; h >>= 1) {
+                const int o = __builtin_bit_cast(int, wget(bits_f32((u32)k), s, s ^ h));
+                if (o < k) k = o;
+            }
+            if (!s) {
+                MI(d->pick)[i] = k;
+                MF(d->pw)[i] = bits_f32((u32)win);
+            }
+            UNROLL_ALL for (int q = 0; q < 8; q++) if (s + 32 * q == k) keys[q] = -1;
+        }
+        return;
+    }
+#endif
     SLOT_OPEN;
     route_body(t, AT(const df_dev *, g), AT(const float *, x), AT(const int *, np), 8);
 }
@@ -3034,13 +3087,33 @@ KERNEL_M k_ffn_cnt_m(const df_dev *g, int *cnt, int *perm, int *grp, int nslot, 
     }
 #endif
     int n = 0, before = 0;
+#ifdef DF_PACKED_EXPERT
+    if (U == 8) {
+#pragma unroll 4
+        for (int b = b0; b < b1; b++) {
+            const v4u *pk = AT_I(const v4u *, g->pick, b);
+            const v4u a = pk[0], v = pk[1];
+            UNROLL_ALL for (int j = 0; j < 4; j++) n += (int)a[j] == e;
+            UNROLL_ALL for (int j = 0; j < 4; j++) n += (int)v[j] == e;
+        }
+    } else
+#endif
     for (int b = b0; b < b1; b++) {
         const int *pk = AT_I(const int *, g->pick, b);
         for (int a = 0; a < U; a++) n += pk[a] == e;
     }
+#ifdef DF_PACKED_EXPERT
+    float scan = (float)n;
+    UNROLL_ALL for (int d = 1; d < 32; d *= 2) {
+        const float v = wget(scan, s, (s - d) & 31);
+        if (s >= d) scan += v;
+    }
+    before = (int)scan - n;
+#else
     const float f = (float)n;
     WALL(f, f);
     for (int i = 0; i < 31; i++) { const int o = (int)WAT(f, f, i); before += o & -(i < s); }   /* every lane takes every WAT */
+#endif
     cnt[NE + 32 * e + s] = before;
     if (s == 31) cnt[e] = before + n;
 }
@@ -3056,6 +3129,18 @@ KERNEL_M k_ffn_grp_m(const df_dev *g, const int *cnt, int *perm, int *grp, int n
         if (e == NE - 1) for (int i = gi + ng; i < gmax; i++) grp[3 * i + 2] = 0;
     }
     int *out = perm + r + cnt[NE + 32 * e + s];
+#ifdef DF_PACKED_EXPERT
+    if (U == 8) {
+#pragma unroll 4
+        for (int b = b0; b < b1; b++) {
+            const v4u *pk = AT_I(const v4u *, g->pick, b);
+            const v4u a = pk[0], v = pk[1];
+            UNROLL_ALL for (int j = 0; j < 4; j++) if ((int)a[j] == e) out[n++] = 8 * b + j;
+            UNROLL_ALL for (int j = 0; j < 4; j++) if ((int)v[j] == e) out[n++] = 8 * b + 4 + j;
+        }
+        return;
+    }
+#endif
     for (int b = b0; b < b1; b++) {
         const int *pk = AT_I(const int *, g->pick, b);
         for (int a = 0; a < U; a++) if (pk[a] == e) out[n++] = b * U + a;
@@ -3082,12 +3167,27 @@ KERNEL_M k_ff_pack_m(const df_dev *g, const df_job *jobs, const int *perm, const
     const v4u *b = (const v4u *)(q + 32 * k);
     const v4u lo = b[0], hi = b[1];
     if (down) {
+#if DF_MG == 4
+        /* The two 256-wide blocks contribute runs k and k + 8.
+           Group the codes, scales and sums by their shared low index. */
+        if (k >= 8) return;
+        u8 *dst = out + ((u64)gi * 8 + k) * 2560;
+        const v4u lo2 = b[16], hi2 = b[17];
+        UNROLL_ALL for (int c = 0; c < 4; c++)
+            ((v4u *)dst)[4 * j + c] = (v4u){lo[c], hi[c], lo2[c], hi2[c]};
+        const int f = 2 * (j & ~1) + (j & 1);
+        UNROLL_ALL for (int h = 0; h < 2; h++) {
+            ((float *)(dst + 2048))[f + 2 * h] = ((const float *)(q + n))[k + 8 * h];
+            ((int *)(dst + 2304))[f + 2 * h] = ((const int *)(q + n + n / 8))[k + 8 * h];
+        }
+#else
         u8 *dst = out + (u64)(t >> 5) * 1280;
         v4u *d = (v4u *)(dst + 32 * j);
         d[0] = (v4u){lo[0], hi[0], lo[1], hi[1]};
         d[1] = (v4u){lo[2], hi[2], lo[3], hi[3]};
         ((float *)(dst + 1024))[j] = ((const float *)(q + n))[k];
         ((int *)(dst + 1152))[j] = ((const int *)(q + n + n / 8))[k];
+#endif
     } else {
         /* Match IQ4 nibble order and place the two runs of stripe k
            in one vector. Scales follow in pairs of columns. */
@@ -3325,20 +3425,24 @@ DEV void down_tile(const df_job *b, u64 row0, const u8 *packed, int nrow, int m0
             const int lo = i1 + i2;
             LOOP1 for (int high = 0; high < 2; high++) {
                 const int j = lo + 4 * high;
+                const u8 *z = packed + 2560 * j;
+                v4u codes[G], scales[G], sums[G];
+                UNROLL_ALL for (int m = 0; m < G; m++) {
+                    const int col = m0 + m, pair = 4 * col + c;
+                    codes[m] = ((const v4u *)z)[32 * col + s];
+                    scales[m] = ((const v4u *)(z + 2048))[pair];
+                    sums[m] = ((const v4u *)(z + 2304))[pair];
+                }
                 UNROLL_ALL for (int h = 0; h < 2; h++) {
-                    const int k = j + 8 * h;
-                    const u8 *z = packed + k * 1280;
                     u32 a[4], xb[G][2];
                     int scale[2], mn[2], sq[G][2];
                     float fx[G][2];
                     UNROLL_ALL for (int m = 0; m < G; m++) {
-                        const int col = m0 + m, pair = 4 * col + c;
-                        const u64 x = ((const pair_bits *)z)[32 * col + s];
-                        xb[m][0] = (u32)x; xb[m][1] = (u32)(x >> 32);
-                        const u64 f = ((const pair_bits *)(z + 1024))[pair];
-                        const u64 q = ((const pair_bits *)(z + 1152))[pair];
-                        fx[m][0] = bits_f32((u32)f); fx[m][1] = bits_f32((u32)(f >> 32));
-                        sq[m][0] = (int)(u32)q; sq[m][1] = (int)(u32)(q >> 32);
+                        UNROLL_ALL for (int t = 0; t < 2; t++) {
+                            xb[m][t] = codes[m][2 * h + t];
+                            fx[m][t] = bits_f32(scales[m][2 * h + t]);
+                            sq[m][t] = (int)sums[m][2 * h + t];
+                        }
                     }
                     UNROLL_ALL for (int r = 0; r < 2; r++) {
                         const down_header *H = &hdr[r][h];

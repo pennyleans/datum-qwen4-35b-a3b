@@ -974,7 +974,12 @@ static void codes(df_card *c, stage_t s) {
         int per = s.qw * 32;
         cu_ptr qa0 = at(c, c->g.qa);
         void *m[] = {&jobs, &s.n, &per, &c->nb, &c->slab, &qa0, &c->pq, &c->qcap};
+#ifdef DF_PACKED_EXPERT
+        /* Each packed warp encodes the same run in eight positions. */
+        fire(c, c->k_act32.m, (size_t)per * (size_t)((c->nb + 7) / 8), BXW, m);
+#else
         fire(c, c->k_act32.m, (size_t)per * (size_t)c->nb, BXW, m);
+#endif
 #ifdef DF_ED3   /* the vectors' units, for the tile kernels (k_unit_m): a warp per (vector, 32 positions) */
         {
             const df_job *j = jobs_of(c, s);
