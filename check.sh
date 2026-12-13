@@ -178,7 +178,8 @@ if [ $# -ge 2 ]; then
         elif [ "$model_logits" = "$(pin model_logits)" ]; then note PASS "real model on the CPU ($be): logits digest $model_logits"
         else note FAIL "real model on the CPU gave $model_logits, pinned $(pin model_logits)"; fi
         if [ "$card" = 1 ] && [ -n "$lib" ]; then
-            "$out/m3" --ptx "$ptx" --ids "$here/fixtures/model.ids" --greedy 27 "$1" "$2" > "$out/model-card.log" 2>&1 || true
+            "$out/m3" --ptx "$ptx" --ids "$here/fixtures/model.ids" --prefill --batch 33 --greedy 27 "$1" "$2" > "$out/model-card.log" 2>&1 ||
+                note FAIL "real model on the card failed (log: $out/model-card.log)"
             model_card=$(awk '/^logits digest/ {print $3}' "$out/model-card.log")
             [ -n "$device" ] || device=$(awk '/^device / {sub(/^device /, ""); sub(/, ptx .*/, ""); print; exit}' "$out/model-card.log" | tr -d '"\\')
             if [ -n "$model_card" ] && [ "$model_card" = "$model_logits" ] && [ -z "$(pin model_logits)" ]; then

@@ -12,6 +12,7 @@
 # With a real model: build as below and run  m3 --ptx ptx/df_fwd.ptx --ids IDS --grid --check avx2 MODEL.gguf [TABLE]
 # Edition 2 uses the bundled packed modules. PACKED=1 rebuilds them with clang
 # in OUT/packed (OUT/packed-e3 for ED=3) and runs extra attention checks.
+# WIDE=1 also runs these checks on bundled edition 2 without a PTX rebuild.
 # The card tests put the matching m3 beside them. PACKED_DIR points to that directory.
 # PACKED_QSA=1 builds the packed attention value kernels and their matching host in OUT.
 set -eu
@@ -28,10 +29,14 @@ if [ "${PACKED:-0}" = 1 ]; then
     packed=1
     option=-DDF_PACKED
 fi
-if [ "$packed" = 1 ]; then
+test_packed=$packed
+if [ "$ed" = 2 ] && [ "${WIDE:-0}" = 1 ]; then test_packed=1; fi
+if [ "$test_packed" = 1 ]; then
     # At 68 tokens selection starts. Through 71 the open pool has every possible length.
     python3 "$here/tools/make_tiny.py" "$out/top64.gguf" 1 top64 > /dev/null
     awk '{for (i=1; i<=NF; i++) {print $i; if (++n == 71) exit}} END {if (n != 71) exit 1}' "$m2/ids.txt" > "$out/top64.ids"
+fi
+if [ "$packed" = 1 ]; then
     ef="$ef $option"
     px=$out/ptx-packed
     if [ "$option" = -DDF_PACKED ]; then
@@ -120,7 +125,7 @@ if command -v "$cxx" >/dev/null 2>&1; then
             done
         done
     fi
-    if [ "$packed" = 1 ]; then check_packed emu "$out/m3-emu" none; fi
+    if [ "$test_packed" = 1 ]; then check_packed emu "$out/m3-emu" none; fi
     # WIDE=1: also a model with the real widths (2048 wide, 16 heads of 256 on 2 key heads) that keeps
     # 8 cells, so a short prompt reaches what the small model's shape does not (about 2 minutes)
     if [ "${WIDE:-0}" = 1 ]; then
@@ -165,7 +170,7 @@ if [ "$card" = 1 ]; then
     m3=$out/m3
     if [ "$option" = -DDF_PACKED ]; then m3=$px/m3; fi
     $cc $fl $src -ldl -lm -o "$m3"
-    if [ "$packed" = 1 ]; then check_packed card "$m3" "$px/df_fwd.ptx"; fi
+    if [ "$test_packed" = 1 ]; then check_packed card "$m3" "$px/df_fwd.ptx"; fi
     "$m3" --ptx "$px/df_fwd.ptx" --ids "$m2/ids.txt" --grid --check ref "$m2/tiny.gguf" > "$out/card.log" 2>&1 || true
     judge "card" "$out/card.log"
     grep -E "^device|^card time|^launches" "$out/card.log"
@@ -183,7 +188,7 @@ if [ "$card" = 1 ]; then
     echo "PASS: graph path equals the CPU pass on the logits of every position; logits digest $d"
     grep -E "^card time|^launches|^graph" "$out/graph.log"
 else
-    if [ "$packed" = 1 ] && ! command -v "$cxx" >/dev/null 2>&1; then
+    if [ "$test_packed" = 1 ] && ! command -v "$cxx" >/dev/null 2>&1; then
         echo "FAIL: packed attention needs a card or a C++ compiler for emulation"
         exit 1
     fi
