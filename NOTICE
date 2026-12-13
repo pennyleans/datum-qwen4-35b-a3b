@@ -1,0 +1,6 @@
+Datum
+Copyright 2026 i64 systems
+https://github.com/pennyleans/datum-qwen4-35b-a3b
+
+The Qwen4-35B-A3B weights and fixture slices retain the upstream Apache License 2.0.
+See THIRD-PARTY.md for the llama.cpp attribution and MIT license.
