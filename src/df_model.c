@@ -1,0 +1,814 @@
+/* Qwen4 (qwen4exp) forward pass under the arithmetic law. See df_model.h, GRAPH.md, LAW.md.
+ * Every reduction here is one of: the L-4 reduction (32 stripes and a fixed tree: K->matvec,
+ * K->dot, K->sum, K->sumsq, and the attention value sum), or an explicit left-to-right loop over
+ * a small fixed count (hyper streams, conv taps, pooled keys, indexer heads, experts used).
+ * Build with contraction off. */
+#include "df_model.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---------- load ---------- */
+
+typedef struct { df_model *m; char *err; int cap; int bad; float **own; int n_own; } ld_t;
+
+static void fail(ld_t *l, const char *fmt, const char *a) {
+    if (!l->bad) snprintf(l->err, (size_t)l->cap, fmt, a);
+    l->bad = 1;
+}
+static const df_tensor *opt(ld_t *l, const char *fmt, int il) {
+    char name[96];
+    snprintf(name, sizeof name, fmt, il);
+    return df_gguf_tensor(l->m->g, name);
+}
+/* A matrix used through matvec: rows of n_in, n_out rows in all (higher dims folded into rows). */
+static const df_tensor *mat(ld_t *l, const char *fmt, int il, int64_t n_in, int64_t n_out) {
+    char name[96];
+    snprintf(name, sizeof name, fmt, il);
+    const df_tensor *t = df_gguf_tensor(l->m->g, name);
+    if (!t) { fail(l, "missing tensor %s", name); return NULL; }
+    if (t->ne[0] != n_in || t->ne[1] * t->ne[2] * t->ne[3] != n_out || !df_row_bytes(t->type, (int)n_in)) {
+        fail(l, "tensor %s: shape or type outside the law", name); return NULL;
+    }
+    return t;
+}
+/* A small tensor decoded whole to binary32. */
+static const float *vec(ld_t *l, const char *fmt, int il, int64_t n) {
+    char name[96];
+    snprintf(name, sizeof name, fmt, il);
+    const df_tensor *t = df_gguf_tensor(l->m->g, name);
+    if (!t) { fail(l, "missing tensor %s", name); return NULL; }
+    int64_t tot = t->ne[0] * t->ne[1] * t->ne[2] * t->ne[3];
+    if (tot != n || !(t->type == DF_F32 || t->type == DF_F16 || t->type == DF_BF16)) {
+        fail(l, "tensor %s: shape or type outside the law", name); return NULL;
+    }
+    float *w = (float *)malloc(sizeof(float) * (size_t)n);
+    df_row_decode(t->type, t->data, (int)n, w);
+    for (int64_t i = 0; i < n; i++) if (!(w[i] - w[i] == 0.0f)) { fail(l, "tensor %s: non-finite value", name); break; }
+    df_model *m = l->m; (void)m;
+    l->own = (float **)realloc(l->own, sizeof *l->own * (size_t)(l->n_own + 1));
+    l->own[l->n_own++] = w;
+    return w;
+}
+static uint64_t key_u(ld_t *l, const char *key, int required, uint64_t dflt) {
+    uint64_t v;
+    if (df_gguf_u64(l->m->g, key, &v)) { if (required) fail(l, "missing key %s", key); return dflt; }
+    return v;
+}
+
+
+df_model *df_model_load(const char **paths, int n_paths, char *err, int cap) {
+    df_gguf *g = NULL;
+    for (int i = 0; i < n_paths; i++) {
+        df_gguf *n = df_gguf_open(g, paths[i], err, cap);
+        if (!n) { df_gguf_close(g); return NULL; }
+        g = n;
+    }
+    df_model *m = (df_model *)calloc(1, sizeof *m);
+    m->g = g;
+    ld_t l = {m, err, cap, 0, NULL, 0};
+    const char *arch; size_t an;
+    if (df_gguf_str(g, "general.architecture", &arch, &an) || an != 8 || memcmp(arch, "qwen4exp", 8) != 0)
+        fail(&l, "%s: architecture is not qwen4exp", paths[0]);
+
+    int n_all = (int)key_u(&l, "qwen4exp.block_count", 1, 0);
+    int n_mtp = (int)key_u(&l, "qwen4exp.nextn_predict_layers", 0, 0);
+    m->n_layer = n_all - n_mtp;
+    m->n_embd = (int)key_u(&l, "qwen4exp.embedding_length", 1, 0);
+    m->hc = (int)key_u(&l, "qwen4exp.hyper_connection.count", 1, 0);
+    m->hc_lr = (int)key_u(&l, "qwen4exp.hyper_connection.low_rank", 1, 0);
+    m->n_head = (int)key_u(&l, "qwen4exp.attention.head_count", 1, 0);
+    m->n_head_kv = (int)key_u(&l, "qwen4exp.attention.head_count_kv", 1, 0);
+    m->head_dim = (int)key_u(&l, "qwen4exp.attention.key_length", 1, 0);
+    m->n_expert = (int)key_u(&l, "qwen4exp.expert_count", 1, 0);
+    m->n_used = (int)key_u(&l, "qwen4exp.expert_used_count", 1, 0);
+    m->n_ff_exp = (int)key_u(&l, "qwen4exp.expert_feed_forward_length", 1, 0);
+    m->n_ff_shexp = (int)key_u(&l, "qwen4exp.expert_shared_feed_forward_length", 1, 0);
+    m->idx_heads = (int)key_u(&l, "qwen4exp.attention.indexer.head_count", 1, 0);
+    m->idx_dim = (int)key_u(&l, "qwen4exp.attention.indexer.key_length", 1, 0);
+    m->idx_top_k = (int)key_u(&l, "qwen4exp.attention.indexer.top_k", 1, 0);
+    m->ssm_conv_k = (int)key_u(&l, "qwen4exp.ssm.conv_kernel", 1, 0);
+    m->ssm_state = (int)key_u(&l, "qwen4exp.ssm.state_size", 1, 0);
+    m->ssm_k_heads = (int)key_u(&l, "qwen4exp.ssm.group_count", 1, 0);
+    m->ssm_v_heads = (int)key_u(&l, "qwen4exp.ssm.time_step_rank", 1, 0);
+    m->n_rot = (int)key_u(&l, "qwen4exp.rope.dimension_count", 1, 0);
+    if (df_gguf_f32(g, "qwen4exp.attention.layer_norm_rms_epsilon", &m->eps)) fail(&l, "missing key %s", "layer_norm_rms_epsilon");
+    m->expert_scale = 0.0f;
+    df_gguf_f32(g, "qwen4exp.expert_weights_scale", &m->expert_scale);
+    float att_scale = 0.0f;
+    if (!df_gguf_f32(g, "qwen4exp.attention.scale", &att_scale) && att_scale != 0.0f) fail(&l, "%s is set: outside the law", "attention.scale");
+    if (l.bad || m->n_layer <= 0 || m->n_layer > DF_MAX_LAYER) { fail(&l, "%s: bad header", paths[0]); goto out; }
+    if (m->n_used < 1 || m->n_used > m->n_expert || m->n_used > 64) { fail(&l, "%s: expert_used_count outside 1 .. min(expert_count, 64)", paths[0]); goto out; }
+    m->kq_scale = 1.0f / sqrtf((float)m->head_dim);
+
+    /* RoPE: the frequency ratio is the correctly rounded value of freq_base^(-2/n_rot). One
+     * pair of constants is pinned; any other file is refused until its value is pinned too. */
+    {
+        float fb = 0.0f;
+        int et; uint64_t cnt; const uint8_t *p;
+        df_gguf_f32(g, "qwen4exp.rope.freq_base", &fb);
+        if (fb == 10000000.0f && m->n_rot == 64) m->theta_scale = 0x1.356656p-1f;
+        else fail(&l, "%s: rope constants not pinned", paths[0]);
+        /* text positions feed the t, y and x sections alike; the z section must be empty */
+        if (df_gguf_arr(g, "qwen4exp.rope.dimension_sections", &et, &cnt, &p) || cnt < 4 ||
+            df_gguf_arr_u64(et, p, 3) != 0 ||
+            df_gguf_arr_u64(et, p, 0) + df_gguf_arr_u64(et, p, 1) + df_gguf_arr_u64(et, p, 2) != (uint64_t)m->n_rot / 2 ||
+            3 * df_gguf_arr_u64(et, p, 0) < (uint64_t)m->n_rot / 2 || 3 * df_gguf_arr_u64(et, p, 1) < (uint64_t)m->n_rot / 2 - 1 ||
+            3 * df_gguf_arr_u64(et, p, 2) < (uint64_t)m->n_rot / 2 - 2)
+            fail(&l, "%s: rope sections outside the law", paths[0]);
+    }
+    /* layer kinds */
+    {
+        int et; uint64_t cnt; const uint8_t *p;
+        if (!df_gguf_arr(g, "qwen4exp.attention.recurrent_layers", &et, &cnt, &p)) {
+            for (int il = 0; il < m->n_layer; il++) m->recr[il] = (uint64_t)il < cnt && df_gguf_arr_u64(et, p, (uint64_t)il) != 0;
+        } else {
+            uint64_t iv = key_u(&l, "qwen4exp.full_attention_interval", 0, 4);
+            if (!iv) { fail(&l, "%s: full_attention_interval is 0", paths[0]); goto out; }
+            for (int il = 0; il < m->n_layer; il++) m->recr[il] = (uint64_t)(il + 1) % iv != 0;
+        }
+        m->kpool = 0;
+        if (!df_gguf_arr(g, "qwen4exp.attention.compress_ratios", &et, &cnt, &p)) {
+            for (int il = 0; il < m->n_layer && (uint64_t)il < cnt; il++) {
+                int r = (int)df_gguf_arr_u64(et, p, (uint64_t)il);
+                if (m->recr[il] ? r != 0 : (r < 2 || (m->kpool && r != m->kpool))) fail(&l, "%s: compress ratios outside the law", paths[0]);
+                if (r) m->kpool = r;
+            }
+        }
+        if (m->kpool < 2 || m->idx_top_k % m->kpool) fail(&l, "%s: compress ratio outside the law", paths[0]);
+    }
+    /* PLE */
+    {
+        int et; uint64_t cnt; const uint8_t *p;
+        m->ple_layer = -1;
+        if (!df_gguf_arr(g, "qwen4exp.ple.layers", &et, &cnt, &p) && cnt > 0) {
+            if (cnt != 1) fail(&l, "%s: more than one PLE layer", paths[0]);
+            m->ple_layer = (int)df_gguf_arr_u64(et, p, 0);
+            m->ple_ngram = (int)key_u(&l, "qwen4exp.ple.ngram_size", 1, 0);
+            m->ple_per_gram = (int)key_u(&l, "qwen4exp.ple.heads_per_ngram", 1, 0);
+            m->ple_kern = (int)key_u(&l, "qwen4exp.ple.conv_kernel", 1, 0);
+            m->ple_eos = (int64_t)key_u(&l, "qwen4exp.ple.eos_token_id", 1, 0);
+            m->ple_head_dim = (int)key_u(&l, "qwen4exp.embedding_length_per_layer_input", 1, 0);
+            m->ple_heads = (m->ple_ngram - 1) * m->ple_per_gram;
+            if (m->ple_ngram < 2 || m->ple_ngram > 8 || m->ple_heads < 1 || m->ple_heads > DF_MAX_PLE_HEADS ||
+                m->ple_heads * m->ple_head_dim != m->n_embd || m->ple_layer < 0 || m->ple_layer >= m->n_layer || !m->recr[m->ple_layer])
+                fail(&l, "%s: PLE constants outside the law", paths[0]);
+            else {
+                if (df_gguf_arr(g, "qwen4exp.ple.layer_multipliers", &et, &cnt, &p) || cnt < (uint64_t)m->ple_ngram) fail(&l, "missing key %s", "ple.layer_multipliers");
+                else for (int i = 0; i < m->ple_ngram; i++) m->ple_mult[i] = df_gguf_arr_u64(et, p, (uint64_t)i);
+                if (df_gguf_arr(g, "qwen4exp.ple.head_offsets", &et, &cnt, &p) || cnt < (uint64_t)m->ple_heads) fail(&l, "missing key %s", "ple.head_offsets");
+                else for (int i = 0; i < m->ple_heads; i++) m->ple_off[i] = (uint32_t)df_gguf_arr_u64(et, p, (uint64_t)i);
+                if (df_gguf_arr(g, "qwen4exp.ple.head_vocab_sizes", &et, &cnt, &p) || cnt < (uint64_t)m->ple_heads) fail(&l, "missing key %s", "ple.head_vocab_sizes");
+                else for (int i = 0; i < m->ple_heads; i++) m->ple_vocab[i] = (uint32_t)df_gguf_arr_u64(et, p, (uint64_t)i);
+            }
+        }
+    }
+    if (l.bad) goto out;
+
+    int E = m->n_embd, hc = m->hc, hcd = hc * E, lr = m->hc_lr;
+    m->tok_embd = opt(&l, "token_embd.weight", 0);
+    if (!m->tok_embd || m->tok_embd->ne[0] != E || !df_row_bytes(m->tok_embd->type, E)) { fail(&l, "tensor %s outside the law", "token_embd.weight"); goto out; }
+    m->n_vocab = (int)m->tok_embd->ne[1];
+    m->output = opt(&l, "output.weight", 0);
+    if (!m->output) m->output = m->tok_embd;
+    else if (m->output->ne[0] != E || m->output->ne[1] != m->n_vocab || !df_row_bytes(m->output->type, E)) fail(&l, "tensor %s outside the law", "output.weight");
+    m->head_norm = vec(&l, "output_hc_norm.weight", 0, hcd);
+    m->head_down = mat(&l, "output_hc_down.weight", 0, hcd, lr);
+    m->head_up = mat(&l, "output_hc_up.weight", 0, lr, hcd);
+    if (m->ple_layer >= 0) {
+        m->ple_table = opt(&l, "per_layer_token_embd.weight", 0);
+        if (!m->ple_table || m->ple_table->ne[0] != m->ple_head_dim || !df_row_bytes(m->ple_table->type, m->ple_head_dim))
+            fail(&l, "tensor %s missing or outside the law (pass the PLE table file)", "per_layer_token_embd.weight");
+        else for (int h = 0; h < m->ple_heads; h++)
+            if ((int64_t)m->ple_off[h] + m->ple_vocab[h] > m->ple_table->ne[1] || m->ple_vocab[h] == 0) fail(&l, "%s: PLE head range past the table", paths[0]);
+        if (opt(&l, "per_layer_token_embd.scale", 0)) fail(&l, "%s: scaled PLE table is outside the law", paths[0]);
+    }
+    static const char *blk[2] = {"attn", "ffn"};
+    for (int il = 0; il < m->n_layer && !l.bad; il++) {
+        df_layer *y = &m->L[il];
+        char f[96];
+        for (int b = 0; b < 2; b++) {
+            snprintf(f, sizeof f, "blk.%%d.hc_%s_norm.weight", blk[b]); y->hc_norm[b] = vec(&l, f, il, hcd);
+            snprintf(f, sizeof f, "blk.%%d.hc_%s_up.weight", blk[b]); y->hc_up[b] = mat(&l, f, il, lr, hcd);
+            snprintf(f, sizeof f, "blk.%%d.hc_%s_down_inject.weight", blk[b]);
+            if (opt(&l, f, il)) y->hc_down_inject[b] = mat(&l, f, il, hcd, lr + hc);
+            else {
+                snprintf(f, sizeof f, "blk.%%d.hc_%s_down.weight", blk[b]); y->hc_down[b] = mat(&l, f, il, hcd, lr);
+                snprintf(f, sizeof f, "blk.%%d.hc_%s_inject.weight", blk[b]); y->hc_inject[b] = mat(&l, f, il, hcd, hc);
+            }
+        }
+        if (!m->recr[il]) {
+            int hd = m->head_dim;
+            y->wq = mat(&l, "blk.%d.attn_q.weight", il, E, 2 * hd * m->n_head);
+            y->wk = mat(&l, "blk.%d.attn_k.weight", il, E, hd * m->n_head_kv);
+            y->wv = mat(&l, "blk.%d.attn_v.weight", il, E, hd * m->n_head_kv);
+            y->wo = mat(&l, "blk.%d.attn_output.weight", il, hd * m->n_head, E);
+            y->q_norm = vec(&l, "blk.%d.attn_q_norm.weight", il, hd);
+            y->k_norm = vec(&l, "blk.%d.attn_k_norm.weight", il, hd);
+            y->idx_q = mat(&l, "blk.%d.indexer.q_proj.weight", il, E, m->idx_heads * m->idx_dim);
+            y->idx_k = mat(&l, "blk.%d.indexer.k_proj.weight", il, E, m->idx_dim);
+            y->idx_q_norm = vec(&l, "blk.%d.indexer.q_norm.weight", il, m->idx_dim);
+            y->idx_k_norm = vec(&l, "blk.%d.indexer.k_norm.weight", il, m->idx_dim);
+        } else {
+            int S = m->ssm_state, kd = S * m->ssm_k_heads, vd = S * m->ssm_v_heads, cd = 2 * kd + vd;
+            if (opt(&l, "blk.%d.attn_qkv_gate.weight", il)) y->wqkv_z = mat(&l, "blk.%d.attn_qkv_gate.weight", il, E, cd + vd);
+            else {
+                y->wqkv = mat(&l, "blk.%d.attn_qkv.weight", il, E, cd);
+                y->wqkv_gate = mat(&l, "blk.%d.attn_gate.weight", il, E, vd);
+            }
+            if (opt(&l, "blk.%d.ssm_beta_alpha.weight", il)) y->ssm_ba = mat(&l, "blk.%d.ssm_beta_alpha.weight", il, E, 2 * m->ssm_v_heads);
+            else {
+                y->ssm_beta = mat(&l, "blk.%d.ssm_beta.weight", il, E, m->ssm_v_heads);
+                y->ssm_alpha = mat(&l, "blk.%d.ssm_alpha.weight", il, E, m->ssm_v_heads);
+            }
+            y->ssm_conv = vec(&l, "blk.%d.ssm_conv1d.weight", il, (int64_t)m->ssm_conv_k * cd);
+            y->ssm_dt = vec(&l, "blk.%d.ssm_dt.bias", il, m->ssm_v_heads);
+            y->ssm_a = vec(&l, "blk.%d.ssm_a", il, m->ssm_v_heads);
+            y->ssm_norm = vec(&l, "blk.%d.ssm_norm.weight", il, S);
+            y->ssm_out = mat(&l, "blk.%d.ssm_out.weight", il, vd, E);
+        }
+        if (il == m->ple_layer) {
+            y->ple_key = mat(&l, "blk.%d.ple_key.weight", il, E, hcd);
+            y->ple_value = mat(&l, "blk.%d.ple_value.weight", il, E, E);
+            y->ple_norm_key = vec(&l, "blk.%d.ple_norm_key.weight", il, hcd);
+            y->ple_norm_query = vec(&l, "blk.%d.ple_norm_query.weight", il, hcd);
+            y->ple_norm_conv = vec(&l, "blk.%d.ple_norm_conv.weight", il, hcd);
+            y->ple_conv = vec(&l, "blk.%d.ple_conv1d.weight", il, (int64_t)m->ple_kern * hcd);
+        }
+        y->gate_inp = mat(&l, "blk.%d.ffn_gate_inp.weight", il, E, m->n_expert);
+        y->down_exps = mat(&l, "blk.%d.ffn_down_exps.weight", il, m->n_ff_exp, (int64_t)E * m->n_expert);
+        if (opt(&l, "blk.%d.ffn_gate_up_exps.weight", il)) y->gate_up_exps = mat(&l, "blk.%d.ffn_gate_up_exps.weight", il, E, (int64_t)2 * m->n_ff_exp * m->n_expert);
+        else {
+            y->gate_exps = mat(&l, "blk.%d.ffn_gate_exps.weight", il, E, (int64_t)m->n_ff_exp * m->n_expert);
+            y->up_exps = mat(&l, "blk.%d.ffn_up_exps.weight", il, E, (int64_t)m->n_ff_exp * m->n_expert);
+        }
+        y->gate_inp_shexp = mat(&l, "blk.%d.ffn_gate_inp_shexp.weight", il, E, 1);
+        y->gate_shexp = mat(&l, "blk.%d.ffn_gate_shexp.weight", il, E, m->n_ff_shexp);
+        y->up_shexp = mat(&l, "blk.%d.ffn_up_shexp.weight", il, E, m->n_ff_shexp);
+        y->down_shexp = mat(&l, "blk.%d.ffn_down_shexp.weight", il, m->n_ff_shexp, E);
+    }
+out:
+    m->own = l.own; m->n_own = l.n_own;
+    if (l.bad) { df_model_free(m); return NULL; }
+    return m;
+}
+
+void df_model_free(df_model *m) {
+    if (!m) return;
+    for (int i = 0; i < m->n_own; i++) free(m->own[i]);
+    free(m->own);
+    df_gguf_close(m->g);
+    free(m);
+}
+
+/* ---------- context ---------- */
+
+struct df_ctx {
+    const df_model *m;
+    const df_kernels *K;
+    int n_ctx, pos, threads, bad;
+#ifndef DF_INFERENCE
+    int ed1;                      /* 1 = edition 1 of L-5 (float form on coded weights); not a law run */
+    df_tap_fn tap; void *tap_user;
+#endif
+    int32_t *tok;                 /* tokens fed so far */
+    float *res;                   /* [hc][n_embd] residual streams */
+    float *kc[DF_MAX_LAYER];      /* QSA: K cache [cell][n_head_kv][head_dim] */
+    float *vc[DF_MAX_LAYER];      /* QSA: V cache */
+    float *ir[DF_MAX_LAYER];      /* QSA: raw indexer key [cell][idx_dim] */
+    float *ip[DF_MAX_LAYER];      /* QSA: pooled indexer key [pool][idx_dim] */
+    float *cs[DF_MAX_LAYER];      /* linear: conv history [ssm_conv_k - 1][conv_dim], oldest first */
+    float *st[DF_MAX_LAYER];      /* linear: state [v_head][S][S] */
+    float *ph;                    /* PLE conv history [(kern - 1) * ngram][hc_dim], oldest first */
+    float *rc, *rs;               /* RoPE cos, sin for the current position [n_rot / 2] */
+    float *t0, *t1, *t2, *t3;     /* scratch */
+    float *sel_k, *sel_v, *att;   /* gathered rows and attention weights */
+    float *vp;                    /* 32 stripes of the attention value sum [32][head_dim] */
+    int32_t *cells, *pick;
+    float *score;
+};
+
+static void *zalloc(size_t n, size_t sz) { void *p = calloc(n ? n : 1, sz); if (!p) { fprintf(stderr, "Datum: out of memory\n"); exit(3); } return p; }
+
+df_ctx *df_ctx_new(const df_model *m, const df_kernels *k, int n_ctx, int threads) {
+    df_ctx *c = (df_ctx *)zalloc(1, sizeof *c);
+    int E = m->n_embd, hcd = m->hc * E, hd = m->head_dim;
+    c->m = m; c->K = k; c->n_ctx = n_ctx; c->threads = threads;
+    c->tok = (int32_t *)zalloc((size_t)n_ctx, sizeof(int32_t));
+    c->res = (float *)zalloc((size_t)hcd, sizeof(float));
+    int S = m->ssm_state, cd = 2 * S * m->ssm_k_heads + S * m->ssm_v_heads;
+    for (int il = 0; il < m->n_layer; il++) {
+        if (!m->recr[il]) {
+            c->kc[il] = (float *)zalloc((size_t)n_ctx * (size_t)(m->n_head_kv * hd), sizeof(float));
+            c->vc[il] = (float *)zalloc((size_t)n_ctx * (size_t)(m->n_head_kv * hd), sizeof(float));
+            c->ir[il] = (float *)zalloc((size_t)n_ctx * (size_t)m->idx_dim, sizeof(float));
+            c->ip[il] = (float *)zalloc((size_t)(n_ctx / m->kpool + 1) * (size_t)m->idx_dim, sizeof(float));
+        } else {
+            c->cs[il] = (float *)zalloc((size_t)(m->ssm_conv_k - 1) * (size_t)cd, sizeof(float));
+            c->st[il] = (float *)zalloc((size_t)m->ssm_v_heads * (size_t)S * (size_t)S, sizeof(float));
+        }
+    }
+    if (m->ple_layer >= 0) c->ph = (float *)zalloc((size_t)((m->ple_kern - 1) * m->ple_ngram) * (size_t)hcd, sizeof(float));
+    c->rc = (float *)zalloc((size_t)m->n_rot / 2, sizeof(float));
+    c->rs = (float *)zalloc((size_t)m->n_rot / 2, sizeof(float));
+    /* scratch: every use is below the sum of the widest vectors of the step */
+    size_t big = (size_t)hcd * 2 + (size_t)cd * 2 + (size_t)m->n_head * (size_t)hd * 2 + (size_t)m->n_expert * 2
+               + (size_t)(m->n_ff_exp + m->n_ff_shexp) * 4 + (size_t)(m->hc_lr + m->hc) + 4096;
+    c->t0 = (float *)zalloc(big, sizeof(float)); c->t1 = (float *)zalloc(big, sizeof(float));
+    c->t2 = (float *)zalloc(big, sizeof(float)); c->t3 = (float *)zalloc(big, sizeof(float));
+    int max_sel = m->idx_top_k + m->kpool;
+    c->sel_k = (float *)zalloc((size_t)max_sel * (size_t)hd, sizeof(float));
+    c->sel_v = (float *)zalloc((size_t)max_sel * (size_t)hd, sizeof(float));
+    c->att = (float *)zalloc((size_t)max_sel * 2, sizeof(float));
+    c->vp = (float *)zalloc(32 * (size_t)hd, sizeof(float));
+    c->cells = (int32_t *)zalloc((size_t)max_sel, sizeof(int32_t));
+    c->pick = (int32_t *)zalloc((size_t)(m->idx_top_k / m->kpool + 1), sizeof(int32_t));
+    c->score = (float *)zalloc((size_t)(n_ctx / m->kpool + 1), sizeof(float));
+    return c;
+}
+
+void df_ctx_free(df_ctx *c) {
+    if (!c) return;
+    for (int il = 0; il < DF_MAX_LAYER; il++) { free(c->kc[il]); free(c->vc[il]); free(c->ir[il]); free(c->ip[il]); free(c->cs[il]); free(c->st[il]); }
+    free(c->tok); free(c->res); free(c->ph); free(c->rc); free(c->rs);
+    free(c->t0); free(c->t1); free(c->t2); free(c->t3);
+    free(c->sel_k); free(c->sel_v); free(c->att); free(c->vp); free(c->cells); free(c->pick); free(c->score); free(c);
+}
+int df_ctx_pos(const df_ctx *c) { return c->pos; }
+#ifdef DF_INFERENCE
+#define TAP(name, il, x, n) ((void)sizeof(il))
+#else
+void df_ctx_tap(df_ctx *c, df_tap_fn fn, void *user) { c->tap = fn; c->tap_user = user; }
+void df_ctx_edition1(df_ctx *c, int on) { c->ed1 = on; }
+#define TAP(name, il, x, n) do { if (c->tap) c->tap(c->tap_user, name, il, x, n); } while (0)
+#endif
+
+/* ---------- pieces ---------- */
+
+/* y = W x, rows split across threads. Each output is its own reduction, so the split is free.
+ * A coded tensor takes the exact form of L-5: codes once, then every row against them. */
+static void mv_plain(const df_ctx *c, const df_tensor *w, size_t row0, int n_in, int n_out, const float *x, float *y);
+static void mv(const df_ctx *c, const df_tensor *w, size_t row0, int n_in, int n_out, const float *x, float *y) {
+    int coded = df_int_covers(w->type, n_in);
+#ifndef DF_INFERENCE
+    if (c->ed1) coded = 0;
+#endif
+    if (!coded) { mv_plain(c, w, row0, n_in, n_out, x, y); return; }
+    df_act32 a; size_t rb = df_row_bytes(w->type, n_in); const uint8_t *base = w->data + row0 * rb;
+    a.n = n_in;
+    a.q = (int8_t *)zalloc((size_t)n_in, 1); a.d = (float *)zalloc((size_t)(n_in / 32), sizeof(float));
+    a.sub = (int32_t *)zalloc((size_t)(n_in / 32), sizeof(int32_t));
+    c->K->act32(x, &a);
+    int nc = (n_out + 31) / 32, i;     /* index declared outside: MSVC's OpenMP 2.0 wants that form */
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static) num_threads(c->threads) if (c->threads > 1 && (long)n_in * n_out >= 200000)
+#endif
+    for (i = 0; i < nc; i++) {
+        int r0 = i * 32, nr = n_out - r0 < 32 ? n_out - r0 : 32;
+        c->K->int_matvec(w->type, base + (size_t)r0 * rb, n_in, nr, &a, y + r0);
+    }
+    free(a.q); free(a.d); free(a.sub);
+}
+static void mv_plain(const df_ctx *c, const df_tensor *w, size_t row0, int n_in, int n_out, const float *x, float *y) {
+    size_t rb = df_row_bytes(w->type, n_in);
+    const uint8_t *base = w->data + row0 * rb;
+    int chunk = 32;
+#ifdef _OPENMP
+    if (c->threads > 1 && (long)n_in * n_out >= 200000) {
+        int nc = (n_out + chunk - 1) / chunk, i;   /* index declared outside: MSVC's OpenMP 2.0 wants that form */
+        #pragma omp parallel for schedule(static) num_threads(c->threads)
+        for (i = 0; i < nc; i++) {
+            int r0 = i * chunk, nr = n_out - r0 < chunk ? n_out - r0 : chunk;
+            c->K->matvec(w->type, base + (size_t)r0 * rb, n_in, nr, x, y + r0);
+        }
+        return;
+    }
+#endif
+    (void)chunk;
+    c->K->matvec(w->type, base, n_in, n_out, x, y);
+}
+static void mvf(const df_ctx *c, const float *w, int n_in, int n_out, const float *x, float *y) {
+    c->K->matvec(DF_F32, w, n_in, n_out, x, y);
+}
+
+
+/* RoPE table for one position: a chain of binary32 products for the angle, then L-6 sin/cos. */
+int df_rope_table(const df_model *m, int pos, float *rc, float *rs) {
+    float th = (float)pos;
+    for (int i = 0; i < m->n_rot / 2; i++) {
+        if (df_sincos(th, &rs[i], &rc[i])) return 1;
+        th = th * m->theta_scale;
+    }
+    return 0;
+}
+static int rope_table(df_ctx *c, int pos) { return df_rope_table(c->m, pos, c->rc, c->rs); }
+static void rope(const df_ctx *c, float *v) {
+    int h = c->m->n_rot / 2;
+    for (int i = 0; i < h; i++) {
+        float x0 = v[i], x1 = v[i + h];
+        v[i] = x0 * c->rc[i] - x1 * c->rs[i];
+        v[i + h] = x0 * c->rs[i] + x1 * c->rc[i];
+    }
+}
+
+/* Hyper-connection mixer. Leaves the normalized streams in xn. */
+static void hc_mix(df_ctx *c, const float *w_norm, const df_tensor *down_inject, const df_tensor *down,
+                   const df_tensor *inj, const df_tensor *up, float *xn, float *mixed, float *inject, int il) {
+    const df_model *m = c->m;
+    int E = m->n_embd, hc = m->hc, hcd = hc * E, lr = m->hc_lr;
+    float inv = 1.0f / (float)hc;
+    float *lo = c->t0, *gate = c->t1;
+    for (int s = 0; s < hc; s++) c->K->rmsnorm(c->res + s * E, w_norm + s * E, E, m->eps, xn + s * E);
+    if (down_inject) {
+        mv(c, down_inject, 0, hcd, lr + hc, xn, lo);
+        for (int i = 0; i < lr + hc; i++) lo[i] = lo[i] * inv;
+        if (inject) memcpy(inject, lo + lr, sizeof(float) * (size_t)hc);
+    } else {
+        mv(c, down, 0, hcd, lr, xn, lo);
+        for (int i = 0; i < lr; i++) lo[i] = lo[i] * inv;
+        if (inject && inj) { mv(c, inj, 0, hcd, hc, xn, inject); for (int s = 0; s < hc; s++) inject[s] = inject[s] * inv; }
+    }
+    for (int i = 0; i < lr; i++) lo[i] = df_silu1(lo[i]);
+    mv(c, up, 0, lr, hcd, lo, gate);
+    TAP("hc_gate", il, gate, hcd);
+    for (int i = 0; i < E; i++) {
+        float acc = xn[i] * df_sigmoid1(gate[i]);
+        for (int s = 1; s < hc; s++) acc = acc + xn[s * E + i] * df_sigmoid1(gate[s * E + i]);
+        mixed[i] = acc * inv;
+    }
+    TAP("hc_mixed", il, mixed, E);
+}
+static void hc_combine(df_ctx *c, const float *out, const float *inject, int il) {
+    int E = c->m->n_embd, hc = c->m->hc;
+    for (int s = 0; s < hc; s++) {
+        float w = df_sigmoid1(inject[s]) * 2.0f;
+        float *r = c->res + s * E;
+        for (int i = 0; i < E; i++) r[i] = r[i] + out[i] * w;
+    }
+    TAP("hc_combine", il, c->res, hc * E);
+}
+
+/* The n-gram rows of position p (integer hashing of the token history), decoded into emb [n_embd]. */
+void df_ple_rows(const df_model *m, const int32_t *tok, int p, float *emb) {
+    int ng = m->ple_ngram;
+    int64_t ctxt[8];
+    ctxt[0] = tok[p];
+    int cut = 0;
+    for (int s = 1; s < ng; s++) {
+        int64_t t = (cut || p - s < 0) ? -1 : tok[p - s];
+        cut = cut || t < 0 || t == m->ple_eos;
+        ctxt[s] = cut ? m->ple_eos : t;
+    }
+    size_t rb = df_row_bytes(m->ple_table->type, m->ple_head_dim);
+    for (int n = 2; n <= ng; n++) {
+        uint64_t mixed = (uint64_t)ctxt[0] * m->ple_mult[0];
+        for (int j = 1; j < n; j++) mixed ^= (uint64_t)ctxt[j] * m->ple_mult[j];
+        for (int g = 0; g < m->ple_per_gram; g++) {
+            int h = (n - 2) * m->ple_per_gram + g;
+            uint64_t row = mixed % m->ple_vocab[h] + m->ple_off[h];
+            df_row_decode(m->ple_table->type, m->ple_table->data + (size_t)row * rb, m->ple_head_dim, emb + h * m->ple_head_dim);
+        }
+    }
+}
+
+/* PLE: n-gram hash rows, gate against the residual, causal dilated conv. */
+static int ple(df_ctx *c, int il) {
+    const df_model *m = c->m; const df_layer *y = &m->L[il];
+    int E = m->n_embd, hc = m->hc, hcd = hc * E, ng = m->ple_ngram;
+    float *emb = c->t0, *key = c->t1, *val = c->t2, *q = c->t3;
+    df_ple_rows(m, c->tok, c->pos, emb);
+    TAP("ple_embd", il, emb, E);
+    mv(c, y->ple_key, 0, E, hcd, emb, key);
+    mv(c, y->ple_value, 0, E, E, emb, val);
+    float isq = 1.0f / sqrtf((float)E);
+    float *gated = (float *)zalloc((size_t)hcd * 2, sizeof(float)), *nrm = gated + hcd;
+    for (int s = 0; s < hc; s++) {
+        c->K->rmsnorm(key + s * E, y->ple_norm_key + s * E, E, m->eps, q);
+        c->K->rmsnorm(c->res + s * E, y->ple_norm_query + s * E, E, m->eps, q + E);
+        float sv = c->K->dot(q, q + E, E) * isq;
+        if (df_nonfinite(&sv, 1)) { free(gated); return 1; }    /* L-1: the gate would turn it into a finite value */
+        float gate = df_sigmoid1(df_signed_sqrt1(sv, 1e-6f));
+        for (int i = 0; i < E; i++) gated[s * E + i] = val[i] * gate;
+        c->K->rmsnorm(gated + s * E, y->ple_norm_conv + s * E, E, m->eps, nrm + s * E);
+    }
+    TAP("ple_gated_value", il, gated, hcd);
+    /* out[ch] = sum_k w[k, ch] * x[ch, t - (K - 1 - k) * dil], left to right over k */
+    int Kc = m->ple_kern, dil = ng, hist = (Kc - 1) * dil;
+    for (int ch = 0; ch < hcd; ch++) {
+        float acc = 0.0f;
+        for (int k = 0; k < Kc; k++) {
+            int back = (Kc - 1 - k) * dil;             /* columns before the current one */
+            float x = back == 0 ? nrm[ch] : c->ph[(size_t)(hist - back) * (size_t)hcd + ch];
+            acc = fmaf(y->ple_conv[k + Kc * ch], x, acc);
+        }
+        float co = df_silu1(acc);
+        c->res[ch] = c->res[ch] + (gated[ch] + co);
+    }
+    if (hist > 0) {     /* a kernel of one tap keeps no history */
+        memmove(c->ph, c->ph + hcd, sizeof(float) * (size_t)(hist - 1) * (size_t)hcd);
+        memcpy(c->ph + (size_t)(hist - 1) * (size_t)hcd, nrm, sizeof(float) * (size_t)hcd);
+    }
+    free(gated);
+    TAP("ple_out", il, c->res, hcd);
+    return 0;
+}
+
+/* Sparse attention layer. cur in, cur out (n_embd). */
+static int qsa(df_ctx *c, int il, float *cur) {
+    const df_model *m = c->m; const df_layer *y = &m->L[il]; const df_kernels *K = c->K;
+    int E = m->n_embd, hd = m->head_dim, nh = m->n_head, nkv = m->n_head_kv, id = m->idx_dim, kp = m->kpool, p = c->pos;
+    float *kraw = c->ir[il] + (size_t)p * id;
+    float *t = c->t0;
+
+    /* indexer: raw key, pooled key of the block this token closes, query */
+    mv(c, y->idx_k, 0, E, id, cur, kraw);
+    if ((p + 1) % kp == 0) {
+        int j = p / kp, first = p - kp + 1;
+        float *pk = c->ip[il] + (size_t)j * id;
+        const float *r0 = c->ir[il] + (size_t)first * id;
+        float ik = 1.0f / (float)kp;
+        for (int d = 0; d < id; d++) {
+            float acc = r0[d];
+            for (int i = 1; i < kp; i++) acc = acc + r0[(size_t)i * id + d];
+            t[d] = acc * ik;
+        }
+        K->rmsnorm(t, y->idx_k_norm, id, m->eps, pk);
+        /* rotated at the position of the block's first member */
+        float *sc = c->rc, *ss = c->rs;
+        float *tc = (float *)zalloc((size_t)m->n_rot, sizeof(float));
+        c->rc = tc; c->rs = tc + m->n_rot / 2;
+        int bad = rope_table(c, first);
+        if (!bad) rope(c, pk);
+        c->rc = sc; c->rs = ss; free(tc);
+        if (bad) return 1;
+    }
+    int nv = (p + 1) / kp, n_top = m->idx_top_k / kp, n_tail = (p + 1) % kp, n_keep = 0;
+    if (nv > n_top) {
+        float *qi = t;
+        mv(c, y->idx_q, 0, E, m->idx_heads * id, cur, qi);
+        float w = 1.0f / sqrtf((float)id);
+        for (int h = 0; h < m->idx_heads; h++) { K->rmsnorm(qi + h * id, y->idx_q_norm, id, m->eps, qi + h * id); rope(c, qi + h * id); }
+        for (int j = 0; j < nv; j++) c->score[j] = 0.0f;
+        float *dq = c->t1;
+        for (int h = 0; h < m->idx_heads; h++) {
+            /* one product per head over all visible pools, then relu and the head weight */
+            for (int j0 = 0; j0 < nv; j0 += 4096) {
+                int nj = nv - j0 < 4096 ? nv - j0 : 4096;
+                mvf(c, c->ip[il] + (size_t)j0 * id, id, nj, qi + h * id, dq);
+                if (df_nonfinite(dq, (size_t)nj)) return 1;     /* L-1: the relu would turn a NaN into 0, and the pick sees only the scores */
+                for (int j = 0; j < nj; j++) c->score[j0 + j] = fmaf(dq[j] > 0.0f ? dq[j] : 0.0f, w, c->score[j0 + j]);
+            }
+        }
+        if (df_nonfinite(c->score, (size_t)nv)) return 1;
+        TAP("indexer_score", il, c->score, nv);
+        K->topk(c->score, nv, n_top, c->pick);
+        /* ascending pool order, so cells ascend */
+        for (int a = 1; a < n_top; a++) { int32_t v = c->pick[a]; int b = a; while (b > 0 && c->pick[b - 1] > v) { c->pick[b] = c->pick[b - 1]; b--; } c->pick[b] = v; }
+        for (int a = 0; a < n_top; a++) for (int i = 0; i < kp; i++) c->cells[n_keep++] = c->pick[a] * kp + i;
+    } else {
+        for (int j = 0; j < nv * kp; j++) c->cells[n_keep++] = j;
+    }
+    for (int i = n_tail - 1; i >= 0; i--) c->cells[n_keep++] = p - i;
+
+    /* q with its gate, k, v */
+    float *qf = c->t1, *kv = c->t2;
+    mv(c, y->wq, 0, E, 2 * hd * nh, cur, qf);
+    float *kcur = c->kc[il] + (size_t)p * (size_t)(nkv * hd), *vcur = c->vc[il] + (size_t)p * (size_t)(nkv * hd);
+    mv(c, y->wk, 0, E, hd * nkv, cur, kv);
+    for (int g = 0; g < nkv; g++) { K->rmsnorm(kv + g * hd, y->k_norm, hd, m->eps, kcur + g * hd); rope(c, kcur + g * hd); }
+    mv(c, y->wv, 0, E, hd * nkv, cur, vcur);
+    TAP("Kcur", il, kcur, nkv * hd);
+    TAP("Vcur", il, vcur, nkv * hd);
+
+    float *out = c->t3, *qh = c->t0, *lg = c->att, *aw = c->att + n_keep;
+    int per = nh / nkv;
+    for (int g = 0; g < nkv; g++) {
+        for (int a = 0; a < n_keep; a++) {
+            memcpy(c->sel_k + (size_t)a * hd, c->kc[il] + (size_t)c->cells[a] * (size_t)(nkv * hd) + (size_t)g * hd, sizeof(float) * (size_t)hd);
+            memcpy(c->sel_v + (size_t)a * hd, c->vc[il] + (size_t)c->cells[a] * (size_t)(nkv * hd) + (size_t)g * hd, sizeof(float) * (size_t)hd);
+        }
+        for (int h = g * per; h < (g + 1) * per; h++) {
+            K->rmsnorm(qf + (size_t)h * 2 * hd, y->q_norm, hd, m->eps, qh);
+            rope(c, qh);
+            if (h == 0) TAP("Qcur0", il, qh, hd);
+            mvf(c, c->sel_k, hd, n_keep, qh, lg);
+            for (int a = 0; a < n_keep; a++) lg[a] = lg[a] * m->kq_scale;
+            K->softmax(lg, n_keep, aw);
+            float *o = out + (size_t)h * hd;
+            /* o[d] = L-4 reduction over the kept cells a of aw[a] * v[a][d]: stripe a mod 32 */
+            float *vp = c->vp;
+            memset(vp, 0, sizeof(float) * 32 * (size_t)hd);
+            for (int a = 0; a < n_keep; a++) {
+                const float *v = c->sel_v + (size_t)a * hd; float w = aw[a], *ps = vp + (size_t)(a & 31) * hd;
+                for (int d = 0; d < hd; d++) ps[d] = fmaf(w, v[d], ps[d]);
+            }
+            for (int hh = 16; hh >= 1; hh >>= 1)
+                for (int j = 0; j < hh; j++) {
+                    float *pa = vp + (size_t)j * hd; const float *pb = vp + (size_t)(j + hh) * hd;
+                    for (int d = 0; d < hd; d++) pa[d] = pa[d] + pb[d];
+                }
+            memcpy(o, vp, sizeof(float) * (size_t)hd);
+            const float *gt = qf + (size_t)h * 2 * hd + hd;
+            for (int d = 0; d < hd; d++) o[d] = o[d] * df_sigmoid1(gt[d]);
+        }
+    }
+    TAP("attn_gated", il, out, nh * hd);
+    mv(c, y->wo, 0, hd * nh, E, out, cur);
+    TAP("attn_output", il, cur, E);
+    return 0;
+}
+
+/* Linear attention layer (Gated DeltaNet). cur in, cur out. */
+static void gdn(df_ctx *c, int il, float *cur) {
+    const df_model *m = c->m; const df_layer *y = &m->L[il]; const df_kernels *K = c->K;
+    int E = m->n_embd, S = m->ssm_state, nk = m->ssm_k_heads, nvh = m->ssm_v_heads;
+    int kd = S * nk, vd = S * nvh, cd = 2 * kd + vd, dc = m->ssm_conv_k;
+    float *qkvz = c->t0, *ba = c->t1, *conv = c->t2, *out = c->t3;
+    if (y->wqkv_z) mv(c, y->wqkv_z, 0, E, cd + vd, cur, qkvz);
+    else { mv(c, y->wqkv, 0, E, cd, cur, qkvz); mv(c, y->wqkv_gate, 0, E, vd, cur, qkvz + cd); }
+    if (y->ssm_ba) mv(c, y->ssm_ba, 0, E, 2 * nvh, cur, ba);
+    else { mv(c, y->ssm_beta, 0, E, nvh, cur, ba); mv(c, y->ssm_alpha, 0, E, nvh, cur, ba + nvh); }
+    /* causal depthwise conv over the last dc columns, then silu */
+    float *hist = c->cs[il];
+    for (int ch = 0; ch < cd; ch++) {
+        float acc = 0.0f;
+        for (int i = 0; i < dc - 1; i++) acc = fmaf(hist[(size_t)i * cd + ch], y->ssm_conv[i + dc * ch], acc);
+        acc = fmaf(qkvz[ch], y->ssm_conv[dc - 1 + dc * ch], acc);
+        conv[ch] = df_silu1(acc);
+    }
+    if (dc > 2) memmove(hist, hist + cd, sizeof(float) * (size_t)(dc - 2) * (size_t)cd);
+    if (dc > 1) memcpy(hist + (size_t)(dc - 2) * (size_t)cd, qkvz, sizeof(float) * (size_t)cd);
+    TAP("conv_output_silu", il, conv, cd);
+    /* L2 norm of q and k per head: rms_norm(x, eps / n) * (1 / sqrt(n)) */
+    float isn = 1.0f / sqrtf((float)S), epsn = m->eps / (float)S;
+    for (int h = 0; h < 2 * nk; h++) {
+        float *x = conv + h * S;
+        float r = 1.0f / sqrtf(K->sumsq(x, S) / (float)S + epsn);
+        for (int i = 0; i < S; i++) x[i] = (x[i] * r) * isn;
+    }
+    const float *q = conv, *k = conv + kd, *v = conv + 2 * kd;
+    float *delta = ba + 2 * nvh, *sk = delta + S;
+    for (int h = 0; h < nvh; h++) {
+        float beta = df_sigmoid1(ba[h]);
+        float g = df_softplus1(ba[nvh + h] + y->ssm_dt[h]) * y->ssm_a[h];
+        float eg = df_exp1(g);
+        float *M = c->st[il] + (size_t)h * (size_t)S * (size_t)S;
+        const float *kh = k + (h % nk) * S, *qh = q + (h % nk) * S, *vh = v + h * S;
+        for (int i = 0; i < S * S; i++) M[i] = M[i] * eg;
+        mvf(c, M, S, S, kh, sk);
+        for (int j = 0; j < S; j++) delta[j] = (vh[j] - sk[j]) * beta;
+        for (int j = 0; j < S; j++) { float dj = delta[j]; float *row = M + (size_t)j * S; for (int i = 0; i < S; i++) row[i] = fmaf(kh[i], dj, row[i]); }
+        mvf(c, M, S, S, qh, sk);
+        float *o = out + h * S;
+        for (int j = 0; j < S; j++) o[j] = sk[j] * isn;
+    }
+    TAP("gdn_out", il, out, vd);
+    /* gated norm: rms_norm(out) * ssm_norm * sigmoid(z) */
+    const float *z = qkvz + cd;
+    for (int h = 0; h < nvh; h++) {
+        float *o = out + h * S;
+        K->rmsnorm(o, y->ssm_norm, S, m->eps, o);
+        for (int i = 0; i < S; i++) o[i] = o[i] * df_sigmoid1(z[h * S + i]);
+    }
+    mv(c, y->ssm_out, 0, vd, E, out, cur);
+    TAP("linear_attn_out", il, cur, E);
+}
+
+/* MoE FFN with the shared expert. cur in, cur out. */
+static void ffn(df_ctx *c, int il, float *cur) {
+    const df_model *m = c->m; const df_layer *y = &m->L[il]; const df_kernels *K = c->K;
+    int E = m->n_embd, F = m->n_ff_exp, NE = m->n_expert, U = m->n_used;
+    float *lg = c->t0, *pr = c->t0 + NE, *g = c->t1, *u = c->t1 + 2 * F + 2 * m->n_ff_shexp, *ye = c->t2, *acc = c->t3;
+    int32_t pick[64]; float w[64];
+    mv(c, y->gate_inp, 0, E, NE, cur, lg);
+    K->softmax(lg, NE, pr);
+    K->topk(pr, NE, U, pick);
+    for (int a = 0; a < U; a++) w[a] = pr[pick[a]];
+    float ws = K->sum(w, U);
+    if (ws < 6.103515625e-5f) ws = 6.103515625e-5f;
+    for (int a = 0; a < U; a++) {
+        w[a] = w[a] / ws;
+        if (m->expert_scale != 0.0f && m->expert_scale != 1.0f) w[a] = w[a] * m->expert_scale;
+    }
+    for (int a = 0; a < U; a++) {
+        size_t e = (size_t)pick[a];
+        if (y->gate_up_exps) { mv(c, y->gate_up_exps, e * 2 * (size_t)F, E, F, cur, g); mv(c, y->gate_up_exps, e * 2 * (size_t)F + (size_t)F, E, F, cur, u); }
+        else { mv(c, y->gate_exps, e * (size_t)F, E, F, cur, g); mv(c, y->up_exps, e * (size_t)F, E, F, cur, u); }
+        for (int i = 0; i < F; i++) g[i] = df_silu1(g[i]) * u[i];
+        mv(c, y->down_exps, e * (size_t)E, F, E, g, ye);
+        if (a == 0) for (int i = 0; i < E; i++) acc[i] = ye[i] * w[a];
+        else for (int i = 0; i < E; i++) acc[i] = acc[i] + ye[i] * w[a];
+    }
+    TAP("ffn_moe_out", il, acc, E);
+    int Fs = m->n_ff_shexp;
+    mv(c, y->gate_shexp, 0, E, Fs, cur, g);
+    mv(c, y->up_shexp, 0, E, Fs, cur, u);
+    for (int i = 0; i < Fs; i++) g[i] = df_silu1(g[i]) * u[i];
+    mv(c, y->down_shexp, 0, Fs, E, g, ye);
+    float sg;
+    mv(c, y->gate_inp_shexp, 0, E, 1, cur, &sg);
+    sg = df_sigmoid1(sg);
+    for (int i = 0; i < E; i++) cur[i] = acc[i] + ye[i] * sg;
+    TAP("ffn_out", il, cur, E);
+}
+
+/* One layer of the step at the current position: reads and writes c->res and the layer's caches. */
+static int layer(df_ctx *c, int il, float *xn, float *cur) {
+    const df_model *m = c->m; const df_layer *y = &m->L[il];
+    float inject[16];
+    if (il == m->ple_layer && ple(c, il)) return 1;
+    hc_mix(c, y->hc_norm[0], y->hc_down_inject[0], y->hc_down[0], y->hc_inject[0], y->hc_up[0], xn, cur, inject, il);
+    if (m->recr[il]) gdn(c, il, cur);
+    else if (qsa(c, il, cur)) return 1;
+    hc_combine(c, cur, inject, il);
+    hc_mix(c, y->hc_norm[1], y->hc_down_inject[1], y->hc_down[1], y->hc_inject[1], y->hc_up[1], xn, cur, inject, il);
+    ffn(c, il, cur);
+    hc_combine(c, cur, inject, il);
+    TAP("l_last", il, c->res, m->hc * m->n_embd);
+    return 0;
+}
+static void embed(df_ctx *c, int32_t token, float *res) {
+    const df_model *m = c->m;
+    int E = m->n_embd;
+    size_t rb = df_row_bytes(m->tok_embd->type, E);
+    df_row_decode(m->tok_embd->type, m->tok_embd->data + (size_t)token * rb, E, res);
+    for (int s = 1; s < m->hc; s++) memcpy(res + s * E, res, sizeof(float) * (size_t)E);
+}
+int df_nonfinite(const float *x, size_t n) {
+    uint32_t bad = 0;
+    for (size_t i = 0; i < n; i++) { uint32_t u; memcpy(&u, x + i, 4); bad |= (uint32_t)((u & 0x7f800000u) == 0x7f800000u); }
+    return (int)bad;
+}
+/* L-1: a non-finite value in a layer reaches the residual, except behind the two comparisons that
+   would hide it (tested in place, in qsa and ple); refuse rather than emit it. Then the head, whose
+   own weights the residual check does not see, so the logits are checked too. */
+static int finish(df_ctx *c, float *xn, float *cur, float *logits) {
+    const df_model *m = c->m;
+    int E = m->n_embd, hcd = m->hc * E;
+    for (int i = 0; i < hcd; i++) if (!(c->res[i] - c->res[i] == 0.0f)) return 1;
+    if (logits) {
+        hc_mix(c, m->head_norm, NULL, m->head_down, NULL, m->head_up, xn, cur, NULL, -1);
+        TAP("result_norm", -1, cur, E);
+        mv(c, m->output, 0, E, m->n_vocab, cur, logits);
+        if (df_nonfinite(logits, (size_t)m->n_vocab)) return 1;
+    }
+    return 0;
+}
+
+int df_step(df_ctx *c, int32_t token, float *logits) {
+    const df_model *m = c->m;
+    int E = m->n_embd, hcd = m->hc * E;
+    if (c->bad || token < 0 || token >= m->n_vocab || c->pos >= c->n_ctx) return c->bad = 1;
+    c->tok[c->pos] = token;
+    if (rope_table(c, c->pos)) return c->bad = 1;
+    embed(c, token, c->res);
+    float *xn = (float *)zalloc((size_t)hcd + (size_t)E + 16, sizeof(float)), *cur = xn + hcd;
+    int bad = 0;
+    for (int il = 0; il < m->n_layer && !bad; il++) bad = layer(c, il, xn, cur);
+    if (!bad) bad = finish(c, xn, cur, logits);
+    free(xn);
+    if (bad) return c->bad = 1;
+    c->pos++;
+    return 0;
+}
+
+/* Layer-major: every position through layer 0, then every position through layer 1, and so on.
+ * A layer's caches take the positions in ascending order, as in df_step, and no value of the law
+ * depends on the schedule, so the bytes are those of T steps. Each layer's weights are read in
+ * one pass, which is what a referee with little memory and a card with many positions want. */
+int df_prefill(df_ctx *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user) {
+    const df_model *m = c->m;
+    int E = m->n_embd, hcd = m->hc * E, h = m->n_rot / 2, p0 = c->pos, bad = 0;
+    if (c->bad || T < 0 || p0 + T > c->n_ctx) return c->bad = 1;
+    for (int t = 0; t < T; t++) if (tok[t] < 0 || tok[t] >= m->n_vocab) return c->bad = 1;
+    if (T == 0) return 0;
+    float *R = (float *)zalloc((size_t)T * (size_t)hcd, sizeof(float));
+    float *rot = (float *)zalloc((size_t)T * (size_t)(2 * h), sizeof(float));
+    float *xn = (float *)zalloc((size_t)hcd + (size_t)E + 16, sizeof(float)), *cur = xn + hcd;
+    float *lg = fn ? (float *)zalloc((size_t)m->n_vocab, sizeof(float)) : NULL;
+    float *res0 = c->res, *rc0 = c->rc, *rs0 = c->rs;
+    for (int t = 0; t < T && !bad; t++) {
+        c->tok[p0 + t] = tok[t];
+        embed(c, tok[t], R + (size_t)t * (size_t)hcd);
+        bad = df_rope_table(m, p0 + t, rot + (size_t)t * (size_t)(2 * h), rot + (size_t)t * (size_t)(2 * h) + h);
+    }
+    for (int il = 0; il < m->n_layer && !bad; il++)
+        for (int t = 0; t < T && !bad; t++) {
+            c->pos = p0 + t; c->res = R + (size_t)t * (size_t)hcd;
+            c->rc = rot + (size_t)t * (size_t)(2 * h); c->rs = c->rc + h;
+            bad = layer(c, il, xn, cur);
+        }
+    for (int t = 0; t < T && !bad; t++) {
+        int want = fn && t >= from;
+        c->pos = p0 + t; c->res = R + (size_t)t * (size_t)hcd;
+        bad = finish(c, xn, cur, want ? lg : NULL);
+        if (!bad && want) fn(user, p0 + t, lg);
+    }
+    if (!bad) memcpy(res0, R + (size_t)(T - 1) * (size_t)hcd, sizeof(float) * (size_t)hcd);
+    c->res = res0; c->rc = rc0; c->rs = rs0;
+    free(R); free(rot); free(xn); free(lg);
+    if (bad) return c->bad = 1;
+    c->pos = p0 + T;
+    return 0;
+}
