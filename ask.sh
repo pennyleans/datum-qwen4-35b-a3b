@@ -38,9 +38,18 @@ threads=${THREADS:-$( (getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu || echo 1)
 base="-std=c17 -ffp-contract=off -O2 -I$here/src"
 sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'; }
 build_tok
-lib=""
+lib=""; card_be=""
 for l in /usr/lib/wsl/lib/libcuda.so.1 /usr/lib/x86_64-linux-gnu/libcuda.so.1 /usr/lib64/libcuda.so.1; do [ -e "$l" ] && lib=$l; done
-[ $cpu = 1 ] && lib=""
+if [ "$cpu" = 0 ]; then
+    if [ -n "$lib" ]; then
+        card_be=cuda
+    elif [ "$(uname -s)" = Darwin ]; then
+        printf '#import <Metal/Metal.h>\nint main(void){return MTLCreateSystemDefaultDevice()==nil;}\n' > "$out/mtl.m"
+        if $cc -fobjc-arc "$out/mtl.m" -framework Foundation -framework Metal -o "$out/mtl" 2>/dev/null && "$out/mtl" 2>/dev/null; then
+            card_be=metal
+        fi
+    fi
+fi
 
 # The prompt, as the model file's chat template lays out one question: the template's own system
 # turn, the user turn, the opening of the assistant turn. The layout is encoded with its control
@@ -64,15 +73,19 @@ n=$(wc -w < "$out/prompt.ids" | tr -d ' ')
 
 cuda="-DDF_CUDA"
 ptx=$here/ptx/df_fwd.ptx
-if [ -n "$lib" ] && [ -n "${PACKED_DIR:-}" ]; then
+metal=$here/src/df_metal.metal
+if [ "$card_be" = cuda ] && [ -n "${PACKED_DIR:-}" ]; then
     ptx=$PACKED_DIR/df_fwd.ptx
     [ -s "$ptx" ] && [ -s "$PACKED_DIR/df_fwd80.ptx" ] || { echo "missing packed modules in $PACKED_DIR" >&2; exit 2; }
 fi
 
 if [ "$digest" = 0 ]; then
-    if [ -n "$lib" ]; then
+    if [ "$card_be" = cuda ]; then
         target=$ptx
         build_ask $cuda "$here/src/df_card.c" -ldl
+    elif [ "$card_be" = metal ]; then
+        target=$metal
+        build_ask -DDF_METAL "$here/src/df_metal.m" -fobjc-arc -framework Foundation -framework Metal
     else
         target=$threads
         if [ "$be" = ref ]; then
@@ -87,9 +100,14 @@ if [ "$digest" = 0 ]; then
     speed=$(grep '^wall time' "$out/run.log")
 else
     fwd="$here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
-    if [ -n "$lib" ]; then
+    if [ "$card_be" = cuda ]; then
         $cc $base $fl $omp $cuda "$here/src/m3.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/m3"
         "$out/m3" --ptx "$ptx" --ids "$out/prompt.ids" --prefill --last --greedy $((max - 1)) $stop "$model" ${table:+"$table"} > "$out/run.log"
+        where=$(awk '/^device / {sub(/^device /, ""); sub(/, ptx .*/, ""); print; exit}' "$out/run.log")
+        speed=$(grep '^card time' "$out/run.log")
+    elif [ "$card_be" = metal ]; then
+        $cc $base $fl $omp -DDF_METAL "$here/src/m3.c" "$here/src/df_metal.m" $fwd $extra -fobjc-arc -framework Foundation -framework Metal -lm -o "$out/m3"
+        "$out/m3" --metal "$metal" --ids "$out/prompt.ids" --prefill --last --greedy $((max - 1)) $stop "$model" ${table:+"$table"} > "$out/run.log"
         where=$(awk '/^device / {sub(/^device /, ""); sub(/, ptx .*/, ""); print; exit}' "$out/run.log")
         speed=$(grep '^card time' "$out/run.log")
     else

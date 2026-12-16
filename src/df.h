@@ -68,6 +68,11 @@ extern const df_kernels df_cuda;
 int df_cuda_open(const char *ptx_path, char *name, int cap, uint8_t ptx_sha[32]);
 void df_cuda_exp_bits(uint32_t base, int n, float *y);
 #endif
+#ifdef DF_METAL  /* df_metal.m: Apple Metal 32-lane simdgroup shaders (src/df_metal.metal) */
+extern const df_kernels df_metal;
+int df_metal_open(const char *metal_path, char *name, int cap, uint8_t metal_sha[32]);
+void df_metal_exp_bits(uint32_t base, int n, float *y);
+#endif
 
 /* Shared codecs and arithmetic (df_common.c). */
 void df_act32_quant(const float *x, df_act32 *a);

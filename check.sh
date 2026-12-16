@@ -36,12 +36,23 @@ base="-std=c17 -ffp-contract=off -O2 -I$here/src"
 core="$here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
 fwd="$here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $core"
 ccv=$($cc --version 2>/dev/null | head -1 | tr -d '"\\')
-echo "compiler $ccv; $os $arch; backends ref${extra:+ and $be}; $threads thread(s)"
+card=${CARD:-auto}; lib=""; card_be=""
+for l in /usr/lib/wsl/lib/libcuda.so.1 /usr/lib/x86_64-linux-gnu/libcuda.so.1 /usr/lib64/libcuda.so.1; do [ -e "$l" ] && lib=$l; done
+if [ -n "$lib" ]; then
+    card_be=cuda
+elif [ "$os" = Darwin ]; then
+    printf '#import <Metal/Metal.h>\nint main(void){return MTLCreateSystemDefaultDevice()==nil;}\n' > "$out/mtl.m"
+    if $cc -fobjc-arc "$out/mtl.m" -framework Foundation -framework Metal -o "$out/mtl" 2>/dev/null && "$out/mtl" 2>/dev/null; then
+        card_be=metal
+    fi
+fi
+[ "$card" = auto ] && { [ -n "$card_be" ] && card=1 || card=0; }
+echo "compiler $ccv; $os $arch; backends ref${extra:+ and $be}${card_be:+ and $card_be}; $threads thread(s)"
 sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'; }
 
 # ---- 1. kernels ----
 : > "$out/kernels.txt"
-kern_ok=1
+kern_ok=1; kern_list="ref${extra:+, $be}"
 for b in ref $be; do
     [ "$b" = ref ] && { f=""; e=""; } || { f=$fl; e=$extra; }
     [ "$b" = ref ] || [ -n "$extra" ] || continue
@@ -53,7 +64,16 @@ for b in ref $be; do
     [ "$(wc -l < "$out/m1-$b.txt")" -eq 11 ] || { note FAIL "backend $b printed $(wc -l < "$out/m1-$b.txt") kernel digests, not 11"; kern_ok=0; }
     cp "$out/m1-$b.txt" "$out/kernels.txt"
 done
-[ $kern_ok = 1 ] && note PASS "11 kernels equal the pinned digests (ref${extra:+, $be})"
+if [ "$card" = 1 ] && [ "$card_be" = metal ]; then
+    $cc $base -DDF_METAL -DDF_M1_ONLY $core "$here/src/m1.c" "$here/src/df_metal.m" -fobjc-arc -framework Foundation -framework Metal -lm -o "$out/m1-metal"
+    "$out/m1-metal" "$here/fixtures" metal --metal "$here/src/df_metal.metal" | sed 1d > "$out/m1-metal.txt"
+    while read -r k d; do
+        [ "$d" = "$(pin "$k")" ] || { note FAIL "kernel $k (metal) gave $d, pinned $(pin "$k")"; kern_ok=0; }
+    done < "$out/m1-metal.txt"
+    [ "$(wc -l < "$out/m1-metal.txt")" -eq 11 ] || { note FAIL "backend metal printed $(wc -l < "$out/m1-metal.txt") kernel digests, not 11"; kern_ok=0; }
+    kern_list="$kern_list, metal"
+fi
+[ $kern_ok = 1 ] && note PASS "11 kernels equal the pinned digests ($kern_list)"
 
 # IDs 999 and 998 cannot stop generation because the tiny model has only 512 tokens.
 check_ask() {
@@ -104,29 +124,34 @@ else
 fi
 
 # ---- 3. card ----
-card=${CARD:-auto}; lib=""
-for l in /usr/lib/wsl/lib/libcuda.so.1 /usr/lib/x86_64-linux-gnu/libcuda.so.1 /usr/lib64/libcuda.so.1; do [ -e "$l" ] && lib=$l; done
-[ "$card" = auto ] && { [ -n "$lib" ] && card=1 || card=0; }
-ptx=$here/ptx/df_fwd.ptx
-ptx_sha=$(sum "$ptx"); ptx80_sha=$(sum "$here/ptx/df_fwd80.ptx")
-device=""; card_logits=""; card_root=""; tensor=""; prefill_root=""
+ptx=$here/ptx/df_fwd.ptx; metal=$here/src/df_metal.metal
+ptx_sha=$(sum "$ptx"); ptx80_sha=$(sum "$here/ptx/df_fwd80.ptx"); metal_sha=$(sum "$metal")
+device=""; card_logits=""; card_root=""; tensor=""; prefill_root=""; mod_arg=""; mod_sha=""; mod_file=""
 [ "$ptx_sha" = "$(pin ptx_fwd)" ] || note FAIL "ptx/df_fwd.ptx is $ptx_sha, pinned $(pin ptx_fwd)"
 [ "$ptx80_sha" = "$(pin ptx_fwd80)" ] || note FAIL "ptx/df_fwd80.ptx is $ptx80_sha, pinned $(pin ptx_fwd80)"
+[ "$metal_sha" = "$(pin metal_fwd)" ] || note FAIL "src/df_metal.metal is $metal_sha, pinned $(pin metal_fwd)"
 check_card() {
     log=$1; shift
-    "$out/m3" --ptx "$ptx" --ids "$here/fixtures/tiny.ids" --grid --check ref "$@" "$tiny" > "$log" 2>&1 &&
-        grep -Fq ", ptx $ptx_sha" "$log" &&
+    "$out/m3" $mod_arg "$mod_file" --ids "$here/fixtures/tiny.ids" --grid --check ref "$@" "$tiny" > "$log" 2>&1 &&
+        grep -Fq ", ptx $mod_sha" "$log" &&
         grep -q "^check: the card's bytes equal the CPU's" "$log" &&
         [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$(pin tiny_logits)" ] &&
         [ "$(awk '/^grid root/ {print $3}' "$log")" = "$(pin tiny_root)" ]
 }
-if [ "$card" = 1 ] && [ -z "$lib" ]; then
-    note FAIL "CARD=1 and no NVIDIA driver library on this machine"
+if [ "$card" = 1 ] && [ -z "$card_be" ]; then
+    note FAIL "CARD=1 and no supported GPU (NVIDIA CUDA or Apple Metal) on this machine"
 elif [ "$card" = 1 ]; then
-    $cc $base $fl $omp -DDF_CUDA "$here/src/m3.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/m3"
+    if [ "$card_be" = metal ]; then
+        mod_arg="--metal"; mod_file=$metal; mod_sha=$metal_sha
+        $cc $base $fl $omp -DDF_METAL "$here/src/m3.c" "$here/src/df_metal.m" $fwd $extra -fobjc-arc -framework Foundation -framework Metal -lm -o "$out/m3"
+        [ -n "$tiny_logits" ] && build_ask -DDF_METAL "$here/src/df_metal.m" -fobjc-arc -framework Foundation -framework Metal
+    else
+        mod_arg="--ptx"; mod_file=$ptx; mod_sha=$ptx_sha
+        $cc $base $fl $omp -DDF_CUDA "$here/src/m3.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/m3"
+        [ -n "$tiny_logits" ] && build_ask -DDF_CUDA "$here/src/df_card.c" -ldl
+    fi
     if [ -n "$tiny_logits" ]; then
-        build_ask -DDF_CUDA "$here/src/df_card.c" -ldl
-        check_ask "$ptx" card
+        check_ask "$mod_file" card
         if check_card "$out/card-tiny.log"; then
             note PASS "card: synthetic steps match the CPU at every layer and in the logits"
         else
@@ -149,7 +174,7 @@ elif [ "$card" = 1 ]; then
         note SKIP "card: synthetic model not run (no tiny.gguf)"
     fi
 else
-    note SKIP "card: no NVIDIA driver library on this machine"
+    note SKIP "card: no supported GPU on this machine (or CARD=0)"
 fi
 
 # ---- 4. real model ----
@@ -177,8 +202,8 @@ if [ $# -ge 2 ]; then
         if [ -z "$(pin model_logits)" ]; then note SKIP "real model on the CPU ($be): no pinned edition 2 digest yet; this run gave $model_logits"
         elif [ "$model_logits" = "$(pin model_logits)" ]; then note PASS "real model on the CPU ($be): logits digest $model_logits"
         else note FAIL "real model on the CPU gave $model_logits, pinned $(pin model_logits)"; fi
-        if [ "$card" = 1 ] && [ -n "$lib" ]; then
-            "$out/m3" --ptx "$ptx" --ids "$here/fixtures/model.ids" --prefill --batch 33 --greedy 27 "$1" "$2" > "$out/model-card.log" 2>&1 ||
+        if [ "$card" = 1 ] && [ -n "$card_be" ]; then
+            "$out/m3" $mod_arg "$mod_file" --ids "$here/fixtures/model.ids" --prefill --batch 33 --greedy 27 "$1" "$2" > "$out/model-card.log" 2>&1 ||
                 note FAIL "real model on the card failed (log: $out/model-card.log)"
             model_card=$(awk '/^logits digest/ {print $3}' "$out/model-card.log")
             [ -n "$device" ] || device=$(awk '/^device / {sub(/^device /, ""); sub(/, ptx .*/, ""); print; exit}' "$out/model-card.log" | tr -d '"\\')
@@ -200,7 +225,7 @@ commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/
     printf ' "machine": {"os": "%s", "arch": "%s", "compiler": "%s", "backend": "%s", "threads": %s},\n' "$os" "$arch" "$ccv" "$be" "$threads"
     printf ' "kernels": {'; awk '{printf "%s\"%s\": \"%s\"", (NR > 1 ? ", " : ""), $1, $2}' "$out/kernels.txt"; printf '},\n'
     printf ' "synthetic": {"file_sha256": "%s", "logits": "%s"},\n' "$tiny_sha" "$tiny_logits"
-    printf ' "card": {"device": "%s", "ptx_sha256": "%s", "ptx80_sha256": "%s", "tensor_module": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "prefill_grid_root": "%s", "model_logits": "%s"},\n' "$device" "$ptx_sha" "$ptx80_sha" "$tensor" "$card_logits" "$card_root" "$prefill_root" "$model_card"
+    printf ' "card": {"device": "%s", "backend": "%s", "ptx_sha256": "%s", "ptx80_sha256": "%s", "metal_sha256": "%s", "tensor_module": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "prefill_grid_root": "%s", "model_logits": "%s"},\n' "$device" "$card_be" "$ptx_sha" "$ptx80_sha" "$metal_sha" "$tensor" "$card_logits" "$card_root" "$prefill_root" "$model_card"
     printf ' "tokenizer": {"cases_sha256": "%s", "ids": "%s", "bytes": "%s"},\n' "$(pin tok_cases)" "$tok_ids" "$tok_bytes"
     printf ' "model": {"file_sha256": "%s", "table_sha256": "%s", "logits": "%s"}\n}\n' "$model_sha" "$table_sha" "$model_logits"
 } > "$out/receipt.json"

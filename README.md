@@ -6,7 +6,7 @@
 
 Datum is an open-source inference runtime for [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B). It runs the original GGUF files and lets you check a GPU’s output on a CPU.
 
-On our reference prompt, an x86 CPU, an Apple M4 and an RTX 3090 Ti agreed bit for bit on all **7,946,240 logits** across 32 positions.
+On our reference prompt, an x86 CPU, an Apple M4 (both NEON CPU and Metal GPU in 24 GB unified memory) and an RTX 3090 Ti agreed bit for bit on all **7,946,240 logits** across 32 positions.
 
 ## Quick start
 
@@ -30,7 +30,7 @@ table=models/Qwen4-35B-A3B-engram-Q8_0.gguf_file
 MODEL="$model" TABLE="$table" sh verify.sh
 ```
 
-`verify.sh` checks both file hashes, then runs the tokenizer and the model on the CPU and, when available, the NVIDIA GPU. Use `CARD=0` for CPU only or `CARD=1` to require both.
+`verify.sh` checks both file hashes, then runs the tokenizer and the model on the CPU and, when available, the NVIDIA CUDA or Apple Metal GPU. Use `CARD=0` for CPU only or `CARD=1` to require both.
 
 ### Ask a question
 
@@ -59,9 +59,9 @@ The check starts with `The capital of France is` and takes 27 greedy steps. At e
 747fcc60be5c613058e041a35053bc97e88568082be74787f8cfddd6c19282e9
 ```
 
-[View the CPU and GPU receipts](receipts/). They cover x86-64 with AVX2 on WSL, Apple M4 with NEON on macOS and Linux, and the RTX 3090 Ti on WSL. The comparison is between Datum runs on these systems. Other runtimes can produce different scores from the same weights.
+[View the CPU and GPU receipts](receipts/). They cover x86-64 with AVX2 on WSL, Apple M4 with NEON on macOS and Linux, Apple M4 with Metal zero-copy unified memory + `mmap` Engram on macOS (24 GB Mac mini), and the RTX 3090 Ti on WSL. The comparison is between Datum runs on these systems. Other runtimes can produce different scores from the same weights.
 
-The published measurements come from [41728589](https://github.com/pennyleans/datum-qwen4-35b-a3b/commit/41728589c24ecb2b1f1ff06826c6fde3f732e21d76edc297c8b6817ff2198975). Version 0.1.1 changes the license and documentation. The runtime, fixtures and reference digests are unchanged.
+The published 0.1.0 measurements come from [41728589](https://github.com/pennyleans/datum-qwen4-35b-a3b/commit/41728589c24ecb2b1f1ff06826c6fde3f732e21d76edc297c8b6817ff2198975). Version 0.2.0 adds the Apple Metal 32-lane `simdgroup` backend (`src/df_metal.m`, `src/df_metal.metal`) with zero-copy `MTLStorageModeShared` GGUF mapping and 24 GB unified-memory expert staging; all fixtures and reference digests are unchanged.
 
 ## How it works
 
@@ -73,10 +73,11 @@ Changing the order of floating-point additions can change the last bits of a sco
 |:---|:---|
 | [src/df_avx2.c](src/df_avx2.c) · [src/df_neon.c](src/df_neon.c) | x86 and Arm CPU kernels |
 | [src/df_fwd.cu](src/df_fwd.cu) · [ptx/](ptx/) | NVIDIA GPU kernels and compiled PTX |
+| [src/df_metal.m](src/df_metal.m) · [src/df_metal.metal](src/df_metal.metal) | Apple Metal 32-lane `simdgroup` kernels and zero-copy unified-memory runtime |
 | [src/df_model.c](src/df_model.c) · [src/df_tok.c](src/df_tok.c) | Model execution and tokenization |
 | [fixtures/](fixtures/) | Reference inputs, weight slices and the small test model |
 | [speed.sh](speed.sh) | Paired benchmark against stock llama.cpp |
 
 ## License
 
-Copyright 2026 i64 systems. Datum 0.1.1 is licensed under the [Apache License 2.0](LICENSE). The Qwen weights and fixture slices retain their upstream Apache-2.0 license. See [NOTICE](NOTICE) and [third-party licenses](THIRD-PARTY.md).
+Copyright 2026 i64 systems. Datum 0.2.0 is licensed under the [Apache License 2.0](LICENSE). The Qwen weights and fixture slices retain their upstream Apache-2.0 license. See [NOTICE](NOTICE) and [third-party licenses](THIRD-PARTY.md).

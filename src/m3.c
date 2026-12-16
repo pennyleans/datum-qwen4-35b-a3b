@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
     int f32_down = DF_CARD_F32_DOWN, par = DF_CARD_PAR, fuse = DF_CARD_FUSE;
     int place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0;
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--ptx") && i + 1 < argc) ptx = argv[++i];
+        if ((!strcmp(argv[i], "--ptx") || !strcmp(argv[i], "--metal")) && i + 1 < argc) ptx = argv[++i];
         else if (!strcmp(argv[i], "--threads") && i + 1 < argc) threads = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ctx") && i + 1 < argc) n_ctx = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ids") && i + 1 < argc) ids = argv[++i];
@@ -116,6 +116,9 @@ int main(int argc, char **argv) {
         if (!strcmp(check, "ref")) K = &df_ref;
 #ifdef DF_AVX2
         if (!strcmp(check, "avx2")) K = &df_avx2;
+#endif
+#ifdef DF_NEON
+        if (!strcmp(check, "neon")) K = &df_neon;
 #endif
         if (!K) { fprintf(stderr, "refused: backend %s is not in this build\n", check); return 3; }
     }

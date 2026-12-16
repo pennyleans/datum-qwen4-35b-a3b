@@ -103,6 +103,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "cuda")) K = &df_cuda;
         else if (!strcmp(argv[i], "--ptx") && i + 1 < argc) ptx = argv[++i];
 #endif
+#ifdef DF_METAL
+        else if (!strcmp(argv[i], "metal")) K = &df_metal;
+        else if ((!strcmp(argv[i], "--metal") || !strcmp(argv[i], "--ptx")) && i + 1 < argc) ptx = argv[++i];
+#endif
         else { fprintf(stderr, "m1: unknown argument %s\n", argv[i]); return 2; }
     }
     const char *dir = argv[1];
@@ -132,6 +136,16 @@ int main(int argc, char **argv) {
         df_cuda_open(ptx, dev, sizeof dev, sha);
         df_hex(sha, 32, hex);
         printf("backend cuda, %s, ptx %s\n", dev, hex);
+    } else
+#endif
+#ifdef DF_METAL
+    if (K == &df_metal) {
+        char dev[128], hex[65];
+        uint8_t sha[32];
+        const char *mpath = strcmp(ptx, "ptx/df_kern.ptx") ? ptx : "src/df_metal.metal";
+        df_metal_open(mpath, dev, sizeof dev, sha);
+        df_hex(sha, 32, hex);
+        printf("backend metal, %s, metal %s\n", dev, hex);
     } else
 #endif
     printf("backend %s\n", K->name);
