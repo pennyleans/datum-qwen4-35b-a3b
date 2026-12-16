@@ -220,6 +220,7 @@ not by itself witness L-3; the compile flags and the PTX check do.
 | NEON kernel of the exact form (`df_neon.c` `int_matvec`: the integer sums by 16-lane byte products, the float steps of the scalar kernel), built for aarch64 and run under qemu-aarch64: the random-row test above at -O0 and -O2, and the synthetic model, 20 positions | every finite output byte-equal to the scalar kernel; the model digest equals the x86 one |
 
 | NEON kernel on an M4: real file, check prompt and 27 greedy steps, Apple clang 21 (1 thread) and gcc 13.3 Linux arm64 (9 threads) | `747fcc60...9282e9`; 7.96 s against 48.0 s for the scalar kernel on macOS |
+| Apple Metal 32-lane `simdgroup` kernels on an M4 (`src/df_metal.metal` + `src/df_metal.m`, 24 GB Mac mini, `#pragma clang fp contract(off)`, `fastMathEnabled = NO`, integer subnormal `ldexp`/`div`, Tuckerman-checked `sqrt_rne`, zero-copy `MTLStorageModeShared` GGUF mapping with spillover expert staging and `mmap` `Q8_0` Engram): 11 M1 kernels; synthetic model 300 positions x 8 layers token by token and prefill `--batch 33` against `ref`; real 35B file, check prompt and 27 greedy steps | all 11 M1 digests equal; synthetic 2,400 cells equal (`775c4437...b22126`, grid root `459a1d51...eac87d`); real 35B file `747fcc60...9282e9` (`1.94 s` decode, `13.90 tok/s`) |
 
 The tables below this section are edition 1.
 
@@ -297,7 +298,10 @@ shuffle; block outputs added into the residual streams by the kernel that comput
 - PTX: the rule that `.rn` instructions are not fused or reordered by the driver's compiler is
   taken from the PTX ISA document ([NVIDIA-PTX-ISA-9.5], instruction text not quoted here). The
   card run agrees on one card and one driver; it is a probe, not a proof for other cards.
-- Metal is not a law backend: its shading language permits round toward zero and flushed
-  subnormals with no query. It can only pass or fail the probe.
+- Metal: its shading language specification permits round toward zero and flushed subnormals with no
+  query, so `src/df_metal.metal` disables contraction and fast-math, scales subnormal `exp` and
+  `softmax` quotients in integer arithmetic, and verifies `sqrt` by a Tuckerman `fma` residual test.
+  Like the PTX card run, the M4 Metal run (`receipts/mac-mini-m4-metal.json`) is a verified probe on
+  that GPU and OS, not a proof for arbitrary Metal devices.
 - Float tensor cores are outside the law (products there truncate and do not normalize partial
   sums; Fasi, Higham, Mikaitis, Pranesh 2021). Integer tensor cores are exact and allowed for L-5.

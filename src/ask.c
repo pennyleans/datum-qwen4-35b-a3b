@@ -58,7 +58,7 @@ int main(int argc, char **argv) {
     df_model *m = df_model_load(paths, argc - 6, err, sizeof err);
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
     answer a = {m->n_vocab, 0};
-#ifdef DF_CUDA
+#if defined(DF_CUDA) || defined(DF_METAL)
     char name[128];
     if (df_card_options(DF_CARD_BLOCK, DF_CARD_WIDE, DF_CARD_DEEP, DF_CARD_F32_DOWN, DF_CARD_PAR, DF_CARD_FUSE) ||
         df_card_last_slots(df_card_prompt_batch(n))) { fprintf(stderr, "refused: invalid card defaults\n"); return 3; }
@@ -76,7 +76,7 @@ int main(int argc, char **argv) {
 #elif defined(DF_SCALAR)
     const df_kernels *k = &df_ref;
 #else
-#error Build with DF_CUDA, DF_AVX2, DF_NEON or DF_SCALAR
+#error Build with DF_CUDA, DF_METAL, DF_AVX2, DF_NEON or DF_SCALAR
 #endif
     int threads = number(argv[1]);
     if (!threads) { fprintf(stderr, "refused: expected a positive thread count\n"); return 2; }
@@ -90,7 +90,7 @@ int main(int argc, char **argv) {
     for (int i = 0; !bad; i++) {
         printf("%d\n", a.next);
         if (i + 1 == limit || a.next == stop1 || a.next == stop2) break;
-#ifdef DF_CUDA
+#if defined(DF_CUDA) || defined(DF_METAL)
         bad = df_card_step(c, a.next, lg);
 #else
         bad = df_step(c, a.next, lg);
@@ -98,7 +98,7 @@ int main(int argc, char **argv) {
         if (!bad) pick(&a, n + i, lg);
     }
     double elapsed = now() - start;
-#ifdef DF_CUDA
+#if defined(DF_CUDA) || defined(DF_METAL)
     df_card_free(c);
 #else
     free(lg);
