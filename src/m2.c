@@ -97,6 +97,7 @@ int main(int argc, char **argv) {
             fclose(of);
         }
         else if (np < 8) paths[np++] = argv[i];
+        else { fprintf(stderr, "refused: more than 8 files\n"); return 2; }
     }
     if (!ids || np == 0) { fprintf(stderr, "usage: m2 [--backend B] [--threads N] [--ctx N] --ids FILE [--logits OUT] [--last] [--greedy N] [--stop ID] [--tap NAME] [--edition 1|2] MODEL.gguf [MORE.gguf]\n"); return 2; }
     const df_kernels *K = &df_ref;

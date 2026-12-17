@@ -150,6 +150,7 @@ int main(int argc, char **argv) {
             fclose(of);
         }
         else if (np < 8) paths[np++] = argv[i];
+        else { fprintf(stderr, "refused: more than 8 files\n"); return 2; }
     }
     if (!ptx || !ids || np == 0) {
         fprintf(stderr, "usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid] [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph] [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par] [--fuse N] [--prefill] [--batch N] [--tensor 0|1] [--step-first K] [--mtp D [--oracle FILE]] MODEL.gguf [MORE.gguf]\n");

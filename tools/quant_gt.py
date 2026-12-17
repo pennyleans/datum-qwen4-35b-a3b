@@ -3,19 +3,27 @@
 n-gram table. Outside the law (6.2 rule 1): binary64 is allowed and the output need not repeat across
 machines; the files it writes are pinned by SHA-256 afterwards. numpy only.
 
-  quant_gt.py layers --layers 0,1 --ids CALIB.ids --model PART1.gguf --table TABLE.gguf_file
-                     --gtcal BUILD/gtcal --out DIR [--threads N] [--seq 2048] [--rev REV]
-      For each layer: fetch the BF16 experts of the upstream checkpoint by HTTP range (no file on disk),
-      check each against the stock tensor of the same name (correlation > 0.98 per expert, else stop),
-      gather rotated input and SwiGLU Grams from the stock model over CALIB.ids (one pass for all layers),
-      quantize gate and up to GT1_XS and down to GT2_XS with error feedback (GPTQ), and write
-      DIR/blk.L.gt.gguf, an overlay that goes in front of the stock files, and DIR/blk.L.json.
+  quant_gt.py layers --layers 0,1 --ids CALIB.ids --model PART1.gguf [--table TABLE.gguf_file]
+                     --gtcal BUILD/gtcal --out DIR [--threads N] [--seq 2048] [--rev REV | --upstream DIR]
+                     [--ptx PTX --batch B] [--group G] [--lite] [--polish SWEEPS]
+      For each group of G layers (the MTP block, layer n_layer, always alone): fetch the BF16 experts of the
+      upstream checkpoint by HTTP range (no file on disk; --upstream reads a local copy), check each against
+      the stock tensor of the same name (correlation > 0.98 per expert, else stop), gather rotated input and
+      SwiGLU Grams from the stock model over CALIB.ids (one tap pass per group; --ptx taps on the card with
+      gtcal tap-card in passes of B positions), quantize gate and up to GT1_XS and down to GT2_XS with error
+      feedback (GPTQ) and a discrete polish, and write DIR/blk.L.gt.gguf, an overlay that goes in front of the
+      stock files, and DIR/blk.L.json. --lite also writes DIR/blk.L.down1.gguf, down as GT1_XS. A layer whose
+      json exists is skipped, so a stopped run resumes. The next group's fetch runs beside this group's work.
+      Memory: about 9 GB per layer of a group, and the next group's weights (about 5 GB a layer).
+  quant_gt.py pack --model PART1.gguf --overlays DIR --out FILE [--lite] [--keep-gt2 0,1]
+      One file from the stock file and the overlays: every routed expert tensor from DIR, the rest copied
+      byte for byte. --lite takes down from blk.L.down1.gguf, except on the --keep-gt2 layers.
   quant_gt.py table --model PART1.gguf --table TABLE.gguf_file --out FILE [--type 1003|1004]
       The n-gram table from its Q8_0 rows: rotate each run of 64 by H_64 and round to GT1_E128 (or GT2_E128).
 
 Every overlay carries datum.gt.law_edition 3, hadamard_block 64, routed_hadamard and engram_hadamard true,
 and source_sha256 of PART1.gguf (--source-sha256 to skip hashing a file already hashed)."""
-import argparse, hashlib, json, os, subprocess, sys, time, urllib.request
+import argparse, concurrent.futures, hashlib, json, os, subprocess, sys, time, urllib.request
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gguf_lite as G
@@ -47,17 +55,24 @@ def get(url, a=None, b=None, tries=6):
 
 
 class Upstream:
-    def __init__(self, rev):
-        self.rev = rev
-        self.index = json.loads(get(HF.format(repo=REPO, rev=rev, path="model.safetensors.index.json")))["weight_map"]
+    def __init__(self, rev, root=None):
+        self.rev, self.root = rev, root
+        self.index = json.loads(self.get("model.safetensors.index.json"))["weight_map"]
         self.heads = {}
 
+    def get(self, path, a=None, b=None):
+        """bytes a..b (inclusive) of a checkpoint file, or all of it"""
+        if self.root is None: return get(HF.format(repo=REPO, rev=self.rev, path=path), a, b)
+        with open(os.path.join(self.root, path), "rb") as f:
+            if a is None: return f.read()
+            f.seek(a); return f.read(b - a + 1)
+
     def tensor(self, name):
+        if name not in self.index: raise SystemExit(f"refused: the checkpoint has no tensor {name}")
         shard = self.index[name]
-        url = HF.format(repo=REPO, rev=self.rev, path=shard)
         if shard not in self.heads:
-            n = int.from_bytes(get(url, 0, 7), "little")
-            self.heads[shard] = (8 + n, json.loads(get(url, 8, 8 + n - 1)))
+            n = int.from_bytes(self.get(shard, 0, 7), "little")
+            self.heads[shard] = (8 + n, json.loads(self.get(shard, 8, 8 + n - 1)))
         base, h = self.heads[shard]
         t = h[name]
         if t["dtype"] != "BF16": raise SystemExit(f"refused: {name} is {t['dtype']}, not BF16")
@@ -65,7 +80,7 @@ class Upstream:
         buf = bytearray(b - a); step = 64 << 20
         for o in range(0, b - a, step):
             e = min(o + step, b - a)
-            buf[o:e] = get(url, base + a + o, base + a + e - 1)
+            buf[o:e] = self.get(shard, base + a + o, base + a + e - 1)
         u = np.frombuffer(buf, np.uint16).astype(np.uint32) << 16
         return u.view(np.float32).reshape(t["shape"])
 
@@ -83,9 +98,19 @@ def stock_rows(gtcal, name, files, rows_per_e, cols):
 
 
 def corr(a, b):
-    a = a.reshape(a.shape[0], -1).astype(np.float64); b = b.reshape(b.shape[0], -1).astype(np.float64)
-    a = a - a.mean(1, keepdims=True); b = b - b.mean(1, keepdims=True)
-    return (a * b).sum(1) / np.sqrt((a * a).sum(1) * (b * b).sum(1))
+    """correlation of each expert's weights, one expert at a time"""
+    out = np.empty(a.shape[0])
+    for e in range(a.shape[0]):
+        x = a[e].astype(np.float64).ravel(); y = b[e].astype(np.float64).ravel()
+        x -= x.mean(); y -= y.mean()
+        out[e] = (x @ y) / np.sqrt((x @ x) * (y @ y))
+    return out
+
+
+def up_names(l, n_layer):
+    """upstream names of a layer's routed experts (llama.cpp 60caf033b, conversion/qwen.py: mtp.layers.0 is blk.n_layer)"""
+    p = f"model.language_model.layers.{l}.mlp.experts." if l < n_layer else f"mtp.layers.{l - n_layer}.mlp.experts."
+    return p + "gate_up_proj", p + "down_proj"
 
 
 # ---- Grams from the stock model (6.1 pass 1, one pass for every listed layer) ----
@@ -97,7 +122,9 @@ def rot(x, dtype=np.float32):
 
 
 def grams(args, layers):
-    cmd = [args.gtcal, "tap", ",".join(map(str, layers)), str(args.seq), str(args.threads), args.ids, args.model, args.table]
+    L = ",".join(map(str, layers))
+    if args.ptx: cmd = [args.gtcal, "tap-card", L, str(args.seq), str(args.batch), args.ids, args.ptx] + args.files
+    else: cmd = [args.gtcal, "tap", L, str(args.seq), str(args.threads), args.ids] + args.files
     log("taps:", " ".join(cmd))
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=1 << 24)
     hd = p.stdout.readline().split()
@@ -134,6 +161,7 @@ def grams(args, layers):
                 s["gi"][e] += Xe.T @ Xe; s["gm"][e] += He.T @ He; s["n"][e] += b - a
         log(f"grams: {seen} tokens")
     if p.wait() != 0: raise SystemExit("refused: gtcal failed")
+    if not seen: raise SystemExit(f"refused: no calibration sequence of {args.seq} ids in {args.ids}")
     return S, (E, F, U)
 
 
@@ -230,6 +258,36 @@ def gptq(W, Uc, dead, lv):
     return D, LS, Q
 
 
+def polish(W, D, LS, Q, H, lv, sweeps):
+    """6.1 pass 2 step 4, the discrete polish: coordinate descent on tr(E (H + lambda I) E^T), E = W - dequant,
+    with GPTQ's damping, so a Hessian of few tokens cannot be fit in its null space.
+    Each sweep visits every weight once and moves it one level toward lower loss when the move lowers it
+    (the loss is quadratic, so the test is exact). Scales stay. Columns in blocks of 32: inside a block the
+    gradient G = E H is kept current for the block's columns, after it for all. Returns Q and the moves."""
+    e, R, Cn = Q.shape
+    Hf = H.astype(np.float32)
+    Hf += (DAMP * np.einsum("eii->ei", Hf).mean(-1))[:, None, None] * np.eye(Cn, dtype=np.float32)
+    hd = np.einsum("eii->ei", Hf)
+    sc = np.repeat(np.repeat(D.astype(np.float32), 8, -1) * LS.astype(np.float32), 32, -1).astype(np.float32)
+    Q = Q.copy(); E = W - sc * Q.astype(np.float32); moved = 0
+    for _ in range(sweeps):
+        G = np.matmul(E, Hf)
+        for b in range(0, Cn, 32):
+            dE = np.zeros((e, R, 32), np.float32); Hb = Hf[:, b:b + 32, b:b + 32]
+            for j in range(32):
+                c = b + j
+                g = G[:, :, c] + np.einsum("erk,ek->er", dE[:, :, :j], Hb[:, :j, j]) if j else G[:, :, c]
+                s, step = sc[:, :, c], np.sign(g).astype(np.int8)
+                ok = (s > 0) & (np.abs(Q[:, :, c] + step) <= lv) & (2 * np.abs(g) > s * hd[:, c][:, None])
+                d = np.where(ok, step, 0).astype(np.int8)
+                Q[:, :, c] += d
+                dE[:, :, j] = -d.astype(np.float32) * s
+                moved += int(ok.sum())
+            E[:, :, b:b + 32] += dE
+            G += np.matmul(dE, Hf[:, b:b + 32, :])
+    return Q, moved
+
+
 def dequant(D, LS, Q):
     e, R, Cn = Q.shape
     s = (np.repeat(D.astype(np.float32), 8, -1) * LS.astype(np.float32)).astype(np.float32)
@@ -262,13 +320,13 @@ def blocks(ttype, D, LS, Q):
     return C.encode(ttype, D.reshape(-1), LS.reshape(-1, 8), Q.reshape(-1, 256).astype(np.int32)).reshape(e, R, nb * C.BYTES[ttype])
 
 
-def quant_tensors(Ws, stocks, Hs, ttype, chunk, tag):
+def quant_tensors(Ws, stocks, Hs, ttype, chunk, tag, sweeps=0):
     """Ws: rotated BF16 [NE, R, Cn] tensors that read the same input (gate and up), stocks: the decoded stock
     tensors (rotated, any float type), Hs(e) -> [Cn, Cn]. One factor of H^-1 per expert serves them all.
     Returns the blocks [NE, R, row bytes] of each and a report per tensor: the calibration output error
     tr(dW H dW^T) relative to tr(W H W^T) for GPTQ, plain rounding and the stock file."""
     lv = C.LEVELS[ttype]; NE = Ws[0].shape[0]
-    outs = [None] * len(Ws); reps = [dict(gptq=0.0, rtn=0.0, stock=0.0, base=0.0, werr=0.0, wnorm=0.0) for _ in Ws]
+    outs = [None] * len(Ws); reps = [dict(gptq=0.0, gptq0=0.0, rtn=0.0, stock=0.0, base=0.0, werr=0.0, wnorm=0.0, polish_moves=0) for _ in Ws]
     for e0 in range(0, NE, chunk):
         e1 = min(e0 + chunk, NE)
         H = np.stack([Hs(e) for e in range(e0, e1)])
@@ -276,6 +334,9 @@ def quant_tensors(Ws, stocks, Hs, ttype, chunk, tag):
         for i, (Wr, St) in enumerate(zip(Ws, stocks)):
             W = Wr[e0:e1]; r = reps[i]
             D, LS, Q = gptq(W, Uc, dead, lv)
+            if sweeps:
+                r["gptq0"] += proxy(dequant(D, LS, Q) - W, H)
+                Q, nm = polish(W, D, LS, Q, H, lv, sweeps); r["polish_moves"] += nm
             Wq = dequant(D, LS, Q)
             b = blocks(ttype, D, LS, Q)
             if outs[i] is None: outs[i] = np.empty((NE,) + b.shape[1:], np.uint8)
@@ -285,9 +346,10 @@ def quant_tensors(Ws, stocks, Hs, ttype, chunk, tag):
             r["rtn"] += proxy(rtn(W, lv, ttype) - W, H)
             r["stock"] += proxy(St[e0:e1].astype(np.float32) - W, H)
         log(f"  {tag} experts {e1}/{NE}: output error " + "; ".join(
-            f"gptq {r['gptq'] / r['base']:.5f} rtn {r['rtn'] / r['base']:.5f} stock {r['stock'] / r['base']:.5f}" for r in reps))
+            f"gptq {r['gptq0'] / r['base'] if sweeps else r['gptq'] / r['base']:.5f} polished {r['gptq'] / r['base']:.5f} rtn {r['rtn'] / r['base']:.5f} stock {r['stock'] / r['base']:.5f}" for r in reps))
     for r in reps:
-        for k in ("gptq", "rtn", "stock"): r[k + "_rel"] = r[k] / r["base"] if r["base"] else 0.0
+        if not sweeps: r["gptq0"] = r["gptq"]
+        for k in ("gptq", "gptq0", "rtn", "stock"): r[k + "_rel"] = r[k] / r["base"] if r["base"] else 0.0
         r["weight_rel"] = r["werr"] / r["wnorm"]
     return outs, reps
 
@@ -307,67 +369,137 @@ def gt_keys(w, src):
     w.kv("datum.gt.source_sha256", G.STR, src)
 
 
-def cmd_layers(a):
-    layers = sorted(int(x) for x in a.layers.split(","))
-    os.makedirs(a.out, exist_ok=True)
-    kv, ts = header(a.table)
-    k2, t2 = header(a.model); kv.update(k2); ts.update(t2)        # the set's rule: the earlier file wins
+def stock_set(a):
+    """keys and tensors of the stock set (the earlier file wins), and the file list in set order"""
+    a.files = [a.model] + ([a.table] if a.table else [])
+    kv, ts = {}, {}
+    for f in reversed(a.files):
+        k2, t2 = header(f); kv.update(k2); ts.update(t2)
     arch = kv["general.architecture"]
+    n_mtp = int(kv.get(f"{arch}.nextn_predict_layers", 0))
+    return kv, ts, arch, int(kv[f"{arch}.block_count"]) - n_mtp, n_mtp
+
+
+def load_layer(a, up, ts, l, n_layer):
+    """6.2 rule 2: the BF16 experts of layer l, checked against the stock ones, rotated"""
+    files = a.files
+    merged = f"blk.{l}.ffn_gate_up_exps.weight" in ts
+    ngu, ndn = up_names(l, n_layer)
+    gu = up.tensor(ngu)          # [NE, 2 F, E]
+    dn = up.tensor(ndn)          # [NE, E, F]
+    NE, F2, E = gu.shape; F = F2 // 2
+    if dn.shape != (NE, E, F) or NE != a.n_expert: raise SystemExit(f"refused: upstream shapes {gu.shape} {dn.shape}")
+    if merged:
+        st = stock_rows(a.gtcal, f"blk.{l}.ffn_gate_up_exps.weight", files, 2 * F, E)
+        sg, su = st[:, :F], st[:, F:]
+    else:
+        sg = stock_rows(a.gtcal, f"blk.{l}.ffn_gate_exps.weight", files, F, E)
+        su = stock_rows(a.gtcal, f"blk.{l}.ffn_up_exps.weight", files, F, E)
+    sd = stock_rows(a.gtcal, f"blk.{l}.ffn_down_exps.weight", files, E, F)
+    c = {k: corr(x, y) for k, x, y in (("gate", gu[:, :F], sg), ("up", gu[:, F:], su), ("down", dn, sd))}
+    for k, v in c.items():
+        log(f"blk.{l} {k}: correlation with stock min {v.min():.5f} mean {v.mean():.5f}")
+        if v.min() <= 0.98: raise SystemExit(f"refused: blk.{l} {k} expert {int(v.argmin())} correlates {v.min():.4f} with stock")
+    return dict(merged=merged, E=E, F=F, names=[ngu, ndn],
+                gate=rot(gu[:, :F]), up=rot(gu[:, F:]), down=rot(dn),
+                sgate=rot(sg, np.float16), sup=rot(su, np.float16), sdown=rot(sd, np.float16),
+                corr={k: [float(v.min()), float(v.mean())] for k, v in c.items()})
+
+
+def overlay(path, src, tensors):
+    wr = G.Writer(path, 64); gt_keys(wr, src)
+    for t in tensors: wr.tensor(*t)
+    wr.close()
+    return sha256_file(path)
+
+
+def quant_layer(a, l, w, s, src):
+    """6.1 pass 2 for one layer: the overlay files and the report"""
+    E, F = w["E"], w["F"]
+    (bg, bu), (rg, ru) = quant_tensors([w["gate"], w["up"]], [w["sgate"], w["sup"]], lambda e: h_in(s, e), C.GT1_XS, a.chunk, f"blk.{l} gate, up", a.polish)
+    (bd,), (rd,) = quant_tensors([w["down"]], [w["sdown"]], lambda e: h_mid(s, e), C.GT2_XS, a.chunk, f"blk.{l} down", a.polish)
+    NE = bg.shape[0]
+    if w["merged"]: t = [(f"blk.{l}.ffn_gate_up_exps.weight", [E, 2 * F, NE], C.GT1_XS, np.concatenate([bg, bu], 1).tobytes())]
+    else: t = [(f"blk.{l}.ffn_gate_exps.weight", [E, F, NE], C.GT1_XS, bg.tobytes()), (f"blk.{l}.ffn_up_exps.weight", [E, F, NE], C.GT1_XS, bu.tobytes())]
+    path = os.path.join(a.out, f"blk.{l}.gt.gguf")
+    sha = overlay(path, src, t + [(f"blk.{l}.ffn_down_exps.weight", [F, E, NE], C.GT2_XS, bd.tobytes())])
+    n = s["n"]
+    rep = dict(layer=l, file=os.path.basename(path), sha256=sha, source_sha256=src, upstream=f"{REPO}@{a.rev}", upstream_names=w["names"],
+               calibration=dict(ids_sha256=a.ids_sha, tokens=int(s["N"]), seq=a.seq, taps="card" if a.ptx else "cpu",
+                                routed_min=int(n.min()), routed_median=int(np.median(n)), never_routed=int((n == 0).sum())),
+               hessian="routed input Gram shrunk toward the shared Gram (tau 2048); down on stock h (stock gate and up)",
+               polish_sweeps=a.polish, correlation=w["corr"], gate=rg, up=ru, down=rd)
+    if a.lite:
+        (b1,), (r1,) = quant_tensors([w["down"]], [w["sdown"]], lambda e: h_mid(s, e), C.GT1_XS, a.chunk, f"blk.{l} down GT1", a.polish)
+        p1 = os.path.join(a.out, f"blk.{l}.down1.gguf")
+        rep["lite"] = dict(file=os.path.basename(p1), sha256=overlay(p1, src, [(f"blk.{l}.ffn_down_exps.weight", [F, E, NE], C.GT1_XS, b1.tobytes())]), down=r1)
+    json.dump(rep, open(os.path.join(a.out, f"blk.{l}.json"), "w"), indent=1)
+    log(f"blk.{l}: wrote {path}")
+
+
+def cmd_layers(a):
+    os.makedirs(a.out, exist_ok=True)
+    kv, ts, arch, n_layer, n_mtp = stock_set(a)
     a.n_expert = int(kv[f"{arch}.expert_count"])
+    layers = sorted(int(x) for x in a.layers.split(","))
+    if layers[0] < 0 or layers[-1] >= n_layer + n_mtp: raise SystemExit(f"refused: layers 0 .. {n_layer + n_mtp - 1}")
+    todo = [l for l in layers if not os.path.exists(os.path.join(a.out, f"blk.{l}.json"))]
+    if a.ptx and not a.batch: raise SystemExit("refused: --ptx needs --batch")
     src = a.source_sha256 or sha256_file(a.model)
-    log("source sha256", src)
-    up = Upstream(a.rev)
-    files = [a.model, a.table]
-    # 1. name map and the correlation check, before any compute (6.2 rule 2)
-    W = {}
-    for l in layers:
-        merged = f"blk.{l}.ffn_gate_up_exps.weight" in ts
-        gu = up.tensor(f"model.language_model.layers.{l}.mlp.experts.gate_up_proj")      # [NE, 2 F, E]
-        dn = up.tensor(f"model.language_model.layers.{l}.mlp.experts.down_proj")         # [NE, E, F]
-        NE, F2, E = gu.shape; F = F2 // 2
-        if dn.shape != (NE, E, F) or NE != a.n_expert: raise SystemExit(f"refused: upstream shapes {gu.shape} {dn.shape}")
-        if merged:
-            st = stock_rows(a.gtcal, f"blk.{l}.ffn_gate_up_exps.weight", files, 2 * F, E)
-            sg, su = st[:, :F], st[:, F:]
-        else:
-            sg = stock_rows(a.gtcal, f"blk.{l}.ffn_gate_exps.weight", files, F, E)
-            su = stock_rows(a.gtcal, f"blk.{l}.ffn_up_exps.weight", files, F, E)
-        sd = stock_rows(a.gtcal, f"blk.{l}.ffn_down_exps.weight", files, E, F)
-        c = {k: corr(x, y) for k, x, y in (("gate", gu[:, :F], sg), ("up", gu[:, F:], su), ("down", dn, sd))}
-        for k, v in c.items():
-            log(f"blk.{l} {k}: correlation with stock min {v.min():.5f} mean {v.mean():.5f}")
-            if v.min() <= 0.98: raise SystemExit(f"refused: blk.{l} {k} expert {int(v.argmin())} correlates {v.min():.4f} with stock")
-        W[l] = dict(merged=merged, E=E, F=F,
-                    gate=rot(gu[:, :F]), up=rot(gu[:, F:]), down=rot(dn),
-                    sgate=rot(sg, np.float16), sup=rot(su, np.float16), sdown=rot(sd, np.float16),
-                    corr={k: [float(v.min()), float(v.mean())] for k, v in c.items()})
-        del gu, dn, sg, su, sd
-    # 2. Grams, one pass of the stock model over the calibration ids
-    S, _ = grams(a, layers)
-    # 3. quantize and write one overlay per layer
-    for l in layers:
-        w, s = W[l], S[l]; E, F = w["E"], w["F"]
-        (bg, bu), (rg, ru) = quant_tensors([w["gate"], w["up"]], [w["sgate"], w["sup"]], lambda e: h_in(s, e), C.GT1_XS, a.chunk, f"blk.{l} gate, up")
-        (bd,), (rd,) = quant_tensors([w["down"]], [w["sdown"]], lambda e: h_mid(s, e), C.GT2_XS, a.chunk, f"blk.{l} down")
-        path = os.path.join(a.out, f"blk.{l}.gt.gguf")
-        wr = G.Writer(path, 64); gt_keys(wr, src)
-        NE = bg.shape[0]
-        if w["merged"]:
-            wr.tensor(f"blk.{l}.ffn_gate_up_exps.weight", [E, 2 * F, NE], C.GT1_XS, np.concatenate([bg, bu], 1).tobytes())
-        else:
-            wr.tensor(f"blk.{l}.ffn_gate_exps.weight", [E, F, NE], C.GT1_XS, bg.tobytes())
-            wr.tensor(f"blk.{l}.ffn_up_exps.weight", [E, F, NE], C.GT1_XS, bu.tobytes())
-        wr.tensor(f"blk.{l}.ffn_down_exps.weight", [F, E, NE], C.GT2_XS, bd.tobytes())
-        wr.close()
-        n = s["n"]
-        rep = dict(layer=l, file=os.path.basename(path), sha256=sha256_file(path), source_sha256=src, upstream=f"{REPO}@{a.rev}",
-                   calibration=dict(ids_sha256=sha256_file(a.ids), tokens=int(s["N"]), seq=a.seq,
-                                    routed_min=int(n.min()), routed_median=int(np.median(n)), never_routed=int((n == 0).sum())),
-                   hessian="routed input Gram shrunk toward the shared Gram (tau 2048); down on stock h (IQ4_XS gate and up)",
-                   correlation=w["corr"], gate=rg, up=ru, down=rd)
-        json.dump(rep, open(os.path.join(a.out, f"blk.{l}.json"), "w"), indent=1)
-        log(f"blk.{l}: wrote {path}")
-        del S[l]["gi"]
+    a.ids_sha = sha256_file(a.ids)
+    log("source sha256", src, f"; {len(todo)} of {len(layers)} layers to do")
+    up = Upstream(a.rev, a.upstream)
+    trunk = [l for l in todo if l < n_layer]
+    groups = [trunk[i:i + a.group] for i in range(0, len(trunk), a.group)] + [[l] for l in todo if l >= n_layer]
+    load = lambda g: {l: load_layer(a, up, ts, l, n_layer) for l in g}
+    with concurrent.futures.ThreadPoolExecutor(1) as ex:        # the next group's fetch runs beside this group's compute
+        nxt = ex.submit(load, groups[0]) if groups else None
+        for i, g in enumerate(groups):
+            W = nxt.result()                                         # 1. name map and the check, before any compute on g
+            nxt = ex.submit(load, groups[i + 1]) if i + 1 < len(groups) else None
+            S, _ = grams(a, g)                                       # 2. Grams, one tap pass for the group
+            for l in g:                                              # 3. quantize, one overlay per layer
+                quant_layer(a, l, W.pop(l), S.pop(l), src)
+
+
+def cmd_pack(a):
+    kvs, ts, _ = G.read(a.model)
+    src = a.source_sha256 or sha256_file(a.model)
+    keep = {int(x) for x in a.keep_gt2.split(",") if x != ""}
+    over, used = {}, set()
+    for f in sorted(os.listdir(a.overlays)):
+        m = f.split(".")
+        if len(m) != 4 or m[0] != "blk" or m[3] != "gguf" or m[2] not in ("gt", "down1"): continue
+        l = int(m[1])
+        if m[2] == "down1" and (not a.lite or l in keep): continue
+        okv, ots, _ = G.read(os.path.join(a.overlays, f)); okv = {k: v for k, _, v in okv}
+        if okv.get("datum.gt.source_sha256") != src: raise SystemExit(f"refused: {f} was made from another stock file")
+        for t in ots:
+            if t["name"] not in over or m[2] == "down1": over[t["name"]] = (os.path.join(a.overlays, f), t)
+    def copy(path, off, n):
+        def w(fo):
+            with open(path, "rb") as fi:
+                fi.seek(off)
+                for o in range(0, n, 64 << 20): fo.write(fi.read(min(64 << 20, n - o)))
+        return w
+    wr = G.Writer(a.out, 64)
+    for k, t, v in kvs:
+        if k != "general.alignment" and not k.startswith("split.") and not k.startswith("datum.gt."): wr.kv(k, t, v)
+    gt_keys(wr, src)
+    types = {}
+    for t in ts:
+        if t["name"] in over:
+            path, o = over[t["name"]]; used.add(t["name"])
+            if o["ne"] != t["ne"]: raise SystemExit(f"refused: {t['name']} is {o['ne']} in {path}, {t['ne']} in stock")
+            t = dict(o, path=path)
+        elif "_exps." in t["name"] and not a.partial: raise SystemExit(f"refused: no overlay for {t['name']}")
+        if t["bytes"] is None: raise SystemExit(f"refused: {t['name']} has type {t['type']}, unknown to gguf_lite")
+        wr.tensor(t["name"], t["ne"], t["type"], copy(t.get("path", a.model), t["offset"], t["bytes"]), t["bytes"])
+        types[t["type"]] = types.get(t["type"], 0) + t["bytes"]
+    if set(over) - used: raise SystemExit(f"refused: overlay tensors absent from stock: {sorted(set(over) - used)[:4]}")
+    wr.close()
+    log("wrote", a.out, "; bytes by type:", {k: v for k, v in sorted(types.items())})
+    print(sha256_file(a.out), os.path.basename(a.out))
 
 
 def table_blocks(tt, x):
@@ -416,14 +548,20 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = p.add_subparsers(dest="cmd", required=True)
     q = sp.add_parser("layers")
-    for k in ("--layers", "--ids", "--model", "--table", "--gtcal", "--out"): q.add_argument(k, required=True)
+    for k in ("--layers", "--ids", "--model", "--gtcal", "--out"): q.add_argument(k, required=True)
+    q.add_argument("--table"); q.add_argument("--upstream"); q.add_argument("--ptx"); q.add_argument("--batch", type=int, default=0)
     q.add_argument("--threads", type=int, default=os.cpu_count() or 1); q.add_argument("--seq", type=int, default=2048)
+    q.add_argument("--group", type=int, default=1); q.add_argument("--lite", action="store_true"); q.add_argument("--polish", type=int, default=0)
     q.add_argument("--rev", default="main"); q.add_argument("--chunk", type=int, default=16); q.add_argument("--source-sha256")
     t = sp.add_parser("table")
     for k in ("--model", "--table", "--out"): t.add_argument(k, required=True)
     t.add_argument("--type", default="1003", choices=["1003", "1004"]); t.add_argument("--source-sha256")
+    k = sp.add_parser("pack")
+    for x in ("--model", "--overlays", "--out"): k.add_argument(x, required=True)
+    k.add_argument("--lite", action="store_true"); k.add_argument("--keep-gt2", default="0,1"); k.add_argument("--partial", action="store_true")
+    k.add_argument("--source-sha256")
     a = p.parse_args()
-    {"layers": cmd_layers, "table": cmd_table}[a.cmd](a)
+    {"layers": cmd_layers, "table": cmd_table, "pack": cmd_pack}[a.cmd](a)
 
 
 if __name__ == "__main__":
