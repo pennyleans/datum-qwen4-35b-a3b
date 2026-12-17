@@ -233,10 +233,10 @@ expert bank (DF_GT1_XS, DF_GT2_XS) or the n-gram table (DF_GT1_E128, DF_GT2_E128
 start at a multiple of 4 bytes; or a layer's gate and up are not both edition 3 or both not.
 The scan reads every edition 3 block once at load.
 
-A backend with no kernels for the edition 3 types refuses the file (Metal, until it gains them). The CUDA
-backend reads GT1_XS and GT2_XS rows as stored, a run of 32 trits at a time, and forms the same integer
-s = ls * sum(w * q) as `df_int_block`; it refuses any other edition 3 product. The n-gram table rows are
-decoded and rotated on the host, as on the CPU.
+A backend with no kernels for the edition 3 types refuses the file. The CUDA and Metal backends read GT1_XS
+and GT2_XS rows as stored, a run of 32 trits at a time, and form the same integer s = ls * sum(w * q) as
+`df_int_block`; they refuse any other edition 3 product. The n-gram table rows are decoded and rotated on
+the host, as on the CPU. The Metal kernels are written and not yet run on a Mac (see the evidence table).
 
 ## Evidence at edition 3 (`sh check.sh`)
 
@@ -253,6 +253,7 @@ decoded and rotated on the host, as on the CPU.
 | MTP synthetic model (`fixtures/tiny_mtp.gguf` in front of `tiny.gguf`, written by `tools/make_tiny_mtp.py`: layer 8 is the MTP block), 20 prompt ids and 40 greedy tokens: plain steps, and `df_generate` with D 1, 3 and 7, the block's own drafts and drafts that are the greedy tokens with every fifth one wrong, step and layer by layer, scalar and AVX2, 1 and 4 threads; NEON under qemu-user | one logits digest, `1b1e3edb...e72b875`; with forced drafts, D 3: 16 trunk passes for 40 tokens, D 7: 8 |
 | The CUDA emulation (`-DDF_EMU`) on the MTP synthetic model: `df_card_generate` with D 0, 1, 2, 3 and 7, the block's own drafts and the forced ones, in steps and in passes of 4 to 9 positions, `--fuse 0` and `7`, a stop token; and with the edition 3 trunk and an edition 3 MTP layer; and at the real model's widths (`make_tiny.py wide`: state 128, the packed recurrent kernel), 32 positions | the logits digest of plain steps and the grid root of plain steps; the drafts' logits (`draft digest`) equal the CPU's for every D and flag set; with the rollback left out, another digest |
 | PTX law check on `ptx/df_fwd.ptx` with the snapshot stores, `k_copy` and `k_mtp_pair_b` | every float instruction is on the list and carries `.rn` |
+| Metal: the GT run decoder of `src/df_metal.metal` (`gt_words`) compiled as C++ against `tools/gt_codec.py`, 200 random blocks of each of GT1_XS and GT2_XS | every weight equal; the Metal leg of `check.sh` on an M4 is not yet run |
 | The CUDA emulation: converter records from `gtcal tap-card` (the card in passes of 7 or 32 positions, a fresh context per sequence of 32) against `gtcal tap` (CPU steps), 9 sequences of `fixtures/tiny.ids`: edition 2 layers 0, 3, 5; edition 3 layers 1, 2, 7; the MTP block alone | the same bytes |
 | Every edition 2 digest in `DIGESTS` | unchanged |
 

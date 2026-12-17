@@ -684,6 +684,39 @@ static inline device const u8 *iq4_run(device const u8 *row, int pl, int b, int 
 
 struct run_t { u32 A[4], B[4]; int sa, sb, mn; float dw, dmin; };
 
+/* Edition 3 (L-2b): the 32 trits of run j of a PT5 plane q (52 bytes, five trits a byte, weight i in
+   trit i mod 5 of byte i / 5) as base-4 digits t + 1, two bits each, element e at bits 2e. The run
+   starts at trit o = 32 j mod 5 of byte 32 j / 5 and reaches at most 7 bytes on. As df_fwd.cu. */
+static inline u32 spread2(u32 v) { return (v | (v << 6) | (v << 12) | (v << 18)) & 0x03030303u; }
+static inline u32 pt5_b4(u32 b) {
+    u32 u = (u32)((int)(i8)(u8)b + 121), r = 0;
+    UNROLL_ALL for (int i = 0; i < 5; i++) { const u32 v = u / 3u; r |= (u - 3u * v) << (2 * i); u = v; }
+    return r;
+}
+static inline u64 gt_run(device const u8 *q, int j) {
+    const int p0 = 32 * j / 5, o = 32 * j - 5 * p0;
+    u64 lo = 0, hi = 0;
+    UNROLL_ALL for (int i = 0; i < 8; i++) {
+        const u64 d = (u64)pt5_b4((u32)q[p0 + i]);
+        lo |= i < 6 ? d << (10 * i) : i == 6 ? d << 60 : (u64)0;
+        hi |= i == 6 ? d >> 4 : i == 7 ? d << 6 : (u64)0;
+    }
+    return o ? lo >> (2 * o) | hi << (64 - 2 * o) : lo;
+}
+/* Signed bytes v - k from bytes v >= 0 of at most 8, k = 1 or 4: no borrow crosses a byte. */
+static inline u32 minus_k(u32 x, u32 k) { return ((x | 0x80808080u) - k * 0x01010101u) ^ 0x80808080u; }
+/* The words of run j of a GT1_XS or GT2_XS block: w = t, or 3 t_hi + t_lo. */
+static inline void gt_words(int type, device const u8 *blk, int j, thread u32 *A, thread u32 *B) {
+    const u64 lo = gt_run(blk + 12, j), hi = type == 1002 ? gt_run(blk + 64, j) : (u64)0;
+    UNROLL_ALL for (int c = 0; c < 4; c++) {
+        u32 a = spread2((u32)(lo >> (8 * c)) & 255u), b = spread2((u32)(lo >> (32 + 8 * c)) & 255u);
+        if (type == 1002) {
+            a += 3u * spread2((u32)(hi >> (8 * c)) & 255u); b += 3u * spread2((u32)(hi >> (32 + 8 * c)) & 255u);
+            A[c] = minus_k(a, 4u); B[c] = minus_k(b, 4u);
+        } else { A[c] = minus_k(a, 1u); B[c] = minus_k(b, 1u); }
+    }
+}
+
 /* Zero-copy GGUF block reader: reads Q8_0 (34B), IQ4_XS (136B), Q4_K (144B), Q5_K (176B), and Q6_K (210B)
  * directly in their on-disk GGUF format (no host relay_block or q8_card memory duplication). */
 static inline void run_load(int type, device const u8 *row, int pl, int k, int j, thread run_t *R) {
@@ -728,6 +761,11 @@ static inline void run_load(int type, device const u8 *row, int pl, int k, int j
         R->B[0] = B4.x; R->B[1] = B4.y; R->B[2] = B4.z; R->B[3] = B4.w;
         R->sa = R->sb = q4k_sc(pa, pc, j); R->mn = q4k_mn(pb, pc, j);
         R->dw = half_f(h & 65535u); R->dmin = half_f(h >> 16);
+    } else if (type == 1001 || type == 1002) {          /* edition 3: s = ls * sum(w * q), the same integer as df_int_block */
+        device const u8 *blk = row + (type == 1002 ? 116 : 64) * b;
+        gt_words(type, blk, j, R->A, R->B);
+        R->sa = R->sb = (int)(i8)blk[4 + j];
+        R->dw = half_f(rd16(blk));
     } else {
         device const u8 *blk = row + 210 * b;
         device const u8 *ql = blk + 64 * (j >> 2) + 32 * (j & 1);
@@ -851,7 +889,7 @@ kernel void k_act32_b(constant u64 &jobs [[buffer(0)]], constant int &njobs [[bu
 }
 
 #define TYPE_OF(b, T) ((T) < 0 ? (b)->type : (T) == 12 ? ((b)->type == 13 ? 13 : 12) : (T))
-#define CODED(ty) ((ty) == 8 || (ty) == 12 || (ty) == 13 || (ty) == 14 || (ty) == 23)
+#define CODED(ty) ((ty) == 8 || (ty) == 12 || (ty) == 13 || (ty) == 14 || (ty) == 23 || (ty) == 1001 || (ty) == 1002)
 
 static inline float q8_stripe(device const u8 *row, device const u8 *xq, int s) {
     const int N = 8;
@@ -2135,6 +2173,34 @@ static inline void ple_gate_body(int t, device const df_dev *g, device const df_
         MF(g->gated)[w * E + k] = gv;
         MF(g->nrm)[w * E + k] = (gv * r4) * nc[k];
     }
+}
+
+/* Edition 3, L-5b: y = (1/8) H_64 x on each 64 elements of n, a simdgroup per 64, lane s holding elements
+   s and s + 32; the stages of df_fwht64_f32 in its order (pairs 1, 2, 4, 8, 16 apart through the group,
+   then 32 apart in the lane), each a + b and a - b with a the lower element. y may be x. As df_fwd.cu. */
+static inline void fwht64_body(int t, device const float *x, device float *y, int n) {
+    const int w = t >> 5, s = t & 31;
+    if (64 * w >= n) return;
+    device const float *xb = x + 64 * w;
+    float v0 = xb[s], v1 = xb[s + 32];
+    UNROLL_ALL for (int h = 1; h < 32; h <<= 1) {
+        const float o0 = SHFL(v0, h), o1 = SHFL(v1, h);
+        v0 = (s & h) ? o0 - v0 : v0 + o0;
+        v1 = (s & h) ? o1 - v1 : v1 + o1;
+    }
+    device float *yb = y + 64 * w;
+    yb[s] = (v0 + v1) * 0.125f;
+    yb[s + 32] = (v0 - v1) * 0.125f;
+}
+kernel void k_fwht64(constant u64 &x [[buffer(0)]], constant u64 &y [[buffer(1)]], constant int &n [[buffer(2)]],
+                     uint gid [[thread_position_in_grid]]) {
+    fwht64_body((int)gid, CF(x), reinterpret_cast<device float *>(y), n);
+}
+kernel void k_fwht64_b(constant u64 &x [[buffer(0)]], constant u64 &y [[buffer(1)]], constant int &n [[buffer(2)]],
+                       constant int &per [[buffer(3)]], constant int &nslot [[buffer(4)]], constant u64 &slab [[buffer(5)]],
+                       uint gid [[thread_position_in_grid]]) {
+    int t = (int)gid, sb = t / per; if (sb >= nslot) return; t -= sb * per; const u64 so = (u64)sb * slab;
+    fwht64_body(t, AT(device const float *, x), AT(device float *, y), n);
 }
 
 kernel void k_ple_gate(constant u64 &g [[buffer(0)]], constant u64 &l [[buffer(1)]], uint gid [[thread_position_in_grid]]) {

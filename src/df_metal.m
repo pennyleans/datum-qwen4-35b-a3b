@@ -607,6 +607,7 @@ typedef struct {
     stage_t down[2], up[2], attn_out, ffn_exp, ffn_down, ple_in;
     stages_t attn_in, ffn_in;
     int down_qk8;
+    int rot_in, rot_mid; /* edition 3, L-5b: the routed experts read H_64 cur (xr) and H_64 h (in place) */
     int spill; /* 1 when routed experts spill into the permanently-wired staging buffer on 24 GB Macs */
     uint8_t *spill_tg, *spill_tu, *spill_dn; /* anonymous RAM cache so XNU never evicts spillover experts to external SSD */
     cu_ptr L, hc_norm[2];
@@ -669,7 +670,8 @@ struct df_card {
          k_rms, k_out_res, k_out_res_q8, k_up_mix, k_up_mix_q6,
          k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route,
          k_ffn_out, k_ffn_out_qk8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
-         k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv;
+         k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64;
+    cu_ptr xr; /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
     void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b;
 };
 
@@ -751,6 +753,7 @@ static df_job *job_at(df_card *c, const df_tensor *t, cu_ptr custom_w, size_t fi
     size_t rb = df_row_bytes(t->type, n_in);
     memset(j, 0, sizeof *j);
     j->x = x; j->y = y;
+    if (DF_IS_GT(t->type) && !df_int_covers(t->type, n_in) && !decode_next) refuse("an edition 3 product this backend has no kernel for (GT1_XS and GT2_XS rows of whole blocks only)", 0);   /* L-8 */
     if (!custom_w && t->type != 0 && !df_int_covers(t->type, n_in) && (decode_next || fam(t->type) >= 0)) {
         float *h = (float *)xalloc((size_t)n_out * (size_t)n_in, sizeof(float));
         for (int r = 0; r < n_out; r++) df_row_decode(t->type, t->data + (first_row + (size_t)r) * rb, n_in, h + (size_t)r * (size_t)n_in);
@@ -876,7 +879,6 @@ static void slots_up(df_card *c) {
 }
 
 df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *name, int cap, uint8_t ptx_sha[32]) {
-    if (m->gt) refuse("edition 3 (DF_GT*) tensors: this backend has no kernels for them yet", 0);   /* L-8 */
     @autoreleasepool {
         df_card *c = (df_card *)xalloc(1, sizeof *c);
         size_t sn = 0;
@@ -911,7 +913,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     X(qi, (size_t)ih * id) X(att, (size_t)hd * nh) X(cells, max_sel) X(lg, (size_t)nh * max_sel) X(aw, (size_t)nh * max_sel) \
     X(sd, (size_t)ih * n_pool) X(score, n_pool) X(beta, m->ssm_v_heads) X(eg, m->ssm_v_heads) X(gated, hcd) X(nrm, hcd) \
     X(logits, c->last_only ? 0 : m->n_vocab) X(injw, hc) X(sel, n_pool) X(qa, qa_floats) X(dn, opt_slots > 1 ? (size_t)U * E : 1)
-        size_t qa_floats = ((size_t)hcd + (size_t)lr + 2 * (size_t)E + (size_t)hd * nh + (size_t)cd + (size_t)vd + (size_t)U * F + (size_t)Fs) / 2 + 64 * ((size_t)U + 24);
+        size_t qa_floats = ((size_t)hcd + (size_t)lr + (m->gt ? 3 : 2) * (size_t)E + (size_t)hd * nh + (size_t)cd + (size_t)vd + (size_t)U * F + (size_t)Fs) / 2 + 64 * ((size_t)U + 24);
         n_qreg = 0; qa_used = 0; qa_cap = 4 * qa_floats;
         c->n_slot = opt_slots; c->job_cap = m->n_layer * 48 + 8;
         c->host_all = (float *)host_alloc(sizeof(float) * ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot);
@@ -923,6 +925,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 #define X(f, n) g->f = off; off += (4 * (size_t)(n) + 255) & ~(size_t)255;
             SLOT_BUFS(X)
 #undef X
+            c->xr = m->gt ? off : 0; off += m->gt ? (4 * (size_t)E + 255) & ~(size_t)255 : 0;
             c->slab = (off + 4095) & ~(size_t)4095;
             c->slab0 = dev_alloc((size_t)c->n_slot * c->slab);
             dev_zero(c->slab0, (size_t)c->n_slot * c->slab);
@@ -930,6 +933,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 #define X(f, n) g->f += c->slab0;
             SLOT_BUFS(X)
 #undef X
+            if (m->gt) c->xr += c->slab0;
         }
         g->in = g->res + 4 * (cu_ptr)hcd;
         cu_ptr step_ptr = g->in + 4 * (cu_ptr)(E + 128);
@@ -1092,12 +1096,13 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
                 const df_tensor *tu = y->gate_up_exps ? y->gate_up_exps : y->up_exps;
                 int per = y->gate_up_exps ? 2 * F : F;
                 place_next = spill ? 0 : opt_place;
-                j = job_at(c, tg, spill ? c->exp_tg_gpu : 0, 0, E, F, g->cur, g->g + 4 * (cu_ptr)(a * F), DF_POST_SWIGLU);
+                j = job_at(c, tg, spill ? c->exp_tg_gpu : 0, 0, E, F, y->rot_in ? c->xr : g->cur, g->g + 4 * (cu_ptr)(a * F), DF_POST_SWIGLU);
                 j->pick = g->pick; j->pick_i = a; j->pick_rows = per;
                 second_at(c, j, tu, spill ? c->exp_tu_gpu : 0, y->gate_up_exps ? (size_t)F : 0);
             }
-            q_carry = 1;
+            q_carry = !y->rot_in;   /* the stage before (ffn_in) read cur, and nothing writes it in between; H_64 cur has codes of its own */
             L->ffn_exp = stage(c, "ffn_exp", 0);
+            L->rot_in = y->rot_in; L->rot_mid = y->rot_mid;
             for (int a = 0; a < U; a++) {
                 j = job_at(c, y->down_exps, spill ? c->exp_dn_gpu : 0, 0, F, E, g->g + 4 * (cu_ptr)(a * F), 0, DF_POST_NONE);
                 j->pick = g->pick; j->pick_i = a; j->pick_rows = E;
@@ -1130,6 +1135,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         K(k_qsa_logit, BXW);
         c->k_qsa_val = kget(c, "k_qsa_val4", &BXW, 1);
         K(k_ple_gate, BXW);
+        if (m->gt) K(k_fwht64, BXW);
         c->k_ple_conv = kget(c, "k_ple_conv", &BXW, 1);
 #undef K
         c->f_ple_hist_b = kget(c, "k_ple_hist_b", &BXW, 0).f;
@@ -1460,6 +1466,15 @@ static void stage_spill_experts(df_card *c, int il) {
     }
 }
 
+/* Edition 3, L-5b: y = (1/8) H_64 x on n elements (y may be x). The launch writes no codes, and
+   the next stage that reads y codes it again. */
+static void fwht(df_card *c, cu_ptr x, cu_ptr y, int n) {
+    void *a[] = {&x, &y, &n};
+    DIAG(c->tag = "fwht64");
+    kick(c, c->k_fwht64, (size_t)(n / 64) * 32, a, 3);
+    wrote(c, 0, 0, 0);
+}
+
 static void ffn(df_card *c, clayer *L, int il) {
     const df_dev *g = &c->g;
     cu_ptr step_base = g->in + 4 * (cu_ptr)(g->E + 128);
@@ -1469,7 +1484,9 @@ static void ffn(df_card *c, clayer *L, int il) {
     const int per_warp = c->nb ? 8 : 1;
     kick(c, c->k_route, (size_t)((g->n_expert + per_warp - 1) / per_warp) * 32, r, 3);
     if (L->spill) stage_spill_experts(c, il);
+    if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), g->E);
     mv(c, L->ffn_exp, 0);
+    if (L->rot_mid) fwht(c, at(c, g->g), at(c, g->g), g->n_used * g->F);
     codes(c, L->ffn_down);
     DIAG(c->tag = L->ffn_down.tag);
     kick(c, L->down_qk8 && g->F <= 512 && g->Fs <= 512 ? c->k_ffn_out_qk8 : c->k_ffn_out, (size_t)g->E * 32, o, 2);

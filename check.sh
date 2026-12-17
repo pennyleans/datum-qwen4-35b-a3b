@@ -224,7 +224,7 @@ check_card() {
         [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$(pin tiny_logits)" ] &&
         [ "$(awk '/^grid root/ {print $3}' "$log")" = "$(pin tiny_root)" ]
 }
-# edition 3 (CUDA): tiny_gt.gguf in front of tiny.gguf, every layer and the logits against the CPU
+# edition 3: tiny_gt.gguf in front of tiny.gguf, every layer and the logits against the CPU
 check_card_gt() {
     log=$1; shift
     "$out/m3" $mod_arg "$mod_file" --ids "$here/fixtures/tiny.ids" --grid --check ref "$@" "$gtf" "$tiny" > "$log" 2>&1 &&
@@ -281,13 +281,13 @@ elif [ "$card" = 1 ]; then
         else
             tail -5 "$out/card-prefill.log"; note FAIL "card: synthetic prefill differs (log: $out/card-prefill.log)"
         fi
+        if check_card_gt "$out/card-gt.log" && check_card_gt "$out/card-gt-prefill.log" --prefill --batch 33; then
+            card_gt=$(awk '/^logits digest/ {print $3}' "$out/card-gt.log")
+            note PASS "card: edition 3 synthetic model matches the CPU at every layer and in the logits, step and prefill ($card_gt)"
+        else
+            note FAIL "card: edition 3 synthetic model differs (logs: $out/card-gt.log, $out/card-gt-prefill.log)"
+        fi
         if [ "$card_be" = cuda ]; then
-            if check_card_gt "$out/card-gt.log" && check_card_gt "$out/card-gt-prefill.log" --prefill --batch 33; then
-                card_gt=$(awk '/^logits digest/ {print $3}' "$out/card-gt.log")
-                note PASS "card: edition 3 synthetic model matches the CPU at every layer and in the logits, step and prefill ($card_gt)"
-            else
-                note FAIL "card: edition 3 synthetic model differs (logs: $out/card-gt.log, $out/card-gt-prefill.log)"
-            fi
             if [ -n "$mtp_logits" ]; then
                 if check_card_mtp "$out/card-mtp.log" "$mtp_d3" --mtp 3 &&
                    check_card_mtp "$out/card-mtp-oracle.log" "$mtp_d3o" --mtp 3 --oracle "$out/mtp-oracle.ids" --prefill --batch 7 --grid --check ref &&
