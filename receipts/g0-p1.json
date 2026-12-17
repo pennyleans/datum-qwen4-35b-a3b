@@ -1,0 +1,169 @@
+{
+ "gate": "G0",
+ "commit": "7965839ad8045c0279803c6db11cb2142cb04017c7f0447d53d6edc1d54a4260",
+ "positions": 4565,
+ "stock_nll": 0.44113639352967243,
+ "stock_digest": "a75f79515032623560bb4c6c6e6d61b31eaa8c5ffd495d01e8fc4c46d2ed4d88",
+ "source_sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832",
+ "corpus": "a1476267922817423fc37289366bbf72a1bdc3aca65f6c1dd6465c9373c7af05",
+ "layers": {
+  "0": {
+   "layer": 0,
+   "file": "blk.0.gt.gguf",
+   "sha256": "0631a2b2942c8d4b62273abd759bac4e2ad9bc0035fc80df8c8eaff166fa77f5",
+   "source_sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832",
+   "upstream": "Qwen/Qwen4-35B-A3B@main",
+   "calibration": {
+    "ids_sha256": "a1476267922817423fc37289366bbf72a1bdc3aca65f6c1dd6465c9373c7af05",
+    "tokens": 131072,
+    "seq": 2048,
+    "routed_min": 0,
+    "routed_median": 3843,
+    "never_routed": 1
+   },
+   "hessian": "routed input Gram shrunk toward the shared Gram (tau 2048); down on stock h (IQ4_XS gate and up)",
+   "correlation": {
+    "gate": [
+     0.9957378874806208,
+     0.9963175260684026
+    ],
+    "up": [
+     0.9958110928224848,
+     0.9964096057790519
+    ],
+    "down": [
+     0.9967323118809231,
+     0.9970812822324377
+    ]
+   },
+   "gate": {
+    "gptq": 338.3062020417511,
+    "rtn": 1879.671539691688,
+    "stock": 26.648373125318635,
+    "base": 14799.88868787871,
+    "werr": 55844.479736328125,
+    "wnorm": 210691.552734375,
+    "gptq_rel": 0.022858699087299757,
+    "rtn_rel": 0.12700578898482945,
+    "stock_rel": 0.001800579294028338,
+    "weight_rel": 0.265053244952506
+   },
+   "up": {
+    "gptq": 323.4663528359686,
+    "rtn": 1697.914558656718,
+    "stock": 24.82545332764867,
+    "base": 11070.322863237529,
+    "werr": 53422.509521484375,
+    "wnorm": 201331.7353515625,
+    "gptq_rel": 0.029219233877102162,
+    "rtn_rel": 0.1533753423122983,
+    "stock_rel": 0.002242522971944148,
+    "weight_rel": 0.2653456963861101
+   },
+   "down": {
+    "gptq": 22.320954932460026,
+    "rtn": 51.35970093805115,
+    "stock": 11.125964036696931,
+    "base": 2564.4698214105933,
+    "werr": 8068.411529541016,
+    "wnorm": 184482.4052734375,
+    "gptq_rel": 0.00870392575732567,
+    "rtn_rel": 0.020027414832201305,
+    "stock_rel": 0.004338504568783369,
+    "weight_rel": 0.04373539860119515
+   }
+  },
+  "1": {
+   "layer": 1,
+   "file": "blk.1.gt.gguf",
+   "sha256": "0e8c6ae44514b51a92d2ea0b38851d0eb7230c061771f2d87a25fd23dbad0711",
+   "source_sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832",
+   "upstream": "Qwen/Qwen4-35B-A3B@main",
+   "calibration": {
+    "ids_sha256": "a1476267922817423fc37289366bbf72a1bdc3aca65f6c1dd6465c9373c7af05",
+    "tokens": 131072,
+    "seq": 2048,
+    "routed_min": 1,
+    "routed_median": 2772,
+    "never_routed": 0
+   },
+   "hessian": "routed input Gram shrunk toward the shared Gram (tau 2048); down on stock h (IQ4_XS gate and up)",
+   "correlation": {
+    "gate": [
+     0.9961523305325348,
+     0.9964365591450958
+    ],
+    "up": [
+     0.9962089808578857,
+     0.9964962970408331
+    ],
+    "down": [
+     0.9970152067667694,
+     0.9972933229682166
+    ]
+   },
+   "gate": {
+    "gptq": 532.4371987486782,
+    "rtn": 1873.9455042565648,
+    "stock": 33.14487437618577,
+    "base": 16578.455499845706,
+    "werr": 50189.119384765625,
+    "wnorm": 197885.6923828125,
+    "gptq_rel": 0.03211621243930917,
+    "rtn_rel": 0.11303498714183631,
+    "stock_rel": 0.0019992739598989934,
+    "weight_rel": 0.25362682253790286
+   },
+   "up": {
+    "gptq": 516.7259474676207,
+    "rtn": 1696.8427180785984,
+    "stock": 31.634794730683627,
+    "base": 11965.359859367001,
+    "werr": 48765.558349609375,
+    "wnorm": 192295.2431640625,
+    "gptq_rel": 0.04318515728242851,
+    "rtn_rel": 0.14181292815445384,
+    "stock_rel": 0.0026438648818337494,
+    "weight_rel": 0.2535973201791766
+   },
+   "down": {
+    "gptq": 6.611629619301826,
+    "rtn": 19.232999594923665,
+    "stock": 4.014663604590566,
+    "base": 944.2952116201345,
+    "werr": 7286.330047607422,
+    "wnorm": 184116.3271484375,
+    "gptq_rel": 0.007001655348816396,
+    "rtn_rel": 0.020367570817102273,
+    "stock_rel": 0.004251492070686853,
+    "weight_rel": 0.039574600256570766
+   }
+  }
+ },
+ "runs": [
+  {
+   "run": "blk0",
+   "bar": 0.002,
+   "delta": 0.0025066441391559326,
+   "se": 0.0026882974640557314,
+   "verdict": "miss, not resolved (standard error above the bar)",
+   "logits_digest": "1999670f2fc7265e69c1d499d1655e86c9b5968a61e4f91d32fedc47af85be71"
+  },
+  {
+   "run": "blk1",
+   "bar": 0.002,
+   "delta": -0.0005914911579317938,
+   "se": 0.0028078972512058185,
+   "verdict": "pass, not resolved (standard error above the bar)",
+   "logits_digest": "2b3a8011ecd3ee7de3e491301c27ec64bba3541e95981da72f22d4d94ca1ce49"
+  },
+  {
+   "run": "table",
+   "bar": 0.004,
+   "delta": 0.006195930072819165,
+   "se": 0.004569198639313682,
+   "verdict": "miss, not resolved (standard error above the bar)",
+   "logits_digest": "fa9f26cdfc5d2df19d830a8ce0f1ee528ba8167ae12f80ef0afc60488d91dbea"
+  }
+ ]
+}
