@@ -119,8 +119,27 @@ Sizes: `head_k_dim = head_v_dim = ssm.state_size`, `n_k_heads = ssm.group_count`
 
 `h_norm = rms_norm(h over all hc * n_embd) * hnorm`; `e_norm = rms_norm(tok_embd[token]) * enorm`
 broadcast over streams; `res_hc = eh_proj . [e_norm ; h_norm]` per stream; then one QSA layer with
-its FFN, and its own head mixer (`nextn.hc_head_*`), then the shared `output`. Not needed for M2;
-it is the speculation step of the oracle loop.
+its FFN, and its own head mixer (`nextn.hc_head_*`), then the shared `output`. Tensors:
+`blk.40.nextn.{eh_proj, enorm, hnorm, hc_head_norm, hc_head_down, hc_head_up}` and the usual QSA layer
+tensors under `blk.40`. llama.cpp at `60caf033b`, `src/models/qwen4exp.cpp` (`graph_mtp`).
+
+Index. Cell i of the block's caches holds the pair (the trunk's residual streams after layer 39 at
+position i, the token at position i + 1); its output predicts the token at i + 2. The block runs at
+index i with RoPE position i, so its caches follow the trunk's positions one behind. Once the block is
+on (`df_ctx_mtp`), feeding the token at position q also runs the block at index q - 1 on its true
+pair; nothing is read from cells that a later feed has not written yet.
+
+Drafts (`df_generate`). The cycle starts with y0, the trunk's pick at position p - 1, not yet fed,
+and h0, the trunk's residual streams at p - 1. Draft d (1 .. D) runs the block at index p + d - 2 on
+(h, token), where draft 1 uses (h0, y0) and draft d > 1 uses the block's own residual streams and
+draft d - 1. One trunk pass then feeds [y0, draft 1 .. draft D] at p .. p + D, layer by layer
+(`df_prefill`'s order), keeping a copy of the recurrent state (Gated DeltaNet state and conv history,
+n-gram conv history) after each position. The pass keeps the longest run of drafts the trunk itself
+picks (L-7), a of them, emits the trunk's logits at p .. p + a, puts back the copy after p + a, and
+starts the next cycle at p + a + 1 with the trunk's pick there. QSA caches need no copy: a cell or a
+pool past p + a is written again before any position reads it. Every emitted token is the trunk's
+own pick on fed tokens the trunk picked, so the tokens and logits are those of plain steps; drafts
+change only the count of trunk passes.
 
 ## Functions the graph needs beyond M1
 
@@ -216,5 +235,5 @@ exp, L-4 sum, divide), and the value sum is the L-4 reduction over kept cells in
 - The tokenizer is integer and string work with no float in it. M2 takes token ids as input (ids
   for the test prompts come from a stock run with `--verbose-prompt`); our own tokenizer is M4 work.
 - One sequence, one token per step. There is no batch axis, so there is no batch split to change bytes.
-- The MTP layer (40) is not loaded; it is draft-only and M4 work.
+- The MTP layer (40) loads when the file set holds it (`blk.40.nextn.eh_proj`); without it a set runs as before.
 - Stock attaches the n-gram table file as an extra shard (`--ple FILE`); ours takes it as a second path.

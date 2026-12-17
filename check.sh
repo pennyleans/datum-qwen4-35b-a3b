@@ -179,6 +179,30 @@ if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ]; then
     fi
 fi
 
+# ---- 2c. MTP synthetic model: tiny_mtp.gguf (layer 8 = the MTP block) in front of tiny.gguf ----
+# 20 prompt ids and 40 greedy tokens. df_generate with the block's own drafts, and with drafts that are
+# the greedy tokens with every fifth one wrong (--oracle: each pass keeps 0 .. D drafts and rolls back
+# the rest), must give the tokens and the logits of plain steps.
+mtp_logits=""
+mtpf=$here/fixtures/tiny_mtp.gguf
+if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ]; then
+    if [ "$(sum "$mtpf")" != "$(pin tiny_mtp_file)" ]; then
+        note FAIL "MTP synthetic model: fixtures/tiny_mtp.gguf is not the pinned file"
+    else
+        ok=1
+        awk '{for (i = 1; i <= NF; i++) {print $i; if (++n == 20) exit}}' "$here/fixtures/tiny.ids" > "$out/mtp.ids"
+        "$out/m2" --backend $be --ids "$out/mtp.ids" --greedy 40 "$mtpf" "$tiny" > "$out/mtp-plain.log"
+        mtp_logits=$(awk '/^logits digest/ {print $3}' "$out/mtp-plain.log")
+        [ "$mtp_logits" = "$(pin tiny_mtp_logits)" ] || { note FAIL "MTP synthetic model, plain steps, gave $mtp_logits, pinned $(pin tiny_mtp_logits)"; ok=0; }
+        awk '/^pos / {print $7}' "$out/mtp-plain.log" > "$out/mtp-oracle.ids"
+        for run in "--mtp 3" "--mtp 1 --oracle $out/mtp-oracle.ids" "--mtp 3 --oracle $out/mtp-oracle.ids" "--mtp 7 --oracle $out/mtp-oracle.ids --prefill" "--mtp 3 --oracle $out/mtp-oracle.ids --backend ref --threads $threads"; do
+            d=$("$out/m2" --backend $be --ids "$out/mtp.ids" --greedy 40 $run "$mtpf" "$tiny" | awk '/^logits digest/ {print $3}')
+            [ "$d" = "$mtp_logits" ] || { note FAIL "MTP synthetic model, $run, gave $d"; ok=0; }
+        done
+        [ $ok = 1 ] && note PASS "MTP synthetic model: logits digest $mtp_logits, plain steps and df_generate with drafts (D 1, 3, 7; kept and rolled back)"
+    fi
+fi
+
 # ---- 3. card ----
 ptx=$here/ptx/df_fwd.ptx; metal=$here/src/df_metal.metal
 ptx_sha=$(sum "$ptx"); ptx80_sha=$(sum "$here/ptx/df_fwd80.ptx"); metal_sha=$(sum "$metal")
@@ -299,6 +323,7 @@ commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/
     printf ' "kernels": {'; awk '{printf "%s\"%s\": \"%s\"", (NR > 1 ? ", " : ""), $1, $2}' "$out/kernels.txt"; printf '},\n'
     printf ' "synthetic": {"file_sha256": "%s", "logits": "%s"},\n' "$tiny_sha" "$tiny_logits"
     printf ' "edition3": {"synthetic_logits": "%s", "synthetic_e2_logits": "%s", "refusals": %s},\n' "$gt_logits" "$gt_e2_logits" "$gt_refused"
+    printf ' "mtp": {"synthetic_logits": "%s"},\n' "$mtp_logits"
     printf ' "card": {"device": "%s", "backend": "%s", "ptx_sha256": "%s", "ptx80_sha256": "%s", "metal_sha256": "%s", "tensor_module": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "prefill_grid_root": "%s", "synthetic_gt_logits": "%s", "model_logits": "%s"},\n' "$device" "$card_be" "$ptx_sha" "$ptx80_sha" "$metal_sha" "$tensor" "$card_logits" "$card_root" "$prefill_root" "$card_gt" "$model_card"
     printf ' "tokenizer": {"cases_sha256": "%s", "ids": "%s", "bytes": "%s"},\n' "$(pin tok_cases)" "$tok_ids" "$tok_bytes"
     printf ' "model": {"file_sha256": "%s", "table_sha256": "%s", "logits": "%s"}\n}\n' "$model_sha" "$table_sha" "$model_logits"

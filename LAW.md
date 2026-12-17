@@ -250,6 +250,7 @@ decoded and rotated on the host, as on the CPU.
 | CUDA device kernels compiled for the CPU with the warp operations emulated (`-DDF_EMU`), `tiny_gt.gguf` in front of `tiny.gguf`, 300 positions x 8 layers, against scalar: token by token with `--fuse 0`, `5` and `7`, and layer by layer in passes of 7 and 33 positions | equal at every position and layer; logits digest `bb215928...743a86`, grid root `15b68175...1520a9`; with the GT2_E128 table, `092b9119...5f07d8` |
 | The same emulation with the rotation of h before the routed down product left out | differs at position 0, layer 0 |
 | PTX law check on `ptx/df_fwd.ptx` with the GT decode and `k_fwht64` | every float instruction is on the list and carries `.rn` |
+| MTP synthetic model (`fixtures/tiny_mtp.gguf` in front of `tiny.gguf`, written by `tools/make_tiny_mtp.py`: layer 8 is the MTP block), 20 prompt ids and 40 greedy tokens: plain steps, and `df_generate` with D 1, 3 and 7, the block's own drafts and drafts that are the greedy tokens with every fifth one wrong, step and layer by layer, scalar and AVX2, 1 and 4 threads; NEON under qemu-user | one logits digest, `1b1e3edb...e72b875`; with forced drafts, D 3: 16 trunk passes for 40 tokens, D 7: 8 |
 | Every edition 2 digest in `DIGESTS` | unchanged |
 
 ## Evidence at M1

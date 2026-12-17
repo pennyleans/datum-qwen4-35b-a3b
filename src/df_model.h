@@ -50,6 +50,11 @@ typedef struct {
     const df_tensor *tok_embd, *output, *ple_table;
     const float *head_norm;
     const df_tensor *head_down, *head_up;
+    /* MTP block (GRAPH.md "MTP block"), layer L[n_layer] when mtp is 1: eh_proj [2 n_embd -> n_embd],
+       the norms of the token row and of the trunk residual, and its own head mixer */
+    int mtp;
+    const df_tensor *mtp_eh, *mtp_head_down, *mtp_head_up;
+    const float *mtp_enorm, *mtp_hnorm, *mtp_head_norm;
     df_layer L[DF_MAX_LAYER];
 } df_model;
 
@@ -78,6 +83,21 @@ int df_step(df_ctx *c, int32_t token, float *logits);
 typedef void (*df_logits_fn)(void *user, int pos, const float *logits);
 int df_prefill(df_ctx *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user);
 
+/* MTP. With it on (nonzero when the model has no MTP block), feeding the token at position q also
+ * runs the block at index q - 1 on the pair (the trunk's residual streams at q - 1, the token), so
+ * the block's caches follow the trunk. The trunk's bytes do not change. */
+int df_ctx_mtp(df_ctx *c, int on);
+#define DF_MTP_MAX 7
+/* Greedy generation (L-7 ties), D drafts of the MTP block per trunk pass (0 <= D <= DF_MTP_MAX; D > 0
+ * needs df_ctx_mtp on and a fed position). y0 is the next token, not yet fed. Feeds up to n tokens; fn
+ * receives the logits of each fed position in ascending order and returns nonzero to end after it.
+ * *next is the argmax of the last fed position. A trunk pass takes the drafts as a window of D + 1
+ * tokens and keeps the longest prefix the trunk itself picks, so the tokens and the bytes are those
+ * of the same tokens fed by df_step. Nonzero on refusal. */
+typedef int (*df_pick_fn)(void *user, int pos, const float *logits);
+typedef struct { long passes, drafted, accepted; } df_mtp_stats;
+int df_generate(df_ctx *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st);
+
 /* Host-side parts the card path shares: the RoPE table of one position (cos and sin, n_rot / 2
  * each; nonzero = refused) and the n-gram rows of position p as binary32 [n_embd]. */
 int df_rope_table(const df_model *m, int pos, float *rc, float *rs);
@@ -90,5 +110,9 @@ void df_ctx_tap(df_ctx *c, df_tap_fn fn, void *user);
 /* Not a law run: edition 1 of L-5, binary32 activations against decoded weights for every tensor.
  * Kept for comparisons and as the referee of a backend that still runs edition 1. */
 void df_ctx_edition1(df_ctx *c, int on);
+/* Not a law run either: a test of df_generate's commit and rollback. fn returns the draft for
+ * position pos in place of the block's pick. The tokens and bytes stay those of df_step. */
+typedef int32_t (*df_draft_fn)(void *user, int pos, int32_t pick);
+void df_ctx_draft(df_ctx *c, df_draft_fn fn, void *user);
 #endif
 #endif
