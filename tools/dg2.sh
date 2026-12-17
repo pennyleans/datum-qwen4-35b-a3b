@@ -72,7 +72,7 @@ if [ -z "$tt" ]; then tgt=$table; else tgt=$work/dg2/Qwen4-35B-A3B-engram-$(echo
 if [ ! -f "$tgt" ]; then
     g=$work/g0/table.$ENGRAM.gguf
     if [ -f "$g" ]; then ln "$g" "$tgt" 2>/dev/null || cp "$g" "$tgt"
-    else stamp "table: convert ($ENGRAM)"; $PY "$here/tools/quant_gt.py" table --type "$tt" --model "$model" --table "$table" --out "$tgt.part" --source-sha256 "$src" && mv "$tgt.part" "$tgt"; fi
+    else stamp "table: convert ($ENGRAM)"; $PY "$here/tools/quant_gt.py" table --type "$tt" --gtcal "$out/gtcal" --threads "$threads" --model "$model" --table "$table" --out "$tgt.part" --source-sha256 "$src" && mv "$tgt.part" "$tgt"; fi
 fi
 # ---- the check prompt (5 ids, 27 greedy tokens), G2's runs: steps and MTP drafts (D 3) on the CPU, a pass of 33 and MTP on the card ----
 run() {     # name, then the command; its output is WORK/dg2/NAME.txt once it succeeds

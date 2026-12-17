@@ -19,7 +19,9 @@ machines; the files it writes are pinned by SHA-256 afterwards. numpy only.
       One file from the stock file and the overlays: every routed expert tensor from DIR, the rest copied
       byte for byte. --lite takes down from blk.L.down1.gguf, except on the --keep-gt2 layers.
   quant_gt.py table --model PART1.gguf --table TABLE.gguf_file --out FILE [--type 1003|1004|1005] [--threads N] [--rows N]
+      [--gtcal GTCAL]
       The n-gram table from its Q8_0 rows: rotate each run of 64 by H_64 and round to GT1_E128 (or GT2_E128, GT4_E128).
+      With --gtcal the rows come from gtcal table (src/gtcal.c), the same bytes in C.
 
 Every overlay carries datum.gt.law_edition 3, hadamard_block 64, routed_hadamard and engram_hadamard true,
 and source_sha256 of PART1.gguf (--source-sha256 to skip hashing a file already hashed)."""
@@ -560,6 +562,11 @@ def cmd_table(a):
     step = a.rows
     jobs = [(a.table, t["offset"], rows, r0, min(r0 + step, rows), tt) for r0 in range(0, rows, step)]
     def stream(f):
+        if a.gtcal:     # the same bytes from src/gtcal.c, many times faster
+            p, k = subprocess.Popen([a.gtcal, "table", str(tt), str(a.threads), a.table], stdout=subprocess.PIPE), 0
+            while b := p.stdout.read(1 << 24): f.write(b); k += len(b)
+            if p.wait() or k != G.nbytes(tt, [n, rows]): raise SystemExit("refused: gtcal table failed")
+            return
         with concurrent.futures.ProcessPoolExecutor(a.threads) as ex:
             for i, b in enumerate(ex.map(table_rows, jobs)):
                 f.write(b)
@@ -583,6 +590,7 @@ def main():
     for k in ("--model", "--table", "--out"): t.add_argument(k, required=True)
     t.add_argument("--type", default="1003", choices=["1003", "1004", "1005"]); t.add_argument("--source-sha256")
     t.add_argument("--threads", type=int, default=os.cpu_count() or 1); t.add_argument("--rows", type=int, default=1 << 16)
+    t.add_argument("--gtcal")
     k = sp.add_parser("pack")
     for x in ("--model", "--overlays", "--out"): k.add_argument(x, required=True)
     k.add_argument("--lite", action="store_true"); k.add_argument("--keep-gt2", default="0,1"); k.add_argument("--partial", action="store_true")

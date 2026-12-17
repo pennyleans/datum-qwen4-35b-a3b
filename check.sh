@@ -214,6 +214,30 @@ if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ]; then
     fi
 fi
 
+# ---- 2d. converter: gtcal table (C) writes the n-gram table bytes of tools/quant_gt.py table (numpy) ----
+# A seeded Q8_0 table of 20,000 rows of 128 (one all-zero row), converted to GT1, GT2 and GT4_E128 both ways.
+if python3 -c "import numpy" 2>/dev/null; then
+    $cc $base $fl $omp "$here/src/gtcal.c" $fwd $extra -lm -o "$out/gtcal-cpu"
+    python3 -c 'import sys, numpy as np; sys.path.insert(0, sys.argv[1]); import gguf_lite as G
+r = np.random.default_rng(1); x = r.standard_normal((20000, 4, 32)) * np.exp(r.normal(-4, 1.5, (20000, 4, 1))); x[0] = 0
+d = (np.abs(x).max(-1, keepdims=True) / 127).astype(np.float16); df = d.astype(np.float32)
+q = np.clip(np.rint(np.where(df > 0, x / np.where(df > 0, df, 1), 0)), -127, 127).astype(np.int8)
+G.Writer(sys.argv[2], 64).tensor("per_layer_token_embd.weight", [128, 20000], 8, np.concatenate([d.view(np.uint8), q.view(np.uint8)], -1).tobytes()).close()' \
+        "$here/tools" "$out/q8-table.gguf"
+    ok=1
+    for t in 1003 1004 1005; do
+        python3 "$here/tools/quant_gt.py" table --type $t --threads 2 --model /dev/null --source-sha256 0 \
+            --table "$out/q8-table.gguf" --out "$out/table-py.$t" > "$out/table-py.$t.log" 2>&1 &&
+        python3 "$here/tools/quant_gt.py" table --type $t --threads 2 --gtcal "$out/gtcal-cpu" --model /dev/null --source-sha256 0 \
+            --table "$out/q8-table.gguf" --out "$out/table-c.$t" > "$out/table-c.$t.log" 2>&1 &&
+        cmp -s "$out/table-py.$t" "$out/table-c.$t" || ok=0
+    done
+    [ $ok = 1 ] && note PASS "converter: gtcal table writes the bytes of quant_gt.py table (GT1, GT2 and GT4_E128, 20,000 rows)" ||
+        note FAIL "converter: gtcal table and quant_gt.py table differ (see $out/table-*.log)"
+else
+    note SKIP "converter: no numpy for python3"
+fi
+
 # ---- 3. card ----
 ptx=$here/ptx/df_fwd.ptx; metal=$here/src/df_metal.metal
 ptx_sha=$(sum "$ptx"); ptx80_sha=$(sum "$here/ptx/df_fwd80.ptx"); metal_sha=$(sum "$metal")
