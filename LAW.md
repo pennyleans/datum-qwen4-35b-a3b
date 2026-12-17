@@ -1,8 +1,11 @@
 # Datum arithmetic law
 
-Status: edition 2, 2026-12-11. Edition 1 (2026-12-10) kept binary32 activations in every product;
-edition 2 changes L-5 only: products against coded weights are exact integer sums. Every digest of a
-model with coded tensors is an edition 2 digest; edition 1 digests are marked as such where they remain.
+Status: edition 3, 2026-12-17 (draft). Edition 1 (2026-12-10) kept binary32 activations in every product;
+edition 2 (2026-12-11) changed L-5 only: products against coded weights are exact integer sums. Edition 3
+adds storage and changes nothing before it: four balanced ternary block types (L-2b), an exact
+Walsh-Hadamard rotation at the routed experts and the n-gram rows of a file that uses them (L-5b), and
+their refusals (L-8b). A file without edition 3 tensors gives its edition 2 bytes, and every edition 2
+digest stands. An earlier draft named edition 3 was withdrawn on 2026-12-13, before any release.
 Route: own runtime on the stock GGUF.
 The law fixes, for every operation a forward pass of Qwen4-35B-A3B needs, one result in bytes.
 `src/df_ref.c` is the definition; this page says what it does. Any backend (SIMD, threads, a card)
@@ -30,6 +33,29 @@ Block decoders, per 256 weights:
   sub-block scale minus 32; `kv` is `kvalues_iq4nl[code]`. Bit-equal to gguf-py 0.17.1.
 - Q4_K (144 bytes): `w = fma(d * sc, q, -(dmin * m))`. gguf-py rounds `d*sc*q` and `dmin*m`
   separately; the law fuses the last step. Bit-equal on the fixture; allowed gap 1 ulp.
+
+## L-2b Balanced ternary storage (edition 3)
+
+Four block types with private GGUF ids, for the routed expert banks and the n-gram table only. A weight is
+`(d * ls) * w`, two multiplies in that order (the form of IQ4_XS): `d` the block's binary16 scale widened
+exactly, `ls` the signed byte scale of its run of 32, `w` a small integer.
+
+| Type | Id | Bytes per block | Weights | `w` | Layout (byte offsets) |
+|---|---|---|---|---|---|
+| DF_GT1_XS | 1001 | 64 | 256 | `t` in -1 .. 1 | `d` 0, `reserved_zero` 2, `ls[8]` 4, `qs[52]` 12 |
+| DF_GT2_XS | 1002 | 116 | 256 | `3 t_hi + t_lo` in -4 .. 4 | `d` 0, `reserved_zero` 2, `ls[8]` 4, `lo[52]` 12, `hi[52]` 64 |
+| DF_GT1_E128 | 1003 | 32 | 128 | `t` | `d` 0, `ls[4]` 2, `qs[26]` 6 |
+| DF_GT2_E128 | 1004 | 60 | 128 | `3 t_hi + t_lo` | `d` 0, `reserved_zero` 2, `ls[4]` 4, `lo[26]` 8, `hi[26]` 34 |
+
+Trits are packed five to a byte as cint's PT5: the signed byte `t0 + 3 t1 + 9 t2 + 27 t3 + 81 t4`, in
+-121 .. 121. Weight `j` of a block is trit `j mod 5` of byte `j / 5`. The last byte of a plane carries one
+weight (256 = 51 x 5 + 1) or three (128 = 25 x 5 + 3); the slots after them are 0.
+`df_gt_decode` in `src/df_common.c` is the definition.
+
+In a product (L-5), a run of 32 gives `s = ls * sum(w * q)`, with `|s|` at most 127 x 32 x 127 = 516,128 for
+one plane and 127 x 32 x 4 x 127 = 2,064,512 for two, so its conversion to binary32 is exact. The weight
+scale is `d_w = d` and there is no offset term: `p = fma((float)s, d * d_x[k], p)` into the L-4 stripes,
+exactly as IQ4_XS. `df_int_block` in `src/df_ref.c` is the definition.
 
 ## L-3 Multiply and add
 
@@ -133,6 +159,27 @@ both the one-column kernels (`mmvq.cu`) and the batched ones (`mmq.cu`), and
 cores. So one scale per 32 is the precision of stock's card path; the float form of this law is
 finer than stock.
 
+## L-5b Rotation by H_64 (edition 3)
+
+`df_fwht64_f32` (`src/df_common.c`) maps each run of 64 elements to `(1/8) H_64` times it, `H_64` the
+Sylvester-Hadamard matrix: stages `s` = 1, 2, 4, 8, 16, 32 in that order, each pair `(a, b)` to `(a + b, a - b)`
+in binary32 with no fused step, then `* 0.125f`, which is exact because 1/8 is a power of two. The matrix
+is symmetric and its own inverse, so a converter can store `W H` and the product reads `H x`.
+
+Where it applies, when `datum.gt.routed_hadamard` is true:
+
+- Before the routed gate and up products of a layer whose gate and up tensors are edition 3: once per
+  position on the FFN input `cur` (`n_embd` wide), and every selected expert reads the result. The router
+  `ffn_gate_inp` and the shared expert read `cur` as it is.
+- Before the routed down product of a layer whose down tensor is edition 3: on each selected expert's
+  `h = silu(g) * u` (`n_ff_exp` wide). The down product's output is not rotated.
+
+When `datum.gt.engram_hadamard` is true and the n-gram table is DF_GT1_E128 or DF_GT2_E128, each decoded row
+is rotated (both runs of 64) before the n-gram layer reads it.
+
+The rotation is a property of a tensor, so a file may hold edition 3 tensors in some layers and edition 2
+types in others. Gate and up of one layer are both edition 3 or neither, because they read one input.
+
 ## L-6 Elementwise functions
 
 One algorithm per function, written in L-1 and L-3 operations only. No libm, no special-function
@@ -167,6 +214,37 @@ arithmetic on a counter-based generator (M2).
 
 A backend that cannot give the reference bytes on the probe set does not run. A failed driver
 call, a missing instruction form, or a digest that differs is a refusal with a message.
+
+## L-8b Edition 3 refusals
+
+`df_model_load` refuses a file set in which any of these holds (`df_gt_check`, `gt_load` in `src/df_model.c`):
+
+1. A block scale `d` is not `+0` or a positive finite binary16.
+2. `reserved_zero` is not 0.
+3. A sub-block scale `ls` is -128.
+4. A trit byte is 122 .. 134 as an unsigned byte, which is no PT5 code.
+5. A padding trit after the last weight of a plane is not 0 (the last byte of a 256 plane lies in -1 .. 1,
+   of a 128 plane in -13 .. 13).
+
+and when the set holds any edition 3 tensor: `datum.gt.law_edition` is not 3; `datum.gt.hadamard_block` is
+not 64; `datum.gt.routed_hadamard`, `datum.gt.engram_hadamard` or `datum.gt.source_sha256` is missing;
+`n_embd` or `n_ff_exp` is not a multiple of 64; an edition 3 type sits in a tensor other than a routed
+expert bank (DF_GT1_XS, DF_GT2_XS) or the n-gram table (DF_GT1_E128, DF_GT2_E128); a tensor's data does not
+start at a multiple of 4 bytes; or a layer's gate and up are not both edition 3 or both not.
+The scan reads every edition 3 block once at load.
+
+A backend with no kernels for the edition 3 types refuses the file (the card backends, until they gain them).
+
+## Evidence at edition 3 (`sh check.sh`)
+
+| Check | Result |
+|---|---|
+| `src/m1gt.c`: H_64 on 1,024 vectors of 64 (subnormals, signed zeros, scales to 2^100), the four decoders on canonical blocks with edge scales, and the exact GT1_XS and GT2_XS products (64 rows of 2,048 against 64 vectors, one with a zero block); scalar and AVX2, gcc 13.3 at -O0 and -O2, clang 18 at -O3 | one digest per check, pinned as `fwht64`, `gt_decode`, `gt1_exact`, `gt2_exact` |
+| Synthetic model with edition 3 experts (`fixtures/tiny_gt.gguf` in front of `tiny.gguf`, written by `tools/make_tiny_gt.py`: GT1_XS and GT2_XS banks, a merged gate and up, layers with only one rotated boundary and one with none, n-gram table GT1_E128), 300 positions, scalar and AVX2, 1 to 4 threads, token by token and layer by layer | one logits digest, `bb215928...743a86`; with the table as GT2_E128 (`tiny_gt_e2.gguf`), `092b9119...5f07d8` |
+| The same file with `routed_hadamard` or `engram_hadamard` false | other digests, so both rotations are on the path |
+| 12 byte patches of `tiny_gt.gguf` (`fixtures/tiny_gt.refuse`), one per refusal | each refused with its reason |
+| NEON as AArch64 code under qemu-user, gcc 13.3 at -O2: `src/m1gt.c`, and both synthetic models at 1 and 4 threads, token by token and layer by layer | the same digests (emulated arithmetic, so a check of the code, not of a chip) |
+| Every edition 2 digest in `DIGESTS` | unchanged |
 
 ## Evidence at M1
 

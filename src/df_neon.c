@@ -247,6 +247,14 @@ static int int_block(int type, const uint8_t *blk, const int8_t *q, const int32_
     const uint8x16_t lo4 = vdupq_n_u8(15);
     *dmin = 0.0f;
     for (int j = 0; j < 8; j++) m32[j] = 0;
+    if (type == 1001 || type == 1002) {     /* edition 3: weights -4 .. 4 unpacked to bytes, a signed byte scale per run */
+        int8_t wv[256];
+        df_gt_unpack(type, blk, wv);
+        *d = df_half_to_f32(rd16(blk));
+        for (int ib = 0; ib < 8; ib++)
+            s32[ib] = (int8_t)blk[4 + ib] * (dsum(vld1q_s8(wv + 32 * ib), vld1q_s8(q + 32 * ib)) + dsum(vld1q_s8(wv + 32 * ib + 16), vld1q_s8(q + 32 * ib + 16)));
+        return 0;
+    }
     if (type == 23) {
         const int8x16_t kv = vld1q_s8(df_kv_iq4nl);
         const uint32_t sh = rd16(blk + 2);

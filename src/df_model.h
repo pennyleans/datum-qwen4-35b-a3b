@@ -27,6 +27,7 @@ typedef struct {
     /* FFN */
     const df_tensor *gate_inp, *up_exps, *gate_exps, *gate_up_exps, *down_exps;
     const df_tensor *gate_shexp, *up_shexp, *down_shexp, *gate_inp_shexp;
+    uint8_t rot_in, rot_mid;             /* edition 3, L-5b: the routed gate and up read H_64 x, down reads H_64 h */
 } df_layer;
 
 typedef struct {
@@ -44,6 +45,8 @@ typedef struct {
     uint64_t ple_mult[8];
     uint32_t ple_off[DF_MAX_PLE_HEADS], ple_vocab[DF_MAX_PLE_HEADS];
     uint8_t recr[DF_MAX_LAYER];
+    int gt;                              /* edition 3: the set holds DF_GT* tensors (datum.gt.law_edition 3) */
+    uint8_t rot_engram;                  /* edition 3, L-5b: n-gram rows are stored rotated by H_64 */
     const df_tensor *tok_embd, *output, *ple_table;
     const float *head_norm;
     const df_tensor *head_down, *head_up;

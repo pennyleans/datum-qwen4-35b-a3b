@@ -281,6 +281,18 @@ static inline __m256i sums8(const __m256i r[8]) {
 static inline int block_sums(int type, const uint8_t *blk, const int8_t *q, __m256i *S, __m256i *M, float *d, float *dmin) {
     const __m256i lo4 = _mm256_set1_epi8(15);
     __m256i r[8];
+    if (type == 1001 || type == 1002) {     /* edition 3: weights -4 .. 4 unpacked to bytes, a signed byte scale per run */
+        int8_t wv[256];
+        int ls[8];
+        df_gt_unpack(type, blk, wv);
+        for (int ib = 0; ib < 8; ib++) {
+            r[ib] = prod8s(_mm256_loadu_si256((const __m256i *)(wv + 32 * ib)), _mm256_loadu_si256((const __m256i *)(q + 32 * ib)));
+            ls[ib] = (int8_t)blk[4 + ib];
+        }
+        *d = df_half_to_f32(rd16(blk));
+        *S = _mm256_mullo_epi32(sums8(r), _mm256_loadu_si256((const __m256i *)ls));
+        return 0;
+    }
     if (type == 23) {
         const __m128i kv = _mm_loadu_si128((const __m128i *)df_kv_iq4nl), m4 = _mm_set1_epi8(15);
         const uint32_t sh = rd16(blk + 2);
@@ -369,7 +381,7 @@ static void int_matvec(int type, const uint8_t *w, int n_in, int n_out, const df
         return;
     }
     const int nblk = n_in / 256;
-    const size_t bytes = type == 23 ? DF_IQ4XS_BYTES : type == 12 ? DF_Q4K_BYTES : type == 13 ? 176 : 210;
+    const size_t bytes = df_row_bytes(type, 256);
     for (int r = 0; r < n_out; r++) {
         acc32 c = acc_zero();
         for (int b = 0; b < nblk; b++) {

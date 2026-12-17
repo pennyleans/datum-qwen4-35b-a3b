@@ -876,6 +876,7 @@ static void slots_up(df_card *c) {
 }
 
 df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *name, int cap, uint8_t ptx_sha[32]) {
+    if (m->gt) refuse("edition 3 (DF_GT*) tensors: this backend has no kernels for them yet", 0);   /* L-8 */
     @autoreleasepool {
         df_card *c = (df_card *)xalloc(1, sizeof *c);
         size_t sn = 0;

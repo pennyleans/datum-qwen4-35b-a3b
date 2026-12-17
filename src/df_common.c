@@ -113,6 +113,10 @@ void df_row_decode(int type, const uint8_t *row, int n, float *w) {
         case 13: for (int b = 0; b < n / 256; b++) df_q5k_decode(row + DF_Q5K_BYTES * b, w + 256 * b); break;
         case 14: for (int b = 0; b < n / 256; b++) df_q6k_decode(row + DF_Q6K_BYTES * b, w + 256 * b); break;
         case 23: for (int b = 0; b < n / 256; b++) df_iq4xs_decode(row + DF_IQ4XS_BYTES * b, w + 256 * b); break;
+        case 1001: for (int b = 0; b < n / 256; b++) df_gt_decode(type, row + DF_GT1_BYTES * b, w + 256 * b); break;
+        case 1002: for (int b = 0; b < n / 256; b++) df_gt_decode(type, row + DF_GT2_BYTES * b, w + 256 * b); break;
+        case 1003: for (int b = 0; b < n / 128; b++) df_gt_decode(type, row + DF_GTE1_BYTES * b, w + 128 * b); break;
+        case 1004: for (int b = 0; b < n / 128; b++) df_gt_decode(type, row + DF_GTE2_BYTES * b, w + 128 * b); break;
         default: memset(w, 0, (size_t)n * 4); break;     /* callers check the type first */
     }
 }
@@ -126,7 +130,102 @@ size_t df_row_bytes(int type, int n) {
         case 13: return (size_t)(n / 256) * DF_Q5K_BYTES;
         case 14: return (size_t)(n / 256) * DF_Q6K_BYTES;
         case 23: return (size_t)(n / 256) * DF_IQ4XS_BYTES;
+        case 1001: return (size_t)(n / 256) * DF_GT1_BYTES;
+        case 1002: return (size_t)(n / 256) * DF_GT2_BYTES;
+        case 1003: return (size_t)(n / 128) * DF_GTE1_BYTES;
+        case 1004: return (size_t)(n / 128) * DF_GTE2_BYTES;
         default: return 0;
+    }
+}
+
+/* ---- edition 3: balanced ternary blocks (L-2b) ----
+   A PT5 byte holds five trits t0..t4 in {-1, 0, +1} as the signed value t0 + 3 t1 + 9 t2 + 27 t3 + 81 t4,
+   in -121 .. +121; as an unsigned byte 122 .. 134 is no code. Weight j of a block is trit j mod 5 of
+   byte j / 5. Layouts (offsets in bytes):
+     GT1_XS   64 B, 256 weights: d 0, reserved_zero 2, ls[8] 4, qs[52] 12;            w = t
+     GT2_XS  116 B, 256 weights: d 0, reserved_zero 2, ls[8] 4, lo[52] 12, hi[52] 64; w = 3 t_hi + t_lo
+     GT1_E128 32 B, 128 weights: d 0, ls[4] 2, qs[26] 6
+     GT2_E128 60 B, 128 weights: d 0, reserved_zero 2, ls[4] 4, lo[26] 8, hi[26] 34
+   d is binary16, ls a signed byte per 32 weights. Decoded weight: (d * ls) * w, two multiplies. */
+
+typedef struct { int n, ls, lo, hi, nq, res; } gt_lay;   /* weights, offsets of ls, lo, hi (0: none), bytes per plane, reserved_zero (0: none) */
+static gt_lay gt_layout(int type) {
+    switch (type) {
+        case 1001: return (gt_lay){256, 4, 12, 0, 52, 2};
+        case 1002: return (gt_lay){256, 4, 12, 64, 52, 2};
+        case 1003: return (gt_lay){128, 2, 6, 0, 26, 0};
+        default:   return (gt_lay){128, 4, 8, 34, 26, 2};
+    }
+}
+
+int df_pt5_trit(uint8_t b, int slot) {
+    int u = (int)(int8_t)b + 121;
+    for (int i = 0; i < slot; i++) u /= 3;
+    return u % 3 - 1;
+}
+
+void df_gt_decode(int type, const uint8_t *blk, float *w) {
+    gt_lay L = gt_layout(type);
+    float d = df_half_to_f32(rd16(blk));
+    for (int j = 0; j < L.n; j++) {
+        int v = df_pt5_trit(blk[L.lo + j / 5], j % 5);
+        if (L.hi) v += 3 * df_pt5_trit(blk[L.hi + j / 5], j % 5);
+        w[j] = (d * (float)(int8_t)blk[L.ls + j / 32]) * (float)v;
+    }
+}
+
+void df_gt_unpack(int type, const uint8_t *blk, int8_t w[256]) {
+    for (int p = 0; p < 52; p++) {
+        int u = (int)(int8_t)blk[12 + p] + 121, v = type == 1002 ? (int)(int8_t)blk[64 + p] + 121 : 121;
+        for (int i = 0; i < 5 && 5 * p + i < 256; i++) {
+            w[5 * p + i] = (int8_t)(u % 3 - 1 + 3 * (v % 3 - 1));
+            u /= 3; v /= 3;
+        }
+    }
+}
+
+int df_gt_check(int type, const uint8_t *blk) {
+    gt_lay L = gt_layout(type);
+    uint16_t h = rd16(blk);
+    if ((h & 0x8000u) || (h & 0x7C00u) == 0x7C00u) return 1;
+    if (L.res && rd16(blk + L.res)) return 2;
+    for (int i = 0; i < L.n / 32; i++) if (blk[L.ls + i] == 0x80u) return 3;
+    int lim = L.n == 256 ? 1 : 13;     /* the last byte carries 1 or 3 weights; the slots after them are 0 */
+    for (int p = 0; p < 2; p++) {
+        const uint8_t *q = blk + (p ? L.hi : L.lo);
+        if (p && !L.hi) break;
+        for (int i = 0; i < L.nq; i++) if (q[i] >= 122u && q[i] <= 134u) return 4;
+        int last = (int8_t)q[L.nq - 1];
+        if (last < -lim || last > lim) return 5;
+    }
+    return 0;
+}
+
+const char *df_gt_rule(int rule) {
+    switch (rule) {
+        case 1: return "a block scale d is not +0 or a positive finite binary16";
+        case 2: return "reserved_zero is not 0";
+        case 3: return "a sub-block scale ls is -128";
+        case 4: return "a byte is 122 .. 134, which is no PT5 code";
+        case 5: return "a padding trit after the last weight is not 0";
+        default: return "canonical";
+    }
+}
+
+/* ---- edition 3: L-5b, the orthonormal Walsh-Hadamard transform of 64 ----
+   (1/8) H_64 is its own inverse and 1/8 is a power of two, so the last step is exact for normal values. */
+void df_fwht64_f32(float *y, const float *x, int n) {
+    for (int base = 0; base < n; base += 64) {
+        float v[64];
+        for (int i = 0; i < 64; i++) v[i] = x[base + i];
+        for (int s = 1; s < 64; s <<= 1)
+            for (int i = 0; i < 64; i += 2 * s)
+                for (int j = 0; j < s; j++) {
+                    float a = v[i + j], b = v[i + j + s];
+                    v[i + j] = a + b;
+                    v[i + j + s] = a - b;
+                }
+        for (int i = 0; i < 64; i++) y[base + i] = v[i] * 0.125f;
     }
 }
 
@@ -164,7 +263,7 @@ void df_act32_quant(const float *x, df_act32 *a) {
 /* Rows of a coded tensor are whole weight blocks: 32 elements for Q8_0, 256 for the others. */
 int df_int_covers(int type, int n_in) {
     if (type == 8) return n_in > 0 && n_in % 32 == 0;
-    return (type == 12 || type == 13 || type == 14 || type == 23) && n_in > 0 && n_in % 256 == 0;
+    return (type == 12 || type == 13 || type == 14 || type == 23 || type == 1001 || type == 1002) && n_in > 0 && n_in % 256 == 0;
 }
 
 /* ---- L-4: one reduction order for every product and sum ----

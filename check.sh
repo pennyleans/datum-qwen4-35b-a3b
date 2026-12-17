@@ -1,7 +1,8 @@
 #!/bin/sh
 # One command: build with the local C compiler, run, and compare with the pinned digests (DIGESTS).
-#   1. the 11 kernels on the fixtures                                  (seconds, any machine)
-#   2. the forward pass on the small synthetic model                   (needs tiny.gguf, see below)
+#   1. the 11 kernels on the fixtures, and the 4 of edition 3          (seconds, any machine)
+#   2. the forward pass on the small synthetic model                   (needs tiny.gguf, see below),
+#      the same with edition 3 experts and n-gram table (fixtures/tiny_gt*.gguf), and the L-8b refusals
 #   3. the same on this machine's NVIDIA card, from the committed PTX  (when the driver library is present)
 #   4. the real model, when its two files are given: the tokenizer, the CPU, then the card
 # usage: sh check.sh [MODEL.gguf TABLE.gguf_file]
@@ -75,6 +76,22 @@ if [ "$card" = 1 ] && [ "$card_be" = metal ]; then
 fi
 [ $kern_ok = 1 ] && note PASS "11 kernels equal the pinned digests ($kern_list)"
 
+# ---- 1b. edition 3 kernels (L-2b, L-5b): H_64, the block decoders, the exact products ----
+gt_ok=1
+for b in ref $be; do
+    [ "$b" = ref ] && { f=""; e=""; } || { f=$fl; e=$extra; }
+    [ "$b" = ref ] || [ -n "$extra" ] || continue
+    $cc $base $f $core "$here/src/m1gt.c" $e -lm -o "$out/m1gt-$b"
+    "$out/m1gt-$b" $b | sed 1d > "$out/m1gt-$b.txt"
+    while read -r k d; do
+        [ "$d" = "$(pin "$k")" ] || { note FAIL "edition 3 kernel $k ($b) gave $d, pinned $(pin "$k")"; gt_ok=0; }
+    done < "$out/m1gt-$b.txt"
+    [ "$(wc -l < "$out/m1gt-$b.txt")" -eq 4 ] || { note FAIL "backend $b printed $(wc -l < "$out/m1gt-$b.txt") edition 3 digests, not 4"; gt_ok=0; }
+    cp "$out/m1gt-$b.txt" "$out/gtkernels.txt"
+done
+cat "$out/gtkernels.txt" >> "$out/kernels.txt"
+[ $gt_ok = 1 ] && note PASS "4 edition 3 kernels equal the pinned digests ($kern_list)"
+
 # IDs 999 and 998 cannot stop generation because the tiny model has only 512 tokens.
 check_ask() {
     "$out/generate" "$1" 5 8 999 998 "$tiny" < "$out/start.ids" > "$out/got.ids" &&
@@ -121,6 +138,45 @@ if [ -f "$tiny" ]; then
     fi
 else
     note SKIP "synthetic model: no tiny.gguf (take it from the release, or install numpy and gguf for python3)"
+fi
+
+# ---- 2b. edition 3 synthetic model: tiny_gt.gguf (and tiny_gt_e2.gguf) in front of tiny.gguf ----
+gt_logits=""; gt_e2_logits=""; gt_refused=0
+gtf=$here/fixtures/tiny_gt.gguf; gte=$here/fixtures/tiny_gt_e2.gguf
+if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ]; then
+    if [ "$(sum "$gtf")" != "$(pin tiny_gt_file)" ] || [ "$(sum "$gte")" != "$(pin tiny_gt_e2_file)" ]; then
+        note FAIL "edition 3 synthetic model: fixtures/tiny_gt*.gguf are not the pinned files"
+    else
+        ok=1
+        for b in ref $be; do
+            [ "$b" = ref ] || [ -n "$extra" ] || continue
+            d=$("$out/m2" --backend $b --threads 1 --ids "$here/fixtures/tiny.ids" "$gtf" "$tiny" | awk '/^logits digest/ {print $3}')
+            [ "$d" = "$(pin tiny_gt_logits)" ] || { note FAIL "edition 3 synthetic model ($b) gave $d, pinned $(pin tiny_gt_logits)"; ok=0; }
+            gt_logits=$d
+        done
+        d=$("$out/m2" --backend $be --threads $threads --prefill --ids "$here/fixtures/tiny.ids" "$gtf" "$tiny" | awk '/^logits digest/ {print $3}')
+        [ "$d" = "$(pin tiny_gt_logits)" ] || { note FAIL "edition 3 synthetic model, prompt fed layer by layer, gave $d"; ok=0; }
+        gt_e2_logits=$("$out/m2" --backend $be --threads $threads --ids "$here/fixtures/tiny.ids" "$gte" "$gtf" "$tiny" | awk '/^logits digest/ {print $3}')
+        [ "$gt_e2_logits" = "$(pin tiny_gt_e2_logits)" ] || { note FAIL "edition 3 synthetic model, GT2_E128 table, gave $gt_e2_logits"; ok=0; }
+        [ $ok = 1 ] && note PASS "edition 3 synthetic model: logits digest $gt_logits (token by token and layer by layer), $gt_e2_logits (GT2_E128 table)"
+        # L-8b: every case of fixtures/tiny_gt.refuse is a byte patch of tiny_gt.gguf that the loader must refuse, with its reason
+        n_case=0
+        while read -r name off bytes want; do
+            n_case=$((n_case + 1))
+            cp "$gtf" "$out/refuse.gguf"
+            i=0
+            for v in $(echo "$bytes" | tr ',' ' '); do
+                printf "\\$(printf '%03o' "$v")" | dd of="$out/refuse.gguf" bs=1 seek=$((off + i)) conv=notrunc 2>/dev/null
+                i=$((i + 1))
+            done
+            if "$out/m2" --backend ref --threads 1 --ids "$here/fixtures/tiny.ids" "$out/refuse.gguf" "$tiny" > /dev/null 2> "$out/refuse.err"; then
+                note FAIL "edition 3 refusal $name: the loader accepted the file"
+            elif grep -Fq "$want" "$out/refuse.err"; then gt_refused=$((gt_refused + 1))
+            else note FAIL "edition 3 refusal $name: $(head -1 "$out/refuse.err"), not '$want'"; fi
+        done < "$here/fixtures/tiny_gt.refuse"
+        [ "$(sum "$here/fixtures/tiny_gt.refuse")" = "$(pin tiny_gt_refuse)" ] || note FAIL "fixtures/tiny_gt.refuse is not the pinned file"
+        [ $gt_refused = $n_case ] && note PASS "edition 3 refusals: $gt_refused of $n_case patched files refused with their reason"
+    fi
 fi
 
 # ---- 3. card ----
@@ -225,6 +281,7 @@ commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/
     printf ' "machine": {"os": "%s", "arch": "%s", "compiler": "%s", "backend": "%s", "threads": %s},\n' "$os" "$arch" "$ccv" "$be" "$threads"
     printf ' "kernels": {'; awk '{printf "%s\"%s\": \"%s\"", (NR > 1 ? ", " : ""), $1, $2}' "$out/kernels.txt"; printf '},\n'
     printf ' "synthetic": {"file_sha256": "%s", "logits": "%s"},\n' "$tiny_sha" "$tiny_logits"
+    printf ' "edition3": {"synthetic_logits": "%s", "synthetic_e2_logits": "%s", "refusals": %s},\n' "$gt_logits" "$gt_e2_logits" "$gt_refused"
     printf ' "card": {"device": "%s", "backend": "%s", "ptx_sha256": "%s", "ptx80_sha256": "%s", "metal_sha256": "%s", "tensor_module": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "prefill_grid_root": "%s", "model_logits": "%s"},\n' "$device" "$card_be" "$ptx_sha" "$ptx80_sha" "$metal_sha" "$tensor" "$card_logits" "$card_root" "$prefill_root" "$model_card"
     printf ' "tokenizer": {"cases_sha256": "%s", "ids": "%s", "bytes": "%s"},\n' "$(pin tok_cases)" "$tok_ids" "$tok_bytes"
     printf ' "model": {"file_sha256": "%s", "table_sha256": "%s", "logits": "%s"}\n}\n' "$model_sha" "$table_sha" "$model_logits"

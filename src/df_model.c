@@ -57,6 +57,50 @@ static uint64_t key_u(ld_t *l, const char *key, int required, uint64_t dflt) {
     return v;
 }
 
+static int ends(const char *s, const char *t) { size_t a = strlen(s), b = strlen(t); return a >= b && !strcmp(s + a - b, t); }
+
+/* Edition 3 (L-8b). DF_GT1_XS and DF_GT2_XS hold routed expert banks only, DF_GT1_E128 and DF_GT2_E128 the
+   n-gram table only. Any such tensor needs datum.gt.law_edition 3 and the other datum.gt keys, data at a
+   multiple of 4 bytes, and every block canonical (df_gt_check). Gate and up of a layer are both edition 3
+   or neither, since they read one rotated input. */
+static void gt_load(ld_t *l, df_model *m) {
+    char msg[192];
+    const df_gguf *g = m->g;
+    for (int i = 0; i < df_gguf_n_tensors(g) && !l->bad; i++) {
+        const df_tensor *t = df_gguf_tensor_at(g, i);
+        if (!DF_IS_GT(t->type)) continue;
+        m->gt = 1;
+        int xs = t->type == DF_GT1_XS || t->type == DF_GT2_XS;
+        int routed = !strncmp(t->name, "blk.", 4) && (ends(t->name, ".ffn_gate_exps.weight") || ends(t->name, ".ffn_up_exps.weight")
+                     || ends(t->name, ".ffn_gate_up_exps.weight") || ends(t->name, ".ffn_down_exps.weight"));
+        if (xs ? !routed : strcmp(t->name, "per_layer_token_embd.weight")) { fail(l, "tensor %s: an edition 3 type outside the routed experts and the n-gram table", t->name); return; }
+        if ((uintptr_t)t->data % 4) { fail(l, "tensor %s: edition 3 data does not start at a multiple of 4 bytes", t->name); return; }
+        int el, bb = df_type_block(t->type, &el);
+        for (size_t b = 0; b < t->bytes / (size_t)bb; b++) {
+            int r = df_gt_check(t->type, t->data + b * (size_t)bb);
+            if (r) {
+                snprintf(msg, sizeof msg, "tensor %s block %zu: %s (L-8b rule %d)", t->name, b, df_gt_rule(r), r);
+                fail(l, "%s", msg); return;
+            }
+        }
+    }
+    if (!m->gt) return;
+    uint64_t ed = key_u(l, "datum.gt.law_edition", 1, 0), hb = key_u(l, "datum.gt.hadamard_block", 1, 0);
+    uint64_t rr = key_u(l, "datum.gt.routed_hadamard", 1, 0), re = key_u(l, "datum.gt.engram_hadamard", 1, 0);
+    const char *src; size_t sn;
+    if (df_gguf_str(g, "datum.gt.source_sha256", &src, &sn)) fail(l, "missing key %s", "datum.gt.source_sha256");
+    if (l->bad) return;
+    if (ed != 3) { fail(l, "%s", "edition 3 tensors and datum.gt.law_edition is not 3"); return; }
+    if (hb != 64 || m->n_embd % 64 || m->n_ff_exp % 64) { fail(l, "%s", "datum.gt.hadamard_block is not 64, or a width is not a multiple of 64"); return; }
+    for (int il = 0; il < m->n_layer; il++) {
+        df_layer *y = &m->L[il];
+        int gu = y->gate_up_exps ? DF_IS_GT(y->gate_up_exps->type) : DF_IS_GT(y->gate_exps->type);
+        if (!y->gate_up_exps && gu != DF_IS_GT(y->up_exps->type)) { fail(l, "%s", "gate and up of a layer: one is edition 3 and the other is not"); return; }
+        y->rot_in = (uint8_t)(rr && gu);
+        y->rot_mid = (uint8_t)(rr && DF_IS_GT(y->down_exps->type));
+    }
+    m->rot_engram = (uint8_t)(re && m->ple_table && DF_IS_GT(m->ple_table->type));
+}
 
 df_model *df_model_load(const char **paths, int n_paths, char *err, int cap) {
     df_gguf *g = NULL;
@@ -248,6 +292,7 @@ df_model *df_model_load(const char **paths, int n_paths, char *err, int cap) {
         y->up_shexp = mat(&l, "blk.%d.ffn_up_shexp.weight", il, E, m->n_ff_shexp);
         y->down_shexp = mat(&l, "blk.%d.ffn_down_shexp.weight", il, m->n_ff_shexp, E);
     }
+    if (!l.bad) gt_load(&l, m);
 out:
     m->own = l.own; m->n_own = l.n_own;
     if (l.bad) { df_model_free(m); return NULL; }
@@ -468,6 +513,7 @@ void df_ple_rows(const df_model *m, const int32_t *tok, int p, float *emb) {
             int h = (n - 2) * m->ple_per_gram + g;
             uint64_t row = mixed % m->ple_vocab[h] + m->ple_off[h];
             df_row_decode(m->ple_table->type, m->ple_table->data + (size_t)row * rb, m->ple_head_dim, emb + h * m->ple_head_dim);
+            if (m->rot_engram) df_fwht64_f32(emb + h * m->ple_head_dim, emb + h * m->ple_head_dim, m->ple_head_dim);
         }
     }
 }
@@ -691,12 +737,22 @@ static void ffn(df_ctx *c, int il, float *cur) {
         w[a] = w[a] / ws;
         if (m->expert_scale != 0.0f && m->expert_scale != 1.0f) w[a] = w[a] * m->expert_scale;
     }
+    /* edition 3, L-5b: the routed experts read H_64 cur and H_64 h; the router and the shared expert read cur */
+    const float *xin = cur, *hin = g;
+    float *xr = c->t0 + 2 * NE, *hr = xr + E;
+    if (y->rot_in) { df_fwht64_f32(xr, cur, E); xin = xr; }
+    if (y->rot_mid) hin = hr;
+    TAP("ffn_inp", il, cur, E);
     for (int a = 0; a < U; a++) {
         size_t e = (size_t)pick[a];
-        if (y->gate_up_exps) { mv(c, y->gate_up_exps, e * 2 * (size_t)F, E, F, cur, g); mv(c, y->gate_up_exps, e * 2 * (size_t)F + (size_t)F, E, F, cur, u); }
-        else { mv(c, y->gate_exps, e * (size_t)F, E, F, cur, g); mv(c, y->up_exps, e * (size_t)F, E, F, cur, u); }
+        if (y->gate_up_exps) { mv(c, y->gate_up_exps, e * 2 * (size_t)F, E, F, xin, g); mv(c, y->gate_up_exps, e * 2 * (size_t)F + (size_t)F, E, F, xin, u); }
+        else { mv(c, y->gate_exps, e * (size_t)F, E, F, xin, g); mv(c, y->up_exps, e * (size_t)F, E, F, xin, u); }
         for (int i = 0; i < F; i++) g[i] = df_silu1(g[i]) * u[i];
-        mv(c, y->down_exps, e * (size_t)E, F, E, g, ye);
+        if (y->rot_mid) df_fwht64_f32(hr, g, F);
+#ifndef DF_INFERENCE
+        if (c->tap) { float ef = (float)e; c->tap(c->tap_user, "ffn_pick", il, &ef, 1); c->tap(c->tap_user, "ffn_swiglu", il, g, F); }
+#endif
+        mv(c, y->down_exps, e * (size_t)E, F, E, hin, ye);
         if (a == 0) for (int i = 0; i < E; i++) acc[i] = ye[i] * w[a];
         else for (int i = 0; i < E; i++) acc[i] = acc[i] + ye[i] * w[a];
     }
