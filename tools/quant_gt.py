@@ -174,8 +174,12 @@ def h_in(s, e):
 
 
 def h_mid(s, e):
-    n = float(s["n"][e]); F = s["gm"].shape[1]
-    return s["gm"][e].astype(np.float64) / n if n else np.eye(F)
+    """the SwiGLU Gram of expert e; for an expert no calibration token reached, the mean over every routed
+    pair (an identity there has another scale, and weights the layer's error report toward that expert)"""
+    n = float(s["n"][e])
+    if n: return s["gm"][e].astype(np.float64) / n
+    if "gm_mean" not in s: s["gm_mean"] = s["gm"].sum(0, dtype=np.float64) / max(int(s["n"].sum()), 1)
+    return s["gm_mean"].copy()
 
 
 # ---- GPTQ with the block layouts (6.1 pass 2, step 3) ----
@@ -427,7 +431,7 @@ def quant_layer(a, l, w, s, src):
     rep = dict(layer=l, file=os.path.basename(path), sha256=sha, source_sha256=src, upstream=f"{REPO}@{a.rev}", upstream_names=w["names"],
                calibration=dict(ids_sha256=a.ids_sha, tokens=int(s["N"]), seq=a.seq, taps="card" if a.ptx else "cpu",
                                 routed_min=int(n.min()), routed_median=int(np.median(n)), never_routed=int((n == 0).sum())),
-               hessian="routed input Gram shrunk toward the shared Gram (tau 2048); down on stock h (stock gate and up)",
+               hessian="routed input Gram shrunk toward the shared Gram (tau 2048); down on stock h (stock gate and up), the mean SwiGLU Gram for an expert never routed",
                polish_sweeps=a.polish, correlation=w["corr"], gate=rg, up=ru, down=rd)
     if a.lite:
         (b1,), (r1,) = quant_tensors([w["down"]], [w["sdown"]], lambda e: h_mid(s, e), C.GT1_XS, a.chunk, f"blk.{l} down GT1", a.polish)
