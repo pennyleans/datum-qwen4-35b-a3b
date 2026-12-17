@@ -88,7 +88,11 @@ for f in "$gt" "$lite"; do
     run "$n.card-mtp3" "$out/m3" --ptx "$ptx" --ids "$prompt" --greedy 27 --mtp 3 "$f" "$tgt"
 done
 # ---- receipt ----
-for f in "$gt" "$lite" "$tgt"; do h=$work/dg2/$(basename "$f").sha256; [ -f "$h" ] || sha256sum "$f" | awk '{print $1}' > "$h"; done
+for f in "$gt" "$lite" "$tgt"; do     # a hash is written only once it is whole: a missing file refuses the receipt
+    h=$work/dg2/$(basename "$f").sha256; [ -s "$h" ] && continue
+    s=$(sha256sum "$f") || { echo "refused: no $f to hash" >&2; exit 1; }
+    echo "${s%% *}" > "$h"
+done
 $PY - "$work" "$here" "$layers" "$(( $(date +%s) - $(cat "$work/dg2/started") ))" "$(basename "$prompt")" "$tgt" "$ENGRAM" <<'EOF'
 import json, os, subprocess, sys
 work, here, layers, wall, prompt, tgt, engram = sys.argv[1], sys.argv[2], [int(x) for x in sys.argv[3].split(",")], int(sys.argv[4]), sys.argv[5], sys.argv[6], sys.argv[7]
