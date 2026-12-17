@@ -15,9 +15,12 @@ machines; the files it writes are pinned by SHA-256 afterwards. numpy only.
       stock files, and DIR/blk.L.json. --lite also writes DIR/blk.L.down1.gguf, down as GT1_XS. A layer whose
       json exists is skipped, so a stopped run resumes. The next group's fetch runs beside this group's work.
       Memory: about 9 GB per layer of a group, and the next group's weights (about 5 GB a layer).
-  quant_gt.py pack --model PART1.gguf --overlays DIR --out FILE [--lite] [--keep-gt2 0,1]
+  quant_gt.py pack --model PART1.gguf --overlays DIR --out FILE [--lite] [--keep-gt2 0,1] [--stock gate_up:LAYERS]
+                   [--stock down:LAYERS]
       One file from the stock file and the overlays: every routed expert tensor from DIR, the rest copied
-      byte for byte. --lite takes down from blk.L.down1.gguf, except on the --keep-gt2 layers.
+      byte for byte. --lite takes down from blk.L.down1.gguf, except on the --keep-gt2 layers. --stock (any
+      number of times) keeps the stock gate and up, or down, of LAYERS (a comma list of L or L-M, or all): a
+      probe of where the loss lies. Down was fit on the stock gate and up, so the probe is the converter's own.
   quant_gt.py table --model PART1.gguf --table TABLE.gguf_file --out FILE [--type 1003|1004|1005] [--threads N] [--rows N]
       [--gtcal GTCAL]
       The n-gram table from its Q8_0 rows: rotate each run of 64 by H_64 and round to GT1_E128 (or GT2_E128, GT4_E128).
@@ -478,6 +481,18 @@ def cmd_pack(a):
     kvs, ts, _ = G.read(a.model)
     src = a.source_sha256 or sha256_file(a.model)
     keep = {int(x) for x in a.keep_gt2.split(",") if x != ""}
+    stock = {"gate_up": set(), "down": set()}
+    for spec in a.stock or []:
+        part, _, ls = spec.partition(":")
+        if part not in stock or not ls: raise SystemExit(f"refused: --stock {spec} (gate_up:LAYERS or down:LAYERS)")
+        for x in ls.split(","):
+            lo, _, hi = x.partition("-")
+            stock[part] |= set(range(1 << 10)) if x == "all" else set(range(int(lo), int(hi or lo) + 1))
+    def kept(name):     # a tensor this pack takes from the stock file by --stock
+        b = name.split(".")
+        if len(b) < 3 or b[0] != "blk" or not b[1].isdigit(): return False
+        part = "down" if "ffn_down_exps" in b[2] else "gate_up" if b[2] in ("ffn_gate_exps", "ffn_up_exps", "ffn_gate_up_exps") else None
+        return part is not None and int(b[1]) in stock[part]
     over, used = {}, set()
     for f in sorted(os.listdir(a.overlays)):
         m = f.split(".")
@@ -487,6 +502,7 @@ def cmd_pack(a):
         okv, ots, _ = G.read(os.path.join(a.overlays, f)); okv = {k: v for k, _, v in okv}
         if okv.get("datum.gt.source_sha256") != src: raise SystemExit(f"refused: {f} was made from another stock file")
         for t in ots:
+            if kept(t["name"]): continue
             if t["name"] not in over or m[2] == "down1": over[t["name"]] = (os.path.join(a.overlays, f), t)
     def copy(path, off, n):     # 8 MiB positioned reads; a network mount under memory pressure may refuse one (ENOMEM): retried
         def w(fo):
@@ -514,7 +530,7 @@ def cmd_pack(a):
             path, o = over[t["name"]]; used.add(t["name"])
             if o["ne"] != t["ne"]: raise SystemExit(f"refused: {t['name']} is {o['ne']} in {path}, {t['ne']} in stock")
             t = dict(o, path=path)
-        elif "_exps." in t["name"] and not a.partial: raise SystemExit(f"refused: no overlay for {t['name']}")
+        elif "_exps." in t["name"] and not a.partial and not kept(t["name"]): raise SystemExit(f"refused: no overlay for {t['name']}")
         if t["bytes"] is None: raise SystemExit(f"refused: {t['name']} has type {t['type']}, unknown to gguf_lite")
         wr.tensor(t["name"], t["ne"], t["type"], copy(t.get("path", a.model), t["offset"], t["bytes"]), t["bytes"])
         types[t["type"]] = types.get(t["type"], 0) + t["bytes"]
@@ -594,7 +610,7 @@ def main():
     k = sp.add_parser("pack")
     for x in ("--model", "--overlays", "--out"): k.add_argument(x, required=True)
     k.add_argument("--lite", action="store_true"); k.add_argument("--keep-gt2", default="0,1"); k.add_argument("--partial", action="store_true")
-    k.add_argument("--source-sha256")
+    k.add_argument("--source-sha256"); k.add_argument("--stock", action="append")
     a = p.parse_args()
     {"layers": cmd_layers, "table": cmd_table, "pack": cmd_pack}[a.cmd](a)
 

@@ -101,6 +101,14 @@ check_ask() {
     "$out/generate" "$1" 5 8 999 "$(cat "$out/first.ids")" "$tiny" < "$out/start.ids" > "$out/got.ids" &&
     cmp -s "$out/got.ids" "$out/first.ids" &&
     note PASS "greedy IDs, one-token limit and stop token ($2)" || note FAIL "greedy generation ($2)"
+    # PROMPT_COUNT 0: the prompt, its first 3 IDs, the prompt again, on one model load; each line as if alone
+    head -3 "$out/start.ids" > "$out/start3.ids"
+    { tr '\n' ' ' < "$out/start.ids"; echo; tr '\n' ' ' < "$out/start3.ids"; echo; tr '\n' ' ' < "$out/start.ids"; echo; } > "$out/many.ids"
+    "$out/generate" "$1" 3 8 999 998 "$tiny" < "$out/start3.ids" > "$out/got3.ids" &&
+    { for f in want got3 want; do tr '\n' ' ' < "$out/$f.ids" | sed 's/ $//'; echo; done; } > "$out/many.want" &&
+    "$out/generate" "$1" 0 8 999 998 "$tiny" < "$out/many.ids" > "$out/many.got" 2> /dev/null &&
+    cmp -s "$out/many.got" "$out/many.want" &&
+    note PASS "three prompts on one load, each answered as if alone ($2)" || note FAIL "prompts on one load ($2)"
 }
 
 # ---- 2. synthetic model ----
