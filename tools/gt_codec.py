@@ -4,13 +4,14 @@ the law's binary32 steps, the H_64 transform, and a round-to-nearest quantizer w
 The converter (tools/quant_gt.py) adds error feedback on top; this module only maps numbers to bytes.
 
 Layouts per block: GT1_XS 64 B (d, reserved_zero, ls[8], qs[52]); GT2_XS 116 B (d, reserved_zero, ls[8],
-lo[52], hi[52]); GT1_E128 32 B (d, ls[4], qs[26]); GT2_E128 60 B (d, reserved_zero, ls[4], lo[26], hi[26])."""
+lo[52], hi[52]); GT1_E128 32 B (d, ls[4], qs[26]); GT2_E128 60 B (d, reserved_zero, ls[4], lo[26], hi[26]);
+GT4_E128 72 B (d, reserved_zero, ls[4], qs[64]: weight j is nibble u - 8, low for even j, high for odd)."""
 import numpy as np
 
-GT1_XS, GT2_XS, GT1_E128, GT2_E128 = 1001, 1002, 1003, 1004
-N = {GT1_XS: 256, GT2_XS: 256, GT1_E128: 128, GT2_E128: 128}          # weights per block
-LEVELS = {GT1_XS: 1, GT2_XS: 4, GT1_E128: 1, GT2_E128: 4}             # largest |w|
-BYTES = {GT1_XS: 64, GT2_XS: 116, GT1_E128: 32, GT2_E128: 60}
+GT1_XS, GT2_XS, GT1_E128, GT2_E128, GT4_E128 = 1001, 1002, 1003, 1004, 1005
+N = {GT1_XS: 256, GT2_XS: 256, GT1_E128: 128, GT2_E128: 128, GT4_E128: 128}          # weights per block
+LEVELS = {GT1_XS: 1, GT2_XS: 4, GT1_E128: 1, GT2_E128: 4, GT4_E128: 7}             # largest |w|
+BYTES = {GT1_XS: 64, GT2_XS: 116, GT1_E128: 32, GT2_E128: 60, GT4_E128: 72}
 _P3 = np.array([1, 3, 9, 27, 81], np.int32)
 
 
@@ -76,6 +77,9 @@ def encode(ttype, d, ls, w):
     z2 = np.zeros((nb, 2), np.uint8)
     if LEVELS[ttype] == 1:
         planes = [pack_pt5(w)]
+    elif LEVELS[ttype] == 7:
+        u = (np.asarray(w, np.int32) + 8).astype(np.uint8)
+        planes = [u[:, 0::2] | (u[:, 1::2] << 4)]
     else:
         hi, lo = split9(w); planes = [pack_pt5(lo), pack_pt5(hi)]
     parts = [d] + ([z2] if ttype != GT1_E128 else []) + [ls] + planes
@@ -91,6 +95,9 @@ def fields(ttype, blocks):
     o = 2 if ttype == GT1_E128 else 4
     ls = blocks[:, o:o + g].view(np.int8).astype(np.int32)
     o += g
+    if LEVELS[ttype] == 7:
+        b = blocks[:, o:o + n // 2].astype(np.int32)
+        return d, ls, np.stack([(b & 15) - 8, (b >> 4) - 8], -1).reshape(-1, n)
     w = unpack_pt5(blocks[:, o:o + nq], n)
     if LEVELS[ttype] == 4: w = w + 3 * unpack_pt5(blocks[:, o + nq:o + 2 * nq], n)
     return d, ls, w

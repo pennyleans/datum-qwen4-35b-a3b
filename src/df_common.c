@@ -117,6 +117,7 @@ void df_row_decode(int type, const uint8_t *row, int n, float *w) {
         case 1002: for (int b = 0; b < n / 256; b++) df_gt_decode(type, row + DF_GT2_BYTES * b, w + 256 * b); break;
         case 1003: for (int b = 0; b < n / 128; b++) df_gt_decode(type, row + DF_GTE1_BYTES * b, w + 128 * b); break;
         case 1004: for (int b = 0; b < n / 128; b++) df_gt_decode(type, row + DF_GTE2_BYTES * b, w + 128 * b); break;
+        case 1005: for (int b = 0; b < n / 128; b++) df_gt_decode(type, row + DF_GTE4_BYTES * b, w + 128 * b); break;
         default: memset(w, 0, (size_t)n * 4); break;     /* callers check the type first */
     }
 }
@@ -134,6 +135,7 @@ size_t df_row_bytes(int type, int n) {
         case 1002: return (size_t)(n / 256) * DF_GT2_BYTES;
         case 1003: return (size_t)(n / 128) * DF_GTE1_BYTES;
         case 1004: return (size_t)(n / 128) * DF_GTE2_BYTES;
+        case 1005: return (size_t)(n / 128) * DF_GTE4_BYTES;
         default: return 0;
     }
 }
@@ -146,15 +148,18 @@ size_t df_row_bytes(int type, int n) {
      GT2_XS  116 B, 256 weights: d 0, reserved_zero 2, ls[8] 4, lo[52] 12, hi[52] 64; w = 3 t_hi + t_lo
      GT1_E128 32 B, 128 weights: d 0, ls[4] 2, qs[26] 6
      GT2_E128 60 B, 128 weights: d 0, reserved_zero 2, ls[4] 4, lo[26] 8, hi[26] 34
+     GT4_E128 72 B, 128 weights: d 0, reserved_zero 2, ls[4] 4, qs[64] 8;           w = u - 8, u the nibble of
+              weight j (low for even j, high for odd) of byte j / 2, in 1 .. 15 (0 is no code)
    d is binary16, ls a signed byte per 32 weights. Decoded weight: (d * ls) * w, two multiplies. */
 
-typedef struct { int n, ls, lo, hi, nq, res; } gt_lay;   /* weights, offsets of ls, lo, hi (0: none), bytes per plane, reserved_zero (0: none) */
+typedef struct { int n, ls, lo, hi, nq, res, nib; } gt_lay;   /* weights, offsets of ls, lo, hi (0: none), bytes per plane, reserved_zero (0: none), nibbles */
 static gt_lay gt_layout(int type) {
     switch (type) {
         case 1001: return (gt_lay){256, 4, 12, 0, 52, 2};
         case 1002: return (gt_lay){256, 4, 12, 64, 52, 2};
         case 1003: return (gt_lay){128, 2, 6, 0, 26, 0};
-        default:   return (gt_lay){128, 4, 8, 34, 26, 2};
+        case 1004: return (gt_lay){128, 4, 8, 34, 26, 2};
+        default:   return (gt_lay){128, 4, 8, 0, 64, 2, 1};
     }
 }
 
@@ -168,7 +173,7 @@ void df_gt_decode(int type, const uint8_t *blk, float *w) {
     gt_lay L = gt_layout(type);
     float d = df_half_to_f32(rd16(blk));
     for (int j = 0; j < L.n; j++) {
-        int v = df_pt5_trit(blk[L.lo + j / 5], j % 5);
+        int v = L.nib ? ((blk[L.lo + j / 2] >> (4 * (j & 1))) & 15) - 8 : df_pt5_trit(blk[L.lo + j / 5], j % 5);
         if (L.hi) v += 3 * df_pt5_trit(blk[L.hi + j / 5], j % 5);
         w[j] = (d * (float)(int8_t)blk[L.ls + j / 32]) * (float)v;
     }
@@ -190,6 +195,10 @@ int df_gt_check(int type, const uint8_t *blk) {
     if ((h & 0x8000u) || (h & 0x7C00u) == 0x7C00u) return 1;
     if (L.res && rd16(blk + L.res)) return 2;
     for (int i = 0; i < L.n / 32; i++) if (blk[L.ls + i] == 0x80u) return 3;
+    if (L.nib) {
+        for (int i = 0; i < L.nq; i++) if (!(blk[L.lo + i] & 15) || !(blk[L.lo + i] >> 4)) return 6;
+        return 0;
+    }
     int lim = L.n == 256 ? 1 : 13;     /* the last byte carries 1 or 3 weights; the slots after them are 0 */
     for (int p = 0; p < 2; p++) {
         const uint8_t *q = blk + (p ? L.hi : L.lo);
@@ -208,6 +217,7 @@ const char *df_gt_rule(int rule) {
         case 3: return "a sub-block scale ls is -128";
         case 4: return "a byte is 122 .. 134, which is no PT5 code";
         case 5: return "a padding trit after the last weight is not 0";
+        case 6: return "a nibble is 0, which is no code";
         default: return "canonical";
     }
 }

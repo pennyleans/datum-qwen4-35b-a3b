@@ -8,7 +8,8 @@
 #   default fixtures/p1.ids), HELDOUT (N: score instead N sequences of 2,048 ids of the pinned held-out text of
 #   tools/g0_heldout.json, files no calibration manifest holds, each sequence alone (from position 0); 9.1 rule 3, Q-7),
 #   CARD (1: score with the card's forward pass, whose logits equal the CPU's; else the CPU's), GT2_TABLE (1: also
-#   the n-gram table as GT2_E128, run "table2", same bar as the GT1_E128 table), TABLES ("NAME=FILE ...": more
+#   the n-gram table as GT2_E128, run "table2", same bar as the GT1_E128 table), GT4_TABLE (1: the same as
+#   GT4_E128, run "table4"), TABLES ("NAME=FILE ...": more
 #   n-gram table overlays to score, same bar; tools/ple_probe.py mix writes such probes).
 # Each step is skipped when its output exists, so a run that stops resumes. Writes WORK/g0/receipt.json, or
 # with HELDOUT WORK/g0/heldout/receipt.json.
@@ -69,6 +70,8 @@ done
 [ -f "$work/g0/table.gt1.gguf" ] || { stamp "table: convert"; $PY "$here/tools/quant_gt.py" table --model "$model" --table "$table" --out "$work/g0/table.gt1.gguf.part" --source-sha256 "$src"; mv "$work/g0/table.gt1.gguf.part" "$work/g0/table.gt1.gguf"; }
 [ "${GT2_TABLE:-0}" != 1 ] || [ -f "$work/g0/table.gt2.gguf" ] || { stamp "table as GT2_E128: convert"
     $PY "$here/tools/quant_gt.py" table --type 1004 --model "$model" --table "$table" --out "$work/g0/table.gt2.gguf.part" --source-sha256 "$src"; mv "$work/g0/table.gt2.gguf.part" "$work/g0/table.gt2.gguf"; }
+[ "${GT4_TABLE:-0}" != 1 ] || [ -f "$work/g0/table.gt4.gguf" ] || { stamp "table as GT4_E128: convert"
+    $PY "$here/tools/quant_gt.py" table --type 1005 --model "$model" --table "$table" --out "$work/g0/table.gt4.gguf.part" --source-sha256 "$src"; mv "$work/g0/table.gt4.gguf.part" "$work/g0/table.gt4.gguf"; }
 
 # ---- scoring: logits through a pipe, never on disk ----
 vocab=$($PY -c "import sys; sys.path.insert(0, '$here/tools'); import gguf_lite as G
@@ -113,6 +116,7 @@ score stock "$model" "$table"
 for l in $layers; do score "blk$l" "$work/g0/blk.$l.gt.gguf" "$model" "$table"; done
 score table "$work/g0/table.gt1.gguf" "$model" "$table"
 [ "${GT2_TABLE:-0}" != 1 ] || score table2 "$work/g0/table.gt2.gguf" "$model" "$table"
+[ "${GT4_TABLE:-0}" != 1 ] || score table4 "$work/g0/table.gt4.gguf" "$model" "$table"
 extra=""
 for t in ${TABLES:-}; do score "${t%%=*}" "${t#*=}" "$model" "$table"; extra="$extra ${t%%=*}"; done
 
@@ -121,6 +125,7 @@ set -- "$sc/stock.npz"
 for l in $layers; do set -- "$@" "$sc/blk$l.npz"; done
 set -- "$@" "$sc/table.npz"
 [ ! -f "$sc/table2.npz" ] || set -- "$@" "$sc/table2.npz"
+[ ! -f "$sc/table4.npz" ] || set -- "$@" "$sc/table4.npz"
 for t in $extra; do set -- "$@" "$sc/$t.npz"; done
 $PY "$here/tools/nll.py" "$ids" "$vocab" "$@" | sed "s#$sc/##" | tee "$rd/nll.txt"
 $PY - "$work" "$here" "$layers" "$run" "$sc" "$rd" "$ids" "$be" "$extra" <<'EOF'
@@ -132,7 +137,7 @@ def digest(name):     # one text: its logits digest; several: the SHA-256 of the
     d = [l.split()[2] for l in open(os.path.join(rd, f"m2-{name}.txt")) if l.startswith("logits digest")]
     return d[0] if len(d) == 1 else hashlib.sha256(("\n".join(d) + "\n").encode()).hexdigest()
 base = s("stock"); rows = []
-for name, bar in [(f"blk{l}", 0.0020) for l in layers] + [("table", 0.0040)] + [("table2", 0.0040)] * os.path.exists(os.path.join(sc, "table2.npz")) + [(t, 0.0040) for t in sys.argv[9].split()]:
+for name, bar in [(f"blk{l}", 0.0020) for l in layers] + [("table", 0.0040)] + [(t, 0.0040) for t in ("table2", "table4") if os.path.exists(os.path.join(sc, t + ".npz"))] + [(t, 0.0040) for t in sys.argv[9].split()]:
     d = s(name) - base; m, se = float(d.mean()), float(d.std(ddof=1) / np.sqrt(d.size))
     verdict = "pass" if m <= bar else "miss"
     if se > bar: verdict += ", not resolved (standard error above the bar)"

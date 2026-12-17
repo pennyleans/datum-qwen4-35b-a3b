@@ -8,8 +8,8 @@
 enum { DF_F32 = 0, DF_F16 = 1, DF_Q8_0 = 8, DF_Q4_K = 12, DF_Q5_K = 13, DF_Q6_K = 14,
        DF_IQ4_XS = 23, DF_BF16 = 30,
        /* LAW.md edition 3 (L-2b): balanced ternary blocks in cint PT5 bytes, private ids */
-       DF_GT1_XS = 1001, DF_GT2_XS = 1002, DF_GT1_E128 = 1003, DF_GT2_E128 = 1004 };
-#define DF_IS_GT(t) ((t) >= DF_GT1_XS && (t) <= DF_GT2_E128)
+       DF_GT1_XS = 1001, DF_GT2_XS = 1002, DF_GT1_E128 = 1003, DF_GT2_E128 = 1004, DF_GT4_E128 = 1005 };
+#define DF_IS_GT(t) ((t) >= DF_GT1_XS && (t) <= DF_GT4_E128)
 
 typedef struct {
     const char *name;

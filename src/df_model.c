@@ -59,8 +59,8 @@ static uint64_t key_u(ld_t *l, const char *key, int required, uint64_t dflt) {
 
 static int ends(const char *s, const char *t) { size_t a = strlen(s), b = strlen(t); return a >= b && !strcmp(s + a - b, t); }
 
-/* Edition 3 (L-8b). DF_GT1_XS and DF_GT2_XS hold routed expert banks only, DF_GT1_E128 and DF_GT2_E128 the
-   n-gram table only. Any such tensor needs datum.gt.law_edition 3 and the other datum.gt keys, data at a
+/* Edition 3 (L-8b). DF_GT1_XS and DF_GT2_XS hold routed expert banks only, DF_GT1_E128, DF_GT2_E128 and
+   DF_GT4_E128 the n-gram table only. Any such tensor needs datum.gt.law_edition 3 and the other datum.gt keys, data at a
    multiple of 4 bytes, and every block canonical (df_gt_check). Gate and up of a layer are both edition 3
    or neither, since they read one rotated input. */
 static void gt_load(ld_t *l, df_model *m) {

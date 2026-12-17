@@ -36,6 +36,7 @@ int df_type_block(int type, int *elems) {
         case DF_GT2_XS: e = 256; b = 116; break;
         case DF_GT1_E128: e = 128; b = 32; break;
         case DF_GT2_E128: e = 128; b = 60; break;
+        case DF_GT4_E128: e = 128; b = 72; break;
         default: break;
     }
     if (elems) *elems = e;

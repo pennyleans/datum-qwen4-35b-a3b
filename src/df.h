@@ -13,6 +13,7 @@
 #define DF_GT2_BYTES 116     /* edition 3: 256 weights 3 t_hi + t_lo, d, ls[8] */
 #define DF_GTE1_BYTES 32     /* edition 3: one 128-wide n-gram row, d, ls[4] */
 #define DF_GTE2_BYTES 60     /* edition 3: the same, two planes */
+#define DF_GTE4_BYTES 72     /* edition 3: the same, a nibble per weight */
 
 /* Activations quantized by L-5: one scale per 256 elements. */
 typedef struct {

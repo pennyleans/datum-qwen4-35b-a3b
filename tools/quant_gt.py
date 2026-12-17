@@ -18,8 +18,8 @@ machines; the files it writes are pinned by SHA-256 afterwards. numpy only.
   quant_gt.py pack --model PART1.gguf --overlays DIR --out FILE [--lite] [--keep-gt2 0,1]
       One file from the stock file and the overlays: every routed expert tensor from DIR, the rest copied
       byte for byte. --lite takes down from blk.L.down1.gguf, except on the --keep-gt2 layers.
-  quant_gt.py table --model PART1.gguf --table TABLE.gguf_file --out FILE [--type 1003|1004] [--threads N] [--rows N]
-      The n-gram table from its Q8_0 rows: rotate each run of 64 by H_64 and round to GT1_E128 (or GT2_E128).
+  quant_gt.py table --model PART1.gguf --table TABLE.gguf_file --out FILE [--type 1003|1004|1005] [--threads N] [--rows N]
+      The n-gram table from its Q8_0 rows: rotate each run of 64 by H_64 and round to GT1_E128 (or GT2_E128, GT4_E128).
 
 Every overlay carries datum.gt.law_edition 3, hadamard_block 64, routed_hadamard and engram_hadamard true,
 and source_sha256 of PART1.gguf (--source-sha256 to skip hashing a file already hashed)."""
@@ -581,7 +581,7 @@ def main():
     q.add_argument("--rev", default="main"); q.add_argument("--chunk", type=int, default=16); q.add_argument("--source-sha256")
     t = sp.add_parser("table")
     for k in ("--model", "--table", "--out"): t.add_argument(k, required=True)
-    t.add_argument("--type", default="1003", choices=["1003", "1004"]); t.add_argument("--source-sha256")
+    t.add_argument("--type", default="1003", choices=["1003", "1004", "1005"]); t.add_argument("--source-sha256")
     t.add_argument("--threads", type=int, default=os.cpu_count() or 1); t.add_argument("--rows", type=int, default=1 << 16)
     k = sp.add_parser("pack")
     for x in ("--model", "--overlays", "--out"): k.add_argument(x, required=True)

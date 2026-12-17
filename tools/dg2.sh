@@ -9,7 +9,7 @@
 #   tap pass, default 1; each takes about 9 GB of RAM), BATCH (positions per card pass, default 64), POLISH
 #   (sweeps, default 2), SEQ (ids per calibration sequence, default 2048), LAYERS (comma list, default every layer of MODEL with the MTP block), CPU=1 (taps on
 #   the CPU, token by token: days for 40 layers), PROMPT (ids of the check prompt, default fixtures/model.ids), UPSTREAM (a local copy of the checkpoint instead of the Hub),
-#   ENGRAM (the n-gram table the models ship with: gt1 GT1_E128, the default; gt2 GT2_E128; stock keeps TABLE as it is).
+#   ENGRAM (the n-gram table the models ship with: gt1 GT1_E128, the default; gt2 GT2_E128; gt4 GT4_E128; stock keeps TABLE as it is).
 #   STOP=layers ends the run after the overlays of LAYERS (a shard: tools/dg2_box.sh); collect every shard's
 #   WORK/dg2/layers/blk.L.* into one WORK/dg2/layers and run this again there to pack and check.
 # WORK may be G0's: the calibration ids, the source hash and G0's GT1 or GT2 table are reused. A step whose output
@@ -18,7 +18,7 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 [ $# -eq 3 ] || { echo "usage: sh tools/dg2.sh MODEL.gguf TABLE.gguf_file WORK" >&2; exit 2; }
 model=$1; table=$2; work=$3
-case ${ENGRAM:=gt1} in gt1) tt=1003 ;; gt2) tt=1004 ;; stock) tt= ;; *) echo "ENGRAM is gt1, gt2 or stock" >&2; exit 2 ;; esac
+case ${ENGRAM:=gt1} in gt1) tt=1003 ;; gt2) tt=1004 ;; gt4) tt=1005 ;; stock) tt= ;; *) echo "ENGRAM is gt1, gt2, gt4 or stock" >&2; exit 2 ;; esac
 PY=${PY:-python3}; rev=${REV:-main}; seq=${SEQ:-2048}; prompt=${PROMPT:-$here/fixtures/model.ids}; group=${GROUP:-1}; batch=${BATCH:-64}; polish=${POLISH:-2}
 mkdir -p "$work/build" "$work/dg2/layers"
 [ -f "$work/dg2/started" ] || date +%s > "$work/dg2/started"

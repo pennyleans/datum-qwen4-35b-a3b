@@ -12,8 +12,10 @@ a key or a tensor name, df_gguf.h), and the list of refusal cases check.sh makes
                         Edition 3 expert tensors are stored rotated (L-5b). It also holds a byte-equal copy of
                         blk.0.ffn_gate_inp_shexp.weight, so one refusal case can retype it.
   OUT/tiny_gt_e2.gguf   the same n-gram table as DF_GT2_E128
+  OUT/tiny_gt_e4.gguf   the same n-gram table as DF_GT4_E128
   OUT/tiny_gt.refuse    one line per refusal case: name, offset, bytes (decimal, comma separated), and the
                         text the refusal must contain
+  OUT/tiny_gt_e4.refuse the same for tiny_gt_e4.gguf
 usage: make_tiny_gt.py OUT_DIR [TINY.gguf]    (numpy only)"""
 import hashlib, os, struct, sys
 import numpy as np
@@ -94,6 +96,10 @@ w2 = G.Writer(os.path.join(out, 'tiny_gt_e2.gguf'))
 keys(w2)
 w2.tensor('per_layer_token_embd.weight', [PD, rows], 1004, C.quantize_bytes(1004, table).tobytes())
 w2.close()
+w4 = G.Writer(os.path.join(out, 'tiny_gt_e4.gguf'))
+keys(w4)
+w4.tensor('per_layer_token_embd.weight', [PD, rows], 1005, C.quantize_bytes(1005, table).tobytes())
+w4.close()
 
 # refusal cases: byte patches of tiny_gt.gguf
 path = os.path.join(out, 'tiny_gt.gguf')
@@ -132,4 +138,11 @@ cases = [
 with open(os.path.join(out, 'tiny_gt.refuse'), 'w') as f:
     for name, off, b, want in cases:
         f.write(f"{name} {off} {','.join(str(x) for x in b)} {want}\n")
+_, t4, _ = G.read(os.path.join(out, 'tiny_gt_e4.gguf'))
+t4 = {t['name']: t for t in t4}['per_layer_token_embd.weight']['offset']     # a GT4_E128 row
+r4 = open(os.path.join(out, 'tiny_gt_e4.gguf'), 'rb').read()
+with open(os.path.join(out, 'tiny_gt_e4.refuse'), 'w') as f:
+    f.write(f"nibble_no_code {t4 + 8} {r4[t4 + 8] & 0xF0} L-8b rule 6\n")
+    f.write(f"nibble_no_code_high {t4 + 71} {r4[t4 + 71] & 0x0F} L-8b rule 6\n")
+    f.write(f"reserved_zero_e4 {t4 + 2} 1 L-8b rule 2\n")
 print('wrote', out)

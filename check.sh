@@ -140,11 +140,11 @@ else
     note SKIP "synthetic model: no tiny.gguf (take it from the release, or install numpy and gguf for python3)"
 fi
 
-# ---- 2b. edition 3 synthetic model: tiny_gt.gguf (and tiny_gt_e2.gguf) in front of tiny.gguf ----
-gt_logits=""; gt_e2_logits=""; gt_refused=0
-gtf=$here/fixtures/tiny_gt.gguf; gte=$here/fixtures/tiny_gt_e2.gguf
+# ---- 2b. edition 3 synthetic model: tiny_gt.gguf (and tiny_gt_e2.gguf, tiny_gt_e4.gguf) in front of tiny.gguf ----
+gt_logits=""; gt_e2_logits=""; gt_e4_logits=""; gt_refused=0
+gtf=$here/fixtures/tiny_gt.gguf; gte=$here/fixtures/tiny_gt_e2.gguf; gt4=$here/fixtures/tiny_gt_e4.gguf
 if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ]; then
-    if [ "$(sum "$gtf")" != "$(pin tiny_gt_file)" ] || [ "$(sum "$gte")" != "$(pin tiny_gt_e2_file)" ]; then
+    if [ "$(sum "$gtf")" != "$(pin tiny_gt_file)" ] || [ "$(sum "$gte")" != "$(pin tiny_gt_e2_file)" ] || [ "$(sum "$gt4")" != "$(pin tiny_gt_e4_file)" ]; then
         note FAIL "edition 3 synthetic model: fixtures/tiny_gt*.gguf are not the pinned files"
     else
         ok=1
@@ -158,23 +158,28 @@ if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ]; then
         [ "$d" = "$(pin tiny_gt_logits)" ] || { note FAIL "edition 3 synthetic model, prompt fed layer by layer, gave $d"; ok=0; }
         gt_e2_logits=$("$out/m2" --backend $be --threads $threads --ids "$here/fixtures/tiny.ids" "$gte" "$gtf" "$tiny" | awk '/^logits digest/ {print $3}')
         [ "$gt_e2_logits" = "$(pin tiny_gt_e2_logits)" ] || { note FAIL "edition 3 synthetic model, GT2_E128 table, gave $gt_e2_logits"; ok=0; }
-        [ $ok = 1 ] && note PASS "edition 3 synthetic model: logits digest $gt_logits (token by token and layer by layer), $gt_e2_logits (GT2_E128 table)"
+        gt_e4_logits=$("$out/m2" --backend $be --threads $threads --ids "$here/fixtures/tiny.ids" "$gt4" "$gtf" "$tiny" | awk '/^logits digest/ {print $3}')
+        [ "$gt_e4_logits" = "$(pin tiny_gt_e4_logits)" ] || { note FAIL "edition 3 synthetic model, GT4_E128 table, gave $gt_e4_logits"; ok=0; }
+        [ $ok = 1 ] && note PASS "edition 3 synthetic model: logits digest $gt_logits (token by token and layer by layer), $gt_e2_logits (GT2_E128 table), $gt_e4_logits (GT4_E128 table)"
         # L-8b: every case of fixtures/tiny_gt.refuse is a byte patch of tiny_gt.gguf that the loader must refuse, with its reason
         n_case=0
-        while read -r name off bytes want; do
+        { sed "s#^#tiny_gt.gguf #" "$here/fixtures/tiny_gt.refuse"; sed "s#^#tiny_gt_e4.gguf #" "$here/fixtures/tiny_gt_e4.refuse"; } > "$out/refuse.cases"
+        while read -r base name off bytes want; do
             n_case=$((n_case + 1))
-            cp "$gtf" "$out/refuse.gguf"
+            cp "$here/fixtures/$base" "$out/refuse.gguf"
             i=0
             for v in $(echo "$bytes" | tr ',' ' '); do
                 printf "\\$(printf '%03o' "$v")" | dd of="$out/refuse.gguf" bs=1 seek=$((off + i)) conv=notrunc 2>/dev/null
                 i=$((i + 1))
             done
-            if "$out/m2" --backend ref --threads 1 --ids "$here/fixtures/tiny.ids" "$out/refuse.gguf" "$tiny" > /dev/null 2> "$out/refuse.err"; then
+            rest=$tiny; [ "$base" = tiny_gt.gguf ] || rest="$gtf $tiny"      # a table file goes in front of the experts
+            if "$out/m2" --backend ref --threads 1 --ids "$here/fixtures/tiny.ids" "$out/refuse.gguf" $rest > /dev/null 2> "$out/refuse.err"; then
                 note FAIL "edition 3 refusal $name: the loader accepted the file"
             elif grep -Fq "$want" "$out/refuse.err"; then gt_refused=$((gt_refused + 1))
             else note FAIL "edition 3 refusal $name: $(head -1 "$out/refuse.err"), not '$want'"; fi
-        done < "$here/fixtures/tiny_gt.refuse"
+        done < "$out/refuse.cases"
         [ "$(sum "$here/fixtures/tiny_gt.refuse")" = "$(pin tiny_gt_refuse)" ] || note FAIL "fixtures/tiny_gt.refuse is not the pinned file"
+        [ "$(sum "$here/fixtures/tiny_gt_e4.refuse")" = "$(pin tiny_gt_e4_refuse)" ] || note FAIL "fixtures/tiny_gt_e4.refuse is not the pinned file"
         [ $gt_refused = $n_case ] && note PASS "edition 3 refusals: $gt_refused of $n_case patched files refused with their reason"
     fi
 fi
@@ -362,7 +367,7 @@ commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/
     printf ' "machine": {"os": "%s", "arch": "%s", "compiler": "%s", "backend": "%s", "threads": %s},\n' "$os" "$arch" "$ccv" "$be" "$threads"
     printf ' "kernels": {'; awk '{printf "%s\"%s\": \"%s\"", (NR > 1 ? ", " : ""), $1, $2}' "$out/kernels.txt"; printf '},\n'
     printf ' "synthetic": {"file_sha256": "%s", "logits": "%s"},\n' "$tiny_sha" "$tiny_logits"
-    printf ' "edition3": {"synthetic_logits": "%s", "synthetic_e2_logits": "%s", "refusals": %s},\n' "$gt_logits" "$gt_e2_logits" "$gt_refused"
+    printf ' "edition3": {"synthetic_logits": "%s", "synthetic_e2_logits": "%s", "synthetic_e4_logits": "%s", "refusals": %s},\n' "$gt_logits" "$gt_e2_logits" "$gt_e4_logits" "$gt_refused"
     printf ' "mtp": {"synthetic_logits": "%s"},\n' "$mtp_logits"
     printf ' "card": {"device": "%s", "backend": "%s", "ptx_sha256": "%s", "ptx80_sha256": "%s", "metal_sha256": "%s", "tensor_module": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "prefill_grid_root": "%s", "synthetic_gt_logits": "%s", "synthetic_mtp_logits": "%s", "model_logits": "%s"},\n' "$device" "$card_be" "$ptx_sha" "$ptx80_sha" "$metal_sha" "$tensor" "$card_logits" "$card_root" "$prefill_root" "$card_gt" "$card_mtp" "$model_card"
     printf ' "tokenizer": {"cases_sha256": "%s", "ids": "%s", "bytes": "%s"},\n' "$(pin tok_cases)" "$tok_ids" "$tok_bytes"

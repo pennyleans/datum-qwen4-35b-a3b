@@ -36,7 +36,7 @@ Block decoders, per 256 weights:
 
 ## L-2b Balanced ternary storage (edition 3)
 
-Four block types with private GGUF ids, for the routed expert banks and the n-gram table only. A weight is
+Five block types with private GGUF ids, for the routed expert banks and the n-gram table only. A weight is
 `(d * ls) * w`, two multiplies in that order (the form of IQ4_XS): `d` the block's binary16 scale widened
 exactly, `ls` the signed byte scale of its run of 32, `w` a small integer.
 
@@ -46,10 +46,13 @@ exactly, `ls` the signed byte scale of its run of 32, `w` a small integer.
 | DF_GT2_XS | 1002 | 116 | 256 | `3 t_hi + t_lo` in -4 .. 4 | `d` 0, `reserved_zero` 2, `ls[8]` 4, `lo[52]` 12, `hi[52]` 64 |
 | DF_GT1_E128 | 1003 | 32 | 128 | `t` | `d` 0, `ls[4]` 2, `qs[26]` 6 |
 | DF_GT2_E128 | 1004 | 60 | 128 | `3 t_hi + t_lo` | `d` 0, `reserved_zero` 2, `ls[4]` 4, `lo[26]` 8, `hi[26]` 34 |
+| DF_GT4_E128 | 1005 | 72 | 128 | `u - 8` in -7 .. 7 | `d` 0, `reserved_zero` 2, `ls[4]` 4, `qs[64]` 8 |
 
 Trits are packed five to a byte as cint's PT5: the signed byte `t0 + 3 t1 + 9 t2 + 27 t3 + 81 t4`, in
 -121 .. 121. Weight `j` of a block is trit `j mod 5` of byte `j / 5`. The last byte of a plane carries one
 weight (256 = 51 x 5 + 1) or three (128 = 25 x 5 + 3); the slots after them are 0.
+DF_GT4_E128 holds no trits: weight `j` is the nibble `u` of byte `j / 2`, the low nibble for even `j` and the
+high one for odd `j`, with `u` in 1 .. 15 (0 is no code).
 `df_gt_decode` in `src/df_common.c` is the definition.
 
 In a product (L-5), a run of 32 gives `s = ls * sum(w * q)`, with `|s|` at most 127 x 32 x 127 = 516,128 for
@@ -174,7 +177,7 @@ Where it applies, when `datum.gt.routed_hadamard` is true:
 - Before the routed down product of a layer whose down tensor is edition 3: on each selected expert's
   `h = silu(g) * u` (`n_ff_exp` wide). The down product's output is not rotated.
 
-When `datum.gt.engram_hadamard` is true and the n-gram table is DF_GT1_E128 or DF_GT2_E128, each decoded row
+When `datum.gt.engram_hadamard` is true and the n-gram table is DF_GT1_E128, DF_GT2_E128 or DF_GT4_E128, each decoded row
 is rotated (both runs of 64) before the n-gram layer reads it.
 
 The rotation is a property of a tensor, so a file may hold edition 3 tensors in some layers and edition 2
@@ -225,11 +228,12 @@ call, a missing instruction form, or a digest that differs is a refusal with a m
 4. A trit byte is 122 .. 134 as an unsigned byte, which is no PT5 code.
 5. A padding trit after the last weight of a plane is not 0 (the last byte of a 256 plane lies in -1 .. 1,
    of a 128 plane in -13 .. 13).
+6. A DF_GT4_E128 nibble is 0, which is no code.
 
 and when the set holds any edition 3 tensor: `datum.gt.law_edition` is not 3; `datum.gt.hadamard_block` is
 not 64; `datum.gt.routed_hadamard`, `datum.gt.engram_hadamard` or `datum.gt.source_sha256` is missing;
 `n_embd` or `n_ff_exp` is not a multiple of 64; an edition 3 type sits in a tensor other than a routed
-expert bank (DF_GT1_XS, DF_GT2_XS) or the n-gram table (DF_GT1_E128, DF_GT2_E128); a tensor's data does not
+expert bank (DF_GT1_XS, DF_GT2_XS) or the n-gram table (DF_GT1_E128, DF_GT2_E128, DF_GT4_E128); a tensor's data does not
 start at a multiple of 4 bytes; or a layer's gate and up are not both edition 3 or both not.
 The scan reads every edition 3 block once at load.
 
@@ -243,11 +247,11 @@ the host, as on the CPU. The Metal kernels run on an Apple M4 (see the evidence 
 | Check | Result |
 |---|---|
 | `src/m1gt.c`: H_64 on 1,024 vectors of 64 (subnormals, signed zeros, scales to 2^100), the four decoders on canonical blocks with edge scales, and the exact GT1_XS and GT2_XS products (64 rows of 2,048 against 64 vectors, one with a zero block); scalar and AVX2, gcc 13.3 at -O0 and -O2, clang 18 at -O3 | one digest per check, pinned as `fwht64`, `gt_decode`, `gt1_exact`, `gt2_exact` |
-| Synthetic model with edition 3 experts (`fixtures/tiny_gt.gguf` in front of `tiny.gguf`, written by `tools/make_tiny_gt.py`: GT1_XS and GT2_XS banks, a merged gate and up, layers with only one rotated boundary and one with none, n-gram table GT1_E128), 300 positions, scalar and AVX2, 1 to 4 threads, token by token and layer by layer | one logits digest, `bb215928...743a86`; with the table as GT2_E128 (`tiny_gt_e2.gguf`), `092b9119...5f07d8` |
+| Synthetic model with edition 3 experts (`fixtures/tiny_gt.gguf` in front of `tiny.gguf`, written by `tools/make_tiny_gt.py`: GT1_XS and GT2_XS banks, a merged gate and up, layers with only one rotated boundary and one with none, n-gram table GT1_E128), 300 positions, scalar and AVX2, 1 to 4 threads, token by token and layer by layer | one logits digest, `bb215928...743a86`; with the table as GT2_E128 (`tiny_gt_e2.gguf`), `092b9119...5f07d8`; as GT4_E128 (`tiny_gt_e4.gguf`), `9665ec4e...6b27f8` |
 | The same file with `routed_hadamard` or `engram_hadamard` false | other digests, so both rotations are on the path |
-| 12 byte patches of `tiny_gt.gguf` (`fixtures/tiny_gt.refuse`), one per refusal | each refused with its reason |
+| 15 byte patches: 12 of `tiny_gt.gguf` (`fixtures/tiny_gt.refuse`) and 3 of `tiny_gt_e4.gguf` (`fixtures/tiny_gt_e4.refuse`), one per refusal | each refused with its reason |
 | NEON as AArch64 code under qemu-user, gcc 13.3 at -O2: `src/m1gt.c`, and both synthetic models at 1 and 4 threads, token by token and layer by layer | the same digests (emulated arithmetic, so a check of the code, not of a chip) |
-| CUDA device kernels compiled for the CPU with the warp operations emulated (`-DDF_EMU`), `tiny_gt.gguf` in front of `tiny.gguf`, 300 positions x 8 layers, against scalar: token by token with `--fuse 0`, `5` and `7`, and layer by layer in passes of 7 and 33 positions | equal at every position and layer; logits digest `bb215928...743a86`, grid root `15b68175...1520a9`; with the GT2_E128 table, `092b9119...5f07d8` |
+| CUDA device kernels compiled for the CPU with the warp operations emulated (`-DDF_EMU`), `tiny_gt.gguf` in front of `tiny.gguf`, 300 positions x 8 layers, against scalar: token by token with `--fuse 0`, `5` and `7`, and layer by layer in passes of 7 and 33 positions | equal at every position and layer; logits digest `bb215928...743a86`, grid root `15b68175...1520a9`; with the GT2_E128 table, `092b9119...5f07d8`; with the GT4_E128 table, `9665ec4e...6b27f8` |
 | The same emulation with the rotation of h before the routed down product left out | differs at position 0, layer 0 |
 | PTX law check on `ptx/df_fwd.ptx` with the GT decode and `k_fwht64` | every float instruction is on the list and carries `.rn` |
 | MTP synthetic model (`fixtures/tiny_mtp.gguf` in front of `tiny.gguf`, written by `tools/make_tiny_mtp.py`: layer 8 is the MTP block), 20 prompt ids and 40 greedy tokens: plain steps, and `df_generate` with D 1, 3 and 7, the block's own drafts and drafts that are the greedy tokens with every fifth one wrong, step and layer by layer, scalar and AVX2, 1 and 4 threads; NEON under qemu-user | one logits digest, `1b1e3edb...e72b875`; with forced drafts, D 3: 16 trunk passes for 40 tokens, D 7: 8 |
