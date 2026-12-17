@@ -1,6 +1,6 @@
 # Receipts
 
-One file per run, as `check.sh`, `speed.sh` and `g0.sh` wrote it (exact bytes); each receipt records its `source_commit`.
+One file per run, as `check.sh`, `speed.sh`, `g0.sh` and `dg2.sh` wrote it (exact bytes); each receipt records its `source_commit`.
 
 | Receipt | System | Compiler | Path | Card |
 |---|---|---|---|---|
@@ -11,3 +11,4 @@ One file per run, as `check.sh`, `speed.sh` and `g0.sh` wrote it (exact bytes); 
 | `speed-3090ti.json` | speed, side by side with stock | | | NVIDIA GeForce RTX 3090 Ti |
 | `g0-p1.json` | G0 on the calibration text, 4,565 positions | | cpu | |
 | `g0-heldout.json` | G0 on the held-out text, 49,128 positions: layers 0 and 1, the n-gram table as GT1, GT2 and GT4_E128, two probes | | card | NVIDIA GeForce RTX 3090 Ti |
+| `dg2.json` | DG-2 and G2: Datum-GT and Datum-GT-Lite packed from all 41 layers with the GT4_E128 n-gram table; the check prompt in steps, with MTP drafts (D 3), on the CPU and the card, all four digests equal per model | | cpu + card | NVIDIA GeForce RTX 3090 Ti |
