@@ -143,7 +143,8 @@ extern "C" void df_fwd_emu_launch(void *fn, unsigned threads, unsigned bx, void 
 
 template <class... A, size_t... I> static void call(void (*f)(A...), void **p, std::index_sequence<I...>) { f(*(A *)p[I]...); }
 template <class... A> static void call(void (*f)(A...), void **p) { call(f, p, std::index_sequence_for<A...>{}); }
-/* Every kernel has a prefill twin (name_b); k_gdn_hist_b, k_ple_hist_b, k_mvf_b and k_in_b serve the prefill pass alone. */
+/* Every kernel has a prefill twin (name_b); k_gdn_hist_b, k_ple_hist_b, k_mvf_b, k_in_b and k_mtp_pair_b serve the prefill pass
+   alone (a step runs k_mtp_pair_b as a pass of one), k_copy both. */
 #ifdef DF_PACKED_QSA
 #define QSA_VALUE(X) X(k_qsa_val4)
 #else
@@ -172,11 +173,11 @@ template <class... A> static void call(void (*f)(A...), void **p) { call(f, p, s
 #define TENSOR(X) X(k_mv) X(k_mv_q8) X(k_mv_qk) X(k_mv_iq4) X(k_out_res) X(k_out_res_q8) ACT_M(X) \
     X(k_up_mix) X(k_up_mix_q6) X(k_ffn_cnt) X(k_ffn_grp) X(k_ffx) X(k_ffd) EXPERTS(X) X(k_ffn_mix) X(k_ffn_mix_q8)
 #define TM(name) T(name##_m)
-TWINNED(T2) TENSOR(TM) T(k_gdn_hist_b) T(k_ple_hist_b) T(k_mvf_b) T(k_in_b)
+TWINNED(T2) TENSOR(TM) T(k_gdn_hist_b) T(k_ple_hist_b) T(k_mvf_b) T(k_in_b) T(k_copy) T(k_mtp_pair_b)
 #define E(name) {#name, t_##name},
 #define E2(name) E(name) E(name##_b)
 #define EM(name) E(name##_m)
-static const struct { const char *name; void (*fn)(void **); } table[] = {TWINNED(E2) TENSOR(EM) E(k_gdn_hist_b) E(k_ple_hist_b) E(k_mvf_b) E(k_in_b)};
+static const struct { const char *name; void (*fn)(void **); } table[] = {TWINNED(E2) TENSOR(EM) E(k_gdn_hist_b) E(k_ple_hist_b) E(k_mvf_b) E(k_in_b) E(k_copy) E(k_mtp_pair_b)};
 
 extern "C" void *df_fwd_emu_lookup(const char *name) {
     for (unsigned i = 0; i < sizeof table / sizeof table[0]; i++)

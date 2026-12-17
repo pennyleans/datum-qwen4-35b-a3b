@@ -70,6 +70,14 @@ int df_card_step(df_card *c, int32_t token, float *logits);
  * are those of T calls of df_card_step. fn, if not NULL, receives the logits of each fed position
  * from index `from` on, in ascending order. Nonzero on refusal. */
 int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user);
+/* MTP (GRAPH.md "MTP block"), as df_ctx_mtp and df_generate (df_model.h), the same bytes. A context
+   that drafts D tokens needs at least D + 1 slots (df_card_slots) and every position's logits (not
+   --last). Nonzero when the model has no MTP block or the arguments are refused. */
+int df_card_mtp(df_card *c, int on);
+int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st);
+#ifndef DF_INFERENCE
+void df_card_draft(df_card *c, df_draft_fn fn, void *user);    /* a test: fn may replace each draft (df_ctx_draft) */
+#endif
 
 #ifndef DF_INFERENCE
 int df_card_regs(int n);    /* a measurement: the most registers a thread of the tensor-core module may take (0: the driver's choice) */

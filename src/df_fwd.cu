@@ -919,12 +919,22 @@ KERNEL k_gdn_conv_b(const df_dev *g, const df_dlayer *l, SLOT_ARGS) {
 #endif
 }
 
+/* Snapshots of the recurrent state (MTP verify passes, df_card.c): with sd not 0, the state after
+   position b of a pass, b < nslot - 1, also goes to its live address + sd + b * ss bytes. */
+#define SNAP(T, p, b) ((T)((u64)(p) + sd + (u64)(b) * ss))
+
 /* Thread per channel, after k_gdn_conv_b: the history takes the inputs of the launch's last
-   positions (g is its first). A thread reads its channel's columns, then writes them. */
-KERNEL k_gdn_hist_b(const df_dev *g, const df_dlayer *l, int nslot, u64 slab) {
+   positions (g is its first). A thread reads its channel's columns, then writes them; the
+   snapshots first, since they read history columns the last write replaces. */
+KERNEL k_gdn_hist_b(const df_dev *g, const df_dlayer *l, int nslot, u64 slab, u64 sd, u64 ss) {
     int ch = tid(), dc = g->dc, cd = (2 * g->nk + g->nvh) * g->S;
     if (ch >= cd) return;
     float *hist = MF(l->cs), v[3];
+    if (sd) LOOP1 for (int b = 0; b + 1 < nslot; b++)
+        UNROLL_ALL for (int i = 0; i < 3; i++) if (i < dc - 1) {
+            int q = b + 1 - (dc - 1) + i;
+            SNAP(float *, hist, b)[(u64)i * cd + ch] = q < 0 ? hist[(u64)(i + b + 1) * cd + ch] : CF(g->a + (u64)q * slab)[ch];
+        }
     UNROLL_ALL for (int i = 0; i < 3; i++) if (i < dc - 1) {
         int q = nslot - (dc - 1) + i;
         v[i] = q < 0 ? hist[(u64)(i + nslot) * cd + ch] : CF(g->a + (u64)q * slab)[ch];
@@ -996,7 +1006,7 @@ DEV gdn_input gdn_read(const df_dev *g, int h, int j, int s, int b, u64 slab) {
     return in;
 }
 #endif
-KERNEL k_gdn_ab_b(const df_dev *g, const df_dlayer *l, int nslot, u64 slab) {
+KERNEL k_gdn_ab_b(const df_dev *g, const df_dlayer *l, int nslot, u64 slab, u64 sd, u64 ss) {
     const int t = tid(), w = t >> 5, s = t & 31, S = g->S, nw = (S + DF_GR - 1) / DF_GR, h = w / nw, j0 = DF_GR * (w % nw);
     if (h >= g->nvh) return;
 #if defined(DF_PACKED) && DF_GR == 8 && DF_GQ == 4
@@ -1026,6 +1036,9 @@ KERNEL k_gdn_ab_b(const df_dev *g, const df_dlayer *l, int nslot, u64 slab) {
             }
             const float y = gdn_row_sum(out, s);
             if (!(s & 3)) MF(g->b + (u64)b * slab)[128 * h + j] = y * g->isn;
+            if (sd && b + 1 < nslot)
+                UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
+                    SNAP(float *, st, b)[128 * (row ^ r) + 32 * q] = a[r][q];
         }
         UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
             st[128 * (row ^ r) + 32 * q] = a[r][q];
@@ -1056,6 +1069,9 @@ KERNEL k_gdn_ab_b(const df_dev *g, const df_dlayer *l, int nslot, u64 slab) {
             UNROLL_ALL for (int r = 0; r < DF_GR; r++) { rv[r][q] = FMA(kq[q], dj[r], d[r][q]); acc[r] = FMA(rv[r][q], qv[q], acc[r]); }
         const float o = trees32(acc, DF_GR, s);
         if (s < DF_GR && j0 + s < S) MF(g->b + (u64)b * slab)[h * S + j0 + s] = o * g->isn;
+        if (sd && b + 1 < nslot)
+            UNROLL_ALL for (int r = 0; r < DF_GR; r++) UNROLL_ALL for (int q = 0; q < DF_GQ; q++)
+                if (j0 + r < S && s + 32 * q < S) SNAP(float *, st, b)[(u64)(j0 + r) * S + s + 32 * q] = rv[r][q];
     }
     UNROLL_ALL for (int r = 0; r < DF_GR; r++) UNROLL_ALL for (int q = 0; q < DF_GQ; q++)
         if (j0 + r < S && s + 32 * q < S) st[(u64)(j0 + r) * S + s + 32 * q] = rv[r][q];
@@ -1974,12 +1990,45 @@ KERNEL k_in_b(const float *stage, float *res, int nw, int nslot, u64 slab) {
     if (sb >= nslot) return;
     ((float *)((u64)res + (u64)sb * slab))[t - sb * nw] = stage[t];
 }
+/* Thread per word: y = x (the MTP feed keeps a residual for the next pair; a verify pass puts the
+   recurrent state back from a snapshot). */
+KERNEL k_copy(float *y, const float *x, int n) {
+    const int t = tid();
+    if (t < n) y[t] = x[t];
+}
+/* The MTP block's pair (GRAPH.md "MTP block"), W warps per position of a launch: h_norm = rms_norm(h
+   over all hc E elements) * hnorm and e_norm = rms_norm(e) * enorm, where e is the token row in the
+   slot's n-gram input and h the residual streams `back` slots before (mh for a slot before the
+   first). Out: pair[s] = [e_norm ; h_norm_s], 2 E elements per stream, the input of eh_proj.
+   Each warp computes both sums (lane s holds stripe s), then writes one in W of the outputs. */
+KERNEL k_mtp_pair_b(const df_dev *g0, const float *hnorm, const float *enorm, const float *mh, float *pair, int back, int W, SLOT_ARGS) {
+    SLOT_OPEN;
+    const df_dev *g = AT(const df_dev *, g0);
+    const int w = t >> 5, s = t & 31, E = g->E, hcd = g->hc * E;
+    if (w >= W) return;
+    const float *h = sb < back ? mh : (const float *)((u64)g->res - (u64)back * slab), *e = CF(g->in);
+    float ah = 0.0f, ae = 0.0f;
+    const int nh = (hcd - s + 31) / 32, ne = (E - s + 31) / 32;
+    FOLD8(ah, nh, h[s + 32 * k], h[s + 32 * k]);
+    FOLD8(ae, ne, e[s + 32 * k], e[s + 32 * k]);
+    const float rh = 1.0f / SQRT(wsum(ah, s) / (float)hcd + g->eps), re = 1.0f / SQRT(wsum(ae, s) / (float)E + g->eps);
+    float *out = AT(float *, pair);
+    for (int i = s + 32 * w; i < 2 * hcd; i += 32 * W) {
+        const int st = i / (2 * E), o = i - st * 2 * E;
+        out[i] = o < E ? (e[o] * re) * enorm[o] : (h[st * E + o - E] * rh) * hnorm[st * E + o - E];
+    }
+}
 /* Thread per channel, after k_ple_conv_b: the history takes the inputs of the launch's last
    positions (g is its first). A row is read from a later row or from a slot, then written. */
-KERNEL k_ple_hist_b(const df_dev *g, const df_dlayer *l, int nslot, u64 slab) {
+KERNEL k_ple_hist_b(const df_dev *g, const df_dlayer *l, int nslot, u64 slab, u64 sd, u64 ss) {
     int ch = tid(), hcd = g->hc * g->E, hist = (g->ple_kern - 1) * g->ple_ngram;
     if (ch >= hcd) return;
     float *ph = MF(l->ph);
+    if (sd) for (int b = 0; b + 1 < nslot; b++)
+        for (int r = 0; r < hist; r++) {
+            int q = b + 1 - hist + r;
+            SNAP(float *, ph, b)[(u64)r * hcd + ch] = q < 0 ? ph[(u64)(r + b + 1) * hcd + ch] : CF(g->nrm + (u64)q * slab)[ch];
+        }
     for (int r = 0; r < hist; r++) {
         int q = nslot - hist + r;
         ph[(u64)r * hcd + ch] = q < 0 ? ph[(u64)(r + nslot) * hcd + ch] : CF(g->nrm + (u64)q * slab)[ch];

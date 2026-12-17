@@ -110,9 +110,9 @@ void df_ctx_tap(df_ctx *c, df_tap_fn fn, void *user);
 /* Not a law run: edition 1 of L-5, binary32 activations against decoded weights for every tensor.
  * Kept for comparisons and as the referee of a backend that still runs edition 1. */
 void df_ctx_edition1(df_ctx *c, int on);
-/* Not a law run either: a test of df_generate's commit and rollback. fn returns the draft for
- * position pos in place of the block's pick. The tokens and bytes stay those of df_step. */
-typedef int32_t (*df_draft_fn)(void *user, int pos, int32_t pick);
+/* Not a law run either: a test of df_generate's drafts, commit and rollback. fn sees the block's
+ * logits and pick for position pos and returns the draft. The tokens and bytes stay those of df_step. */
+typedef int32_t (*df_draft_fn)(void *user, int pos, int32_t pick, const float *logits);
 void df_ctx_draft(df_ctx *c, df_draft_fn fn, void *user);
 #endif
 #endif

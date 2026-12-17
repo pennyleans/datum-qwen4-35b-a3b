@@ -55,11 +55,15 @@ static int pick(void *user, int pos, const float *lg) {
     for (int j = 0; j < n_stops; j++) if (k->next == stops[j]) return 1;
     return 0;
 }
+/* --mtp: every draft's logits chained into "draft digest"; --oracle replaces the picks */
 static int32_t *oracle; static int n_oracle, oracle_from, oracle_vocab;
-static int32_t draft(void *user, int pos, int32_t pick) {
+static uint8_t dchain[64];
+static int32_t draft(void *user, int pos, int32_t pick, const float *lg) {
     (void)user;
     int i = pos - oracle_from;
-    if (i < 0 || i >= n_oracle) return pick;
+    df_sha256(lg, (size_t)oracle_vocab * 4, dchain + 32);
+    df_sha256(dchain, 64, dchain);
+    if (!oracle || i < 0 || i >= n_oracle) return pick;
     return pos % 5 == 0 ? (oracle[i] + 1) % oracle_vocab : oracle[i];
 }
 static double now(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
@@ -155,10 +159,12 @@ int main(int argc, char **argv) {
         df_mtp_stats ms = {0, 0, 0};
         int32_t nx;
         stops = stop; n_stops = n_stop;
-        if (oracle) { oracle_from = n_tok; oracle_vocab = m->n_vocab; df_ctx_draft(c, draft, NULL); printf("ORACLE DRAFTS: a test of commit and rollback\n"); }
+        oracle_from = n_tok; oracle_vocab = m->n_vocab; df_ctx_draft(c, draft, NULL);
+        if (oracle) printf("ORACLE DRAFTS: a test of commit and rollback\n");
         if (df_generate(c, k.next, total - n_tok, mtp, pick, &k, &nx, &ms)) { fprintf(stderr, "refused: generation with --mtp %d\n", mtp); return 3; }
         total = df_ctx_pos(c);
         printf("mtp %d: %ld trunk passes, %ld drafts, %ld accepted\n", mtp, ms.passes, ms.drafted, ms.accepted);
+        if (ms.drafted) { df_hex(dchain, 32, hex); printf("draft digest %s\n", hex); }
     }
     double dt = now() - t0;
     df_hex(k.chain, 32, hex);

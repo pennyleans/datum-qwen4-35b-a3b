@@ -1017,7 +1017,7 @@ int df_generate(df_ctx *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, 
             bad = mtp_block(c, p + d - 2, hi, tok[d - 1], xn, cur, dl, ho);
             tok[d] = argmax(dl, V);
 #ifndef DF_INFERENCE
-            if (c->draft) tok[d] = c->draft(c->draft_user, p + d, tok[d]);
+            if (c->draft) tok[d] = c->draft(c->draft_user, p + d, tok[d], dl);
 #endif
         }
         int T = Dc + 1;

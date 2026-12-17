@@ -2,8 +2,13 @@
  * usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid]
  *           [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph]
  *           [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par] [--fuse N] [--prefill] [--batch N]
- *           [--tensor 0|1] [--place 0|1] [--step-first K] MODEL.gguf [MORE.gguf ...]
+ *           [--tensor 0|1] [--place 0|1] [--step-first K] [--mtp D [--oracle FILE]] MODEL.gguf [MORE.gguf ...]
  * --stop     end the generation after a step that picks this token id (repeatable, up to 8)
+ * --mtp D    generate with D drafts of the MTP block per trunk pass (df_card_generate; D = 0: one
+ *            token a pass); the block follows the prompt too. Same tokens, digest and grid as
+ *            without it. With --check the CPU generates the same positions plainly (df_generate)
+ * --oracle FILE  with --mtp: drafts from FILE (the greedy tokens after the prompt), every fifth one
+ *            wrong on purpose, to test the commit and rollback of a trunk pass
  * --prefill  feed the prompt layer by layer (df_card_prefill), up to --batch positions in a pass
  *            (64 by default, up to 1536 for --last with packed edition 2).
  *            The same bytes for any batch.
@@ -62,6 +67,37 @@ static void on_cpu(void *user, const char *name, int layer, const float *x, int 
     (void)user;
     if (layer >= 0 && !strcmp(name, "l_last")) df_sha256(x, (size_t)n * 4, d_cpu[layer]);
 }
+/* --mtp: the picks of the card's generation and the CPU's (logits compared by digest), the oracle's drafts */
+static uint8_t chain[64];
+static int n_tok, *stops, n_stops, bad_pos = -1, picked;
+static int32_t *oracle; static int n_oracle;
+static void on_logits(void *user, int pos, const float *lg);
+static int pick(void *user, int pos, const float *lg) {
+    (void)user;
+    on_logits(NULL, pos, lg);
+    picked = pos + 1;
+    memcpy(chain + 32, lsha + 32 * (size_t)pos, 32);
+    df_sha256(chain, 64, chain);
+    printf("pos %d token %d -> argmax %d (%.9g)\n", pos, (int)top[pos - 1], top[pos], (double)top_v[pos]);
+    for (int j = 0; j < n_stops; j++) if (top[pos] == stops[j]) return 1;
+    return 0;
+}
+static int cpu_pick(void *user, int pos, const float *lg) {
+    uint8_t d[32];
+    (void)user;
+    df_sha256(lg, (size_t)n_vocab * 4, d);
+    if (bad_pos < 0 && memcmp(d, lsha + 32 * (size_t)pos, 32)) bad_pos = pos;
+    return 0;
+}
+static uint8_t dchain[64];      /* every draft's logits, chained: "draft digest" */
+static int32_t draft(void *user, int pos, int32_t pick, const float *lg) {
+    (void)user;
+    int i = pos - n_tok;
+    df_sha256(lg, (size_t)n_vocab * 4, dchain + 32);
+    df_sha256(dchain, 64, dchain);
+    if (!oracle || i < 0 || i >= n_oracle) return pick;
+    return pos % 5 == 0 ? (oracle[i] + 1) % n_vocab : oracle[i];
+}
 static void on_logits(void *user, int pos, const float *lg) {
     int best = 0;
     (void)user;
@@ -76,7 +112,7 @@ int main(int argc, char **argv) {
     int threads = 1, n_ctx = 0, last = 0, greedy = 0, np = 0, grid = 0, profile = 0, kernels = 0;
     int graph = DF_CARD_GRAPH, block = DF_CARD_BLOCK, block_wide = DF_CARD_WIDE, block_deep = DF_CARD_DEEP;
     int f32_down = DF_CARD_F32_DOWN, par = DF_CARD_PAR, fuse = DF_CARD_FUSE;
-    int place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0;
+    int place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1;
     for (int i = 1; i < argc; i++) {
         if ((!strcmp(argv[i], "--ptx") || !strcmp(argv[i], "--metal")) && i + 1 < argc) ptx = argv[++i];
         else if (!strcmp(argv[i], "--threads") && i + 1 < argc) threads = atoi(argv[++i]);
@@ -105,10 +141,18 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--place") && i + 1 < argc) place = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--regs") && i + 1 < argc) { if (df_card_regs(atoi(argv[++i]))) { fprintf(stderr, "refused: --regs takes 0 to 255\n"); return 2; } }
         else if (!strcmp(argv[i], "--step-first") && i + 1 < argc) first = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--mtp") && i + 1 < argc) mtp = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--oracle") && i + 1 < argc) {
+            FILE *of = fopen(argv[++i], "r");
+            long ov;
+            if (!of) { fprintf(stderr, "refused: cannot read %s\n", argv[i]); return 3; }
+            while (fscanf(of, "%ld", &ov) == 1) { oracle = (int32_t *)realloc(oracle, sizeof *oracle * (size_t)(n_oracle + 1)); oracle[n_oracle++] = (int32_t)ov; }
+            fclose(of);
+        }
         else if (np < 8) paths[np++] = argv[i];
     }
     if (!ptx || !ids || np == 0) {
-        fprintf(stderr, "usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid] [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph] [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par] [--fuse N] [--prefill] [--batch N] [--tensor 0|1] [--step-first K] MODEL.gguf [MORE.gguf]\n");
+        fprintf(stderr, "usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid] [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph] [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par] [--fuse N] [--prefill] [--batch N] [--tensor 0|1] [--step-first K] [--mtp D [--oracle FILE]] MODEL.gguf [MORE.gguf]\n");
         return 2;
     }
     const df_kernels *K = NULL;
@@ -122,7 +166,7 @@ int main(int argc, char **argv) {
 #endif
         if (!K) { fprintf(stderr, "refused: backend %s is not in this build\n", check); return 3; }
     }
-    int32_t *tok = NULL; int n_tok = 0, cap = 0;
+    int32_t *tok = NULL; int cap = 0;
     FILE *f = fopen(ids, "r");
     if (!f) { fprintf(stderr, "refused: cannot read %s\n", ids); return 3; }
     long v;
@@ -148,9 +192,15 @@ int main(int argc, char **argv) {
         fprintf(stderr, "refused: --batch takes 1 to 1024, or up to 2048 with --last\n");
         return 2;
     }
+    if (mtp >= 0 && (mtp > DF_MTP_MAX || last || (prefill && batch < mtp + 1))) {
+        fprintf(stderr, "refused: --mtp takes 0 to %d, no --last, and with --prefill a --batch of at least D + 1\n", DF_MTP_MAX);
+        return 2;
+    }
+    if (mtp > 0 && !prefill) df_card_slots(mtp + 1);
     if (place >= 0 && df_card_place(place)) { fprintf(stderr, "refused: --place takes 0 or 1\n"); return 2; }
     if (tensor >= 0 && df_card_tensor(tensor)) { fprintf(stderr, "refused: --tensor takes 0 or 1\n"); return 2; }
     df_card *c = df_card_new(m, n_ctx, ptx, name, (int)sizeof name, sha);
+    if (mtp >= 0 && df_card_mtp(c, 1)) { fprintf(stderr, "refused: --mtp needs a model with an MTP block\n"); return 3; }
     df_hex(sha, 32, hex);
     printf("device %s, ptx %s\n", name, hex);
     {
@@ -186,10 +236,10 @@ int main(int argc, char **argv) {
     if (lout && !lo) { fprintf(stderr, "refused: cannot write %s\n", lout); return 3; }
     printf("backend card, %d layers, n_embd %d, vocab %d, %d prompt tokens\n", m->n_layer, m->n_embd, m->n_vocab, n_tok);
 
-    uint8_t chain[64] = {0}, state[64] = {0}, d[32], prompt[32] = {0};
+    uint8_t state[64] = {0}, d[32], prompt[32] = {0};
     double card_s = 0.0, cpu_s = 0.0, pre_s = 0.0;
     if (first < 0 || first > n_tok || !prefill) first = prefill ? 0 : n_tok;
-    for (int i = 0; i < total; i++) {
+    for (int i = 0; i < (mtp >= 0 && total > n_tok ? n_tok : total); i++) {    /* --mtp: the prompt here, the rest by df_card_generate */
         int32_t t = i < n_tok ? tok[i] : next;
         int want = !last || i >= n_tok - 1;
         if (prefill && i == first && first < n_tok) {       /* the rest of the prompt in one call */
@@ -203,7 +253,6 @@ int main(int argc, char **argv) {
             card_s += now() - t0; stepped++;
             if (want) on_logits(NULL, i, lg);
         }
-        if (grid) for (int il = 0; il < n_layer; il++) { memcpy(state + 32, cells + 32 * ((size_t)i * (size_t)n_layer + (size_t)il), 32); df_sha256(state, 64, state); }
         if (cpu) {
             t0 = now();
             if (df_step(cpu, t, want ? lg2 : NULL)) { fprintf(stderr, "refused: CPU step %d\n", i); return 3; }
@@ -226,6 +275,31 @@ int main(int argc, char **argv) {
             if (i >= n_tok - 1) printf("pos %d token %d -> argmax %d (%.9g)\n", i, (int)t, top[i], (double)top_v[i]);
             if (i >= n_tok - 1) for (int j = 0; j < n_stop; j++) if (next == stop[j]) total = i + 1;
         }
+    }
+    if (mtp >= 0 && total > n_tok) {
+        df_mtp_stats ms = {0, 0, 0};
+        int32_t nx;
+        stops = stop; n_stops = n_stop;
+        df_card_draft(c, draft, NULL);
+        if (oracle) printf("ORACLE DRAFTS: a test of commit and rollback\n");
+        t0 = now();
+        if (df_card_generate(c, next, total - n_tok, mtp, pick, NULL, &nx, &ms)) { fprintf(stderr, "refused: generation with --mtp %d\n", mtp); return 3; }
+        card_s += now() - t0;
+        printf("mtp %d: %ld trunk passes, %ld drafts, %ld accepted\n", mtp, ms.passes, ms.drafted, ms.accepted);
+        if (ms.drafted) { df_hex(dchain, 32, hex); printf("draft digest %s\n", hex); }
+        total = picked;
+        stepped += total - n_tok;
+        if (cpu) {
+            t0 = now();
+            if (df_generate(cpu, next, total - n_tok, 0, cpu_pick, NULL, &nx, NULL)) { fprintf(stderr, "refused: CPU generation\n"); return 3; }
+            cpu_s += now() - t0;
+            if (bad_pos >= 0) { printf("MISMATCH: position %d: logits differ\n", bad_pos); return 1; }
+            checked += total - n_tok;
+        }
+    }
+    if (grid) for (int i = 0; i < total; i++) for (int il = 0; il < n_layer; il++) {
+        memcpy(state + 32, cells + 32 * ((size_t)i * (size_t)n_layer + (size_t)il), 32);
+        df_sha256(state, 64, state);
     }
     if (last) {
         df_hex(prompt, 32, hex);

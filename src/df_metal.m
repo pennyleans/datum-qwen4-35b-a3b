@@ -1206,6 +1206,15 @@ int df_card_place(int on) { opt_place = on != 0; return on != 0 && on != 1; }
 int df_card_tensor(int on) { if (on != 0 && on != 1) return 1; opt_tensor = on; return 0; }
 /* Metal batches all launches of a step into a single MTLComputeCommandEncoder automatically. */
 int df_card_graph(df_card *c, int on) { (void)c; (void)on; return 0; }
+/* MTP: not on Metal yet (the CUDA path is df_card.c); turning it on is refused. */
+int df_card_mtp(df_card *c, int on) { (void)c; return on != 0; }
+int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
+    (void)c; (void)y0; (void)n; (void)D; (void)fn; (void)user; (void)next; (void)st;
+    return 1;
+}
+#ifndef DF_INFERENCE
+void df_card_draft(df_card *c, df_draft_fn fn, void *user) { (void)c; (void)fn; (void)user; }
+#endif
 
 /* ---- Launch Schedule ---- */
 
