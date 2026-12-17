@@ -5,12 +5,13 @@ machines; the files it writes are pinned by SHA-256 afterwards. numpy only.
 
   quant_gt.py layers --layers 0,1 --ids CALIB.ids --model PART1.gguf [--table TABLE.gguf_file]
                      --gtcal BUILD/gtcal --out DIR [--threads N] [--seq 2048] [--rev REV | --upstream DIR]
-                     [--ptx PTX --batch B] [--group G] [--lite] [--polish SWEEPS]
+                     [--ptx PTX --batch B] [--group G] [--lite] [--polish SWEEPS] [--gate-up gt1|gt2|up2]
       For each group of G layers (the MTP block, layer n_layer, always alone): fetch the BF16 experts of the
       upstream checkpoint by HTTP range (no file on disk; --upstream reads a local copy), check each against
       the stock tensor of the same name (correlation > 0.98 per expert, else stop), gather rotated input and
       SwiGLU Grams from the stock model over CALIB.ids (one tap pass per group; --ptx taps on the card with
-      gtcal tap-card in passes of B positions), quantize gate and up to GT1_XS and down to GT2_XS with error
+      gtcal tap-card in passes of B positions), quantize gate and up to GT1_XS (--gate-up gt2: both GT2_XS; up2: up
+      alone GT2_XS) and down to GT2_XS with error
       feedback (GPTQ) and a discrete polish, and write DIR/blk.L.gt.gguf, an overlay that goes in front of the
       stock files, and DIR/blk.L.json. --lite also writes DIR/blk.L.down1.gguf, down as GT1_XS. A layer whose
       json exists is skipped, so a stopped run resumes. The next group's fetch runs beside this group's work.
@@ -431,11 +432,17 @@ def overlay(path, src, tensors):
 def quant_layer(a, l, w, s, src):
     """6.1 pass 2 for one layer: the overlay files and the report"""
     E, F = w["E"], w["F"]
-    (bg, bu), (rg, ru) = quant_tensors([w["gate"], w["up"]], [w["sgate"], w["sup"]], lambda e: h_in(s, e), C.GT1_XS, a.chunk, f"blk.{l} gate, up", a.polish)
+    tg, tu = {"gt1": (C.GT1_XS, C.GT1_XS), "gt2": (C.GT2_XS, C.GT2_XS), "up2": (C.GT1_XS, C.GT2_XS)}[a.gate_up]
+    if w["merged"] and tg != tu: raise SystemExit(f"refused: blk.{l} holds gate and up in one tensor; --gate-up up2 needs them apart")
+    if tg == tu:
+        (bg, bu), (rg, ru) = quant_tensors([w["gate"], w["up"]], [w["sgate"], w["sup"]], lambda e: h_in(s, e), tg, a.chunk, f"blk.{l} gate, up", a.polish)
+    else:
+        (bg,), (rg,) = quant_tensors([w["gate"]], [w["sgate"]], lambda e: h_in(s, e), tg, a.chunk, f"blk.{l} gate", a.polish)
+        (bu,), (ru,) = quant_tensors([w["up"]], [w["sup"]], lambda e: h_in(s, e), tu, a.chunk, f"blk.{l} up", a.polish)
     (bd,), (rd,) = quant_tensors([w["down"]], [w["sdown"]], lambda e: h_mid(s, e), C.GT2_XS, a.chunk, f"blk.{l} down", a.polish)
     NE = bg.shape[0]
-    if w["merged"]: t = [(f"blk.{l}.ffn_gate_up_exps.weight", [E, 2 * F, NE], C.GT1_XS, np.concatenate([bg, bu], 1).tobytes())]
-    else: t = [(f"blk.{l}.ffn_gate_exps.weight", [E, F, NE], C.GT1_XS, bg.tobytes()), (f"blk.{l}.ffn_up_exps.weight", [E, F, NE], C.GT1_XS, bu.tobytes())]
+    if w["merged"]: t = [(f"blk.{l}.ffn_gate_up_exps.weight", [E, 2 * F, NE], tg, np.concatenate([bg, bu], 1).tobytes())]
+    else: t = [(f"blk.{l}.ffn_gate_exps.weight", [E, F, NE], tg, bg.tobytes()), (f"blk.{l}.ffn_up_exps.weight", [E, F, NE], tu, bu.tobytes())]
     path = os.path.join(a.out, f"blk.{l}.gt.gguf")
     sha = overlay(path, src, t + [(f"blk.{l}.ffn_down_exps.weight", [F, E, NE], C.GT2_XS, bd.tobytes())])
     n = s["n"]
@@ -443,7 +450,7 @@ def quant_layer(a, l, w, s, src):
                calibration=dict(ids_sha256=a.ids_sha, tokens=int(s["N"]), seq=a.seq, taps="card" if a.ptx else "cpu",
                                 routed_min=int(n.min()), routed_median=int(np.median(n)), never_routed=int((n == 0).sum())),
                hessian="routed input Gram shrunk toward the shared Gram (tau 2048); down on stock h (stock gate and up), the mean SwiGLU Gram for an expert never routed",
-               polish_sweeps=a.polish, linalg=blas(), correlation=w["corr"], gate=rg, up=ru, down=rd)
+               polish_sweeps=a.polish, linalg=blas(), correlation=w["corr"], gate_up_types=a.gate_up, gate=rg, up=ru, down=rd)
     if a.lite:
         (b1,), (r1,) = quant_tensors([w["down"]], [w["sdown"]], lambda e: h_mid(s, e), C.GT1_XS, a.chunk, f"blk.{l} down GT1", a.polish)
         p1 = os.path.join(a.out, f"blk.{l}.down1.gguf")
@@ -602,6 +609,7 @@ def main():
     q.add_argument("--threads", type=int, default=os.cpu_count() or 1); q.add_argument("--seq", type=int, default=2048)
     q.add_argument("--group", type=int, default=1); q.add_argument("--lite", action="store_true"); q.add_argument("--polish", type=int, default=0)
     q.add_argument("--rev", default="main"); q.add_argument("--chunk", type=int, default=16); q.add_argument("--source-sha256")
+    q.add_argument("--gate-up", default="gt1", choices=["gt1", "gt2", "up2"])
     t = sp.add_parser("table")
     for k in ("--model", "--table", "--out"): t.add_argument(k, required=True)
     t.add_argument("--type", default="1003", choices=["1003", "1004", "1005"]); t.add_argument("--source-sha256")

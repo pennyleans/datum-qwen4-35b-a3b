@@ -9,6 +9,7 @@
 #   tap pass, default 1; each takes about 9 GB of RAM), BATCH (positions per card pass, default 64), POLISH
 #   (sweeps, default 2), SEQ (ids per calibration sequence, default 2048), LAYERS (comma list, default every layer of MODEL with the MTP block), CPU=1 (taps on
 #   the CPU, token by token: days for 40 layers), PROMPT (ids of the check prompt, default fixtures/model.ids), UPSTREAM (a local copy of the checkpoint instead of the Hub),
+#   GATE_UP (gt1: gate and up GT1_XS, the default; gt2: both GT2_XS; up2: up alone GT2_XS),
 #   ENGRAM (the n-gram table the models ship with: gt1 GT1_E128, the default; gt2 GT2_E128; gt4 GT4_E128; stock keeps TABLE as it is).
 #   STOP=layers ends the run after the overlays of LAYERS (a shard: tools/dg2_box.sh); collect every shard's
 #   WORK/dg2/layers/blk.L.* into one WORK/dg2/layers and run this again there to pack and check.
@@ -58,7 +59,7 @@ stamp "calibration ids ready; source $src; layers $layers"
 # ---- the overlays: one per layer, in tap passes of GROUP layers (the MTP block alone) ----
 $PY "$here/tools/quant_gt.py" layers --layers "$layers" --ids "$work/corpus/calib.ids" --model "$model" --table "$table" \
     --gtcal "$out/gtcal" --out "$work/dg2/layers" --threads "$threads" --rev "$rev" --source-sha256 "$src" --seq "$seq" \
-    --group "$group" --lite --polish "$polish" "$@"
+    --group "$group" --lite --polish "$polish" --gate-up "${GATE_UP:-gt1}" "$@"
 [ "${STOP:-}" != layers ] || { stamp "overlays of $layers done (STOP=layers)"; exit 0; }
 # ---- the one-file models and the table ----
 e=$work/dg2/engram    # the runs below are kept and reused, so one WORK/dg2 holds one table choice
