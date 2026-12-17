@@ -23,7 +23,7 @@ machines; the files it writes are pinned by SHA-256 afterwards. numpy only.
 
 Every overlay carries datum.gt.law_edition 3, hadamard_block 64, routed_hadamard and engram_hadamard true,
 and source_sha256 of PART1.gguf (--source-sha256 to skip hashing a file already hashed)."""
-import argparse, concurrent.futures, hashlib, json, os, subprocess, sys, time, urllib.request
+import argparse, concurrent.futures, errno, hashlib, json, os, subprocess, sys, time, urllib.request
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gguf_lite as G
@@ -486,11 +486,21 @@ def cmd_pack(a):
         if okv.get("datum.gt.source_sha256") != src: raise SystemExit(f"refused: {f} was made from another stock file")
         for t in ots:
             if t["name"] not in over or m[2] == "down1": over[t["name"]] = (os.path.join(a.overlays, f), t)
-    def copy(path, off, n):
+    def copy(path, off, n):     # 8 MiB positioned reads; a network mount under memory pressure may refuse one (ENOMEM): retried
         def w(fo):
-            with open(path, "rb") as fi:
-                fi.seek(off)
-                for o in range(0, n, 64 << 20): fo.write(fi.read(min(64 << 20, n - o)))
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                o = 0
+                while o < n:
+                    for k in range(6):
+                        try: b = os.pread(fd, min(8 << 20, n - o), off + o); break
+                        except OSError as e:
+                            if e.errno != errno.ENOMEM or k == 5: raise
+                            log(f"read refused (ENOMEM) at {off + o} of {path}; retry in {2 ** k} s"); time.sleep(2 ** k)
+                    if not b: raise SystemExit(f"refused: {path} ends before byte {off + n}")
+                    fo.write(b); o += len(b)
+            finally:
+                os.close(fd)
         return w
     wr = G.Writer(a.out, 64)
     for k, t, v in kvs:
