@@ -1788,6 +1788,11 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
     }
 }
 
+void df_card_reset(df_card *c) {
+    if (c->rec_n) dev_zero(c->rec, (size_t)c->rec_n);
+    c->pos = 0; c->bad = 0;
+}
+
 /* ---- generation with MTP drafts ---- */
 
 int df_card_mtp(df_card *c, int on) {
