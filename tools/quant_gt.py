@@ -39,6 +39,12 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, file=sys.stderr, flush=True)
 
 
+def blas():
+    """numpy and its BLAS: another BLAS rounds the float steps differently, so the receipt names it"""
+    try: b = np.show_config(mode="dicts")["Build Dependencies"]["blas"]; return f"numpy {np.__version__}, {b['name']} {b.get('version', '')}".strip()
+    except Exception: return f"numpy {np.__version__}"
+
+
 # ---- upstream BF16 by HTTP range (6.2 rule 3: nothing on disk) ----
 def get(url, a=None, b=None, tries=6):
     for k in range(tries):
@@ -432,7 +438,7 @@ def quant_layer(a, l, w, s, src):
                calibration=dict(ids_sha256=a.ids_sha, tokens=int(s["N"]), seq=a.seq, taps="card" if a.ptx else "cpu",
                                 routed_min=int(n.min()), routed_median=int(np.median(n)), never_routed=int((n == 0).sum())),
                hessian="routed input Gram shrunk toward the shared Gram (tau 2048); down on stock h (stock gate and up), the mean SwiGLU Gram for an expert never routed",
-               polish_sweeps=a.polish, correlation=w["corr"], gate=rg, up=ru, down=rd)
+               polish_sweeps=a.polish, linalg=blas(), correlation=w["corr"], gate=rg, up=ru, down=rd)
     if a.lite:
         (b1,), (r1,) = quant_tensors([w["down"]], [w["sdown"]], lambda e: h_mid(s, e), C.GT1_XS, a.chunk, f"blk.{l} down GT1", a.polish)
         p1 = os.path.join(a.out, f"blk.{l}.down1.gguf")
