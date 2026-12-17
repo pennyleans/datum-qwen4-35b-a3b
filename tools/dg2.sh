@@ -2,7 +2,8 @@
 # DG-2 (spec 6): the routed experts of every layer and of the MTP block in edition 3 (GT1_XS gate and up,
 # GT2_XS down; Lite: GT1_XS down, except blk.0 and blk.1), from the upstream BF16 weights, with Grams tapped
 # from the stock model on the card over the 524,288 calibration ids; then the two one-file models, the
-# GT1_E128 n-gram table, and the logits of the check prompt on the CPU and on the card.
+# GT1_E128 n-gram table, and the logits of the check prompt in steps, in a pass and with MTP drafts, on the
+# CPU and on the card (G2's runs).
 # usage: sh tools/dg2.sh MODEL.gguf TABLE.gguf_file WORK
 # Environment: THREADS, CC, PY (python3 with numpy), REV (upstream revision, default main), GROUP (layers per
 #   tap pass, default 1; each takes about 9 GB of RAM), BATCH (positions per card pass, default 64), POLISH
@@ -62,12 +63,18 @@ if [ ! -f "$tgt" ]; then
     if [ -f "$work/g0/table.gt1.gguf" ]; then ln "$work/g0/table.gt1.gguf" "$tgt" 2>/dev/null || cp "$work/g0/table.gt1.gguf" "$tgt"
     else stamp "table: convert"; $PY "$here/tools/quant_gt.py" table --model "$model" --table "$table" --out "$tgt.part" --source-sha256 "$src" && mv "$tgt.part" "$tgt"; fi
 fi
-# ---- the check prompt (5 ids, 27 greedy tokens) on the CPU and on the card ----
+# ---- the check prompt (5 ids, 27 greedy tokens), G2's runs: steps and MTP drafts (D 3) on the CPU, a pass of 33 and MTP on the card ----
+run() {     # name, then the command; its output is WORK/dg2/NAME.txt once it succeeds
+    r=$work/dg2/$1.txt; shift
+    [ -f "$r" ] || { "$@" > "$r.part" 2>&1 && mv "$r.part" "$r"; } || stamp "refused: $r.part"
+}
 for f in "$gt" "$lite"; do
     n=$(basename "$f" .gguf)
-    c=$work/dg2/$n.cpu.txt; g=$work/dg2/$n.card.txt
-    [ -f "$c" ] || { "$out/m2" --backend $be --threads "$threads" --ids "$prompt" --greedy 27 "$f" "$tgt" > "$c.part" && mv "$c.part" "$c"; }
-    [ "${CPU:-0}" = 1 ] || [ -f "$g" ] || { "$out/m3" --ptx "$ptx" --ids "$prompt" --prefill --batch 33 --greedy 27 "$f" "$tgt" > "$g.part" 2>&1 && mv "$g.part" "$g"; } || stamp "card refused $n: $g.part"
+    run "$n.cpu" "$out/m2" --backend $be --threads "$threads" --ids "$prompt" --greedy 27 "$f" "$tgt"
+    run "$n.cpu-mtp3" "$out/m2" --backend $be --threads "$threads" --ids "$prompt" --greedy 27 --mtp 3 "$f" "$tgt"
+    [ "${CPU:-0}" = 1 ] && continue
+    run "$n.card" "$out/m3" --ptx "$ptx" --ids "$prompt" --prefill --batch 33 --greedy 27 "$f" "$tgt"
+    run "$n.card-mtp3" "$out/m3" --ptx "$ptx" --ids "$prompt" --greedy 27 --mtp 3 "$f" "$tgt"
 done
 # ---- receipt ----
 for f in "$gt" "$lite" "$tgt"; do [ -f "$f.sha256" ] || sha256sum "$f" | awk '{print $1}' > "$f.sha256"; done
@@ -83,8 +90,9 @@ for n in ("Qwen4-35B-A3B-Datum-GT.gguf", "Qwen4-35B-A3B-Datum-GT-Lite.gguf", "Qw
     p = os.path.join(d, n)
     files[n] = dict(bytes=os.path.getsize(p), sha256=open(p + ".sha256").read().strip())
     if n.endswith(".gguf"):
-        b = n[:-5]
-        files[n].update(cpu_logits=digest(os.path.join(d, b + ".cpu.txt")), card_logits=digest(os.path.join(d, b + ".card.txt")))
+        runs = {r: digest(os.path.join(d, f"{n[:-5]}.{r}.txt")) for r in ("cpu", "cpu-mtp3", "card", "card-mtp3")}
+        got = {v for v in runs.values() if v}
+        files[n].update(logits=runs, runs_equal=len(got) == 1)
 L = {l: json.load(open(os.path.join(d, "layers", f"blk.{l}.json"))) for l in layers}
 short = lambda r: {k: round(r[k], 6) for k in ("gptq0_rel", "gptq_rel", "rtn_rel", "stock_rel")}
 rep = dict(unit="DG-2", commit=subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(),
@@ -95,6 +103,6 @@ rep = dict(unit="DG-2", commit=subprocess.run(["git", "-C", here, "rev-parse", "
                            never_routed=r["calibration"]["never_routed"], gate=short(r["gate"]), up=short(r["up"]), down=short(r["down"]),
                            lite_down=short(r["lite"]["down"]) if "lite" in r else None) for l, r in L.items()})
 json.dump(rep, open(os.path.join(d, "receipt.json"), "w"), indent=1)
-for n, f in files.items(): print(n, f["bytes"], f["sha256"], f.get("cpu_logits"), f.get("card_logits"))
+for n, f in files.items(): print(n, f["bytes"], f["sha256"], f.get("logits"), "equal" if f.get("runs_equal") else "")
 EOF
 stamp "DG-2 receipt: $work/dg2/receipt.json"
