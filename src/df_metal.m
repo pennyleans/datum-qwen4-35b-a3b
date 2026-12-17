@@ -647,8 +647,6 @@ struct df_card {
     int n_spill;
     cu_ptr exp_tg_gpu, exp_tu_gpu, exp_dn_gpu;
     uint8_t *exp_tg_cpu, *exp_tu_cpu, *exp_dn_cpu;
-    size_t exp_gu_rb, exp_dn_rb;
-    int exp_fused_gu;
 
 #ifndef DF_INFERENCE
     long pre_n, pre_launches;
@@ -1012,24 +1010,24 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         }
 
         int need_spill = (U > 0 && one_exp_layer > 0 && (g_wired_bytes + rem_non_exp[0] + all_exp_bytes > g_wire_cap));
-        if (need_spill && m->n_layer > 0) {
-            const df_layer *y0 = &m->L[0];
-            const df_tensor *tg0 = y0->gate_up_exps ? y0->gate_up_exps : y0->gate_exps;
-            c->exp_fused_gu = y0->gate_up_exps != NULL;
-            c->exp_gu_rb = df_row_bytes(tg0->type, E);
-            c->exp_dn_rb = df_row_bytes(y0->down_exps->type, F);
-            size_t gu_each = (size_t)m->n_expert * (size_t)F * c->exp_gu_rb;
-            size_t dn_bytes = (size_t)m->n_expert * (size_t)E * c->exp_dn_rb;
-            if (c->exp_fused_gu) {
-                c->exp_tg_gpu = room(c, 2 * gu_each);
-                c->exp_tu_gpu = c->exp_tg_gpu;
-                c->exp_tg_cpu = mtl_host_ptr(c->exp_tg_gpu, 2 * gu_each);
-                c->exp_tu_cpu = c->exp_tg_cpu;
-            } else {
-                c->exp_tg_gpu = room(c, gu_each);
-                c->exp_tu_gpu = room(c, gu_each);
-                c->exp_tg_cpu = mtl_host_ptr(c->exp_tg_gpu, gu_each);
-                c->exp_tu_cpu = mtl_host_ptr(c->exp_tu_gpu, gu_each);
+        if (need_spill && m->n_layer > 0) {     /* staging for the largest layer: the MTP block's experts may have other types than the trunk's */
+            size_t tg_bytes = 0, tu_bytes = 0, dn_bytes = 0;
+            for (int il = 0; il < NL; il++) {
+                const df_layer *y = &m->L[il];
+                const df_tensor *tg = y->gate_up_exps ? y->gate_up_exps : y->gate_exps;
+                if (!tg || !y->down_exps) continue;
+                size_t gu = (size_t)m->n_expert * (size_t)F * df_row_bytes(tg->type, E) * (y->gate_up_exps ? 2 : 1);
+                size_t up = y->gate_up_exps ? 0 : (size_t)m->n_expert * (size_t)F * df_row_bytes(y->up_exps->type, E);
+                size_t dn = (size_t)m->n_expert * (size_t)E * df_row_bytes(y->down_exps->type, F);
+                if (gu > tg_bytes) tg_bytes = gu;
+                if (up > tu_bytes) tu_bytes = up;
+                if (dn > dn_bytes) dn_bytes = dn;
+            }
+            c->exp_tg_gpu = room(c, tg_bytes);
+            c->exp_tg_cpu = mtl_host_ptr(c->exp_tg_gpu, tg_bytes);
+            if (tu_bytes) {
+                c->exp_tu_gpu = room(c, tu_bytes);
+                c->exp_tu_cpu = mtl_host_ptr(c->exp_tu_gpu, tu_bytes);
             }
             c->exp_dn_gpu = room(c, dn_bytes);
             c->exp_dn_cpu = mtl_host_ptr(c->exp_dn_gpu, dn_bytes);
@@ -1105,7 +1103,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             L->spill = spill;
             if (spill) {
                 c->n_spill++;
-                if (c->exp_fused_gu) {
+                if (y->gate_up_exps) {
                     L->spill_tg = (uint8_t *)xalloc(y->gate_up_exps->bytes, 1);
                     memcpy(L->spill_tg, y->gate_up_exps->data, y->gate_up_exps->bytes);
                     madvise((void *)y->gate_up_exps->data, y->gate_up_exps->bytes, MADV_DONTNEED);
@@ -1129,7 +1127,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
                 place_next = spill ? 0 : opt_place;
                 j = job_at(c, tg, spill ? c->exp_tg_gpu : 0, 0, E, F, y->rot_in ? c->xr : g->cur, g->g + 4 * (cu_ptr)(a * F), DF_POST_SWIGLU);
                 j->pick = g->pick; j->pick_i = a; j->pick_rows = per;
-                second_at(c, j, tu, spill ? c->exp_tu_gpu : 0, y->gate_up_exps ? (size_t)F : 0);
+                second_at(c, j, tu, spill ? (y->gate_up_exps ? c->exp_tg_gpu : c->exp_tu_gpu) : 0, y->gate_up_exps ? (size_t)F : 0);
             }
             q_carry = !y->rot_in;   /* the stage before (ffn_in) read cur, and nothing writes it in between; H_64 cur has codes of its own */
             L->ffn_exp = stage(c, "ffn_exp", 0);
@@ -1487,15 +1485,18 @@ static void stage_spill_experts(df_card *c, int il) {
             if (e >= 0 && e < m->n_expert) used[e] = 1;
         }
     }
-    size_t gu_sz = (size_t)F * c->exp_gu_rb;
-    size_t dn_sz = (size_t)E * c->exp_dn_rb;
+    const df_layer *y = &m->L[il];     /* this layer's own types: the MTP block's may differ from the trunk's */
+    int fused = y->gate_up_exps != NULL;
+    size_t gu_sz = (size_t)F * df_row_bytes((fused ? y->gate_up_exps : y->gate_exps)->type, E);
+    size_t up_sz = fused ? 0 : (size_t)F * df_row_bytes(y->up_exps->type, E);
+    size_t dn_sz = (size_t)E * df_row_bytes(y->down_exps->type, F);
     for (int e = 0; e < m->n_expert; e++) {
         if (!used[e]) continue;
-        if (c->exp_fused_gu) {
+        if (fused) {
             memcpy(c->exp_tg_cpu + (size_t)e * 2 * gu_sz, L->spill_tg + (size_t)e * 2 * gu_sz, 2 * gu_sz);
         } else {
             memcpy(c->exp_tg_cpu + (size_t)e * gu_sz, L->spill_tg + (size_t)e * gu_sz, gu_sz);
-            memcpy(c->exp_tu_cpu + (size_t)e * gu_sz, L->spill_tu + (size_t)e * gu_sz, gu_sz);
+            memcpy(c->exp_tu_cpu + (size_t)e * up_sz, L->spill_tu + (size_t)e * up_sz, up_sz);
         }
         memcpy(c->exp_dn_cpu + (size_t)e * dn_sz, L->spill_dn + (size_t)e * dn_sz, dn_sz);
     }
