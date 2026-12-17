@@ -233,7 +233,7 @@ check_card_gt() {
         [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$(pin tiny_gt_logits)" ] &&
         [ "$(awk '/^grid root/ {print $3}' "$log")" = "$(pin tiny_gt_root)" ]
 }
-# MTP (CUDA): tiny_mtp.gguf in front of tiny.gguf, 40 greedy tokens; the logits must be those of plain steps
+# MTP (CUDA and Metal): tiny_mtp.gguf in front of tiny.gguf, 40 greedy tokens; the logits must be those of plain steps
 # and the drafts' logits those of the CPU's run with the same flags (arguments: log, the CPU's draft digest, flags)
 check_card_mtp() {
     log=$1; want=$2; shift 2
@@ -287,17 +287,17 @@ elif [ "$card" = 1 ]; then
         else
             note FAIL "card: edition 3 synthetic model differs (logs: $out/card-gt.log, $out/card-gt-prefill.log)"
         fi
-        if [ "$card_be" = cuda ]; then
-            if [ -n "$mtp_logits" ]; then
-                if check_card_mtp "$out/card-mtp.log" "$mtp_d3" --mtp 3 &&
-                   check_card_mtp "$out/card-mtp-oracle.log" "$mtp_d3o" --mtp 3 --oracle "$out/mtp-oracle.ids" --prefill --batch 7 --grid --check ref &&
-                   grep -q "^check: the card's bytes equal the CPU's" "$out/card-mtp-oracle.log"; then
-                    card_mtp=$mtp_logits
-                    note PASS "card: MTP synthetic model, the drafts' logits and the tokens equal the CPU's (D 3: the block's drafts; drafts kept and rolled back, prefill)"
-                else
-                    note FAIL "card: MTP synthetic model differs (logs: $out/card-mtp.log, $out/card-mtp-oracle.log)"
-                fi
+        if [ -n "$mtp_logits" ]; then
+            if check_card_mtp "$out/card-mtp.log" "$mtp_d3" --mtp 3 &&
+               check_card_mtp "$out/card-mtp-oracle.log" "$mtp_d3o" --mtp 3 --oracle "$out/mtp-oracle.ids" --prefill --batch 7 --grid --check ref &&
+               grep -q "^check: the card's bytes equal the CPU's" "$out/card-mtp-oracle.log"; then
+                card_mtp=$mtp_logits
+                note PASS "card: MTP synthetic model, the drafts' logits and the tokens equal the CPU's (D 3: the block's drafts; drafts kept and rolled back, prefill)"
+            else
+                note FAIL "card: MTP synthetic model differs (logs: $out/card-mtp.log, $out/card-mtp-oracle.log)"
             fi
+        fi
+        if [ "$card_be" = cuda ]; then
             $cc $base $fl $omp -DDF_CUDA "$here/src/gtcal.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/gtcal"
             if check_card_taps "$out/card-taps.log" 0,3,5 7 "$tiny" &&
                check_card_taps "$out/card-taps-gt.log" 1,2,7 32 "$gtf" "$tiny" &&

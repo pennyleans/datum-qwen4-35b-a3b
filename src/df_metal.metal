@@ -1314,8 +1314,16 @@ kernel void k_gdn_conv_b(constant u64 &g_p [[buffer(0)]], constant u64 &l_p [[bu
     }
 }
 
+/* Snapshots of the recurrent state (MTP verify passes, df_metal.m): with sd not 0, the state after
+   position b of a pass, b < nslot - 1, also goes to its live address + sd + b * ss bytes. As df_fwd.cu. */
+#define SNAP(p, b) MF((u64)(p) + sd + (u64)(b) * ss)
+
+/* Thread per channel, after k_gdn_conv_b: the history takes the inputs of the launch's last
+   positions (g is its first). A thread reads its channel's columns, then writes them; the
+   snapshots first, since they read history columns the last write replaces. */
 kernel void k_gdn_hist_b(constant u64 &g_p [[buffer(0)]], constant u64 &l_p [[buffer(1)]],
                          constant int &nslot [[buffer(2)]], constant u64 &slab [[buffer(3)]],
+                         constant u64 &sd [[buffer(4)]], constant u64 &ss [[buffer(5)]],
                          uint gid [[thread_position_in_grid]]) {
     device const df_dev *g = reinterpret_cast<device const df_dev *>(g_p);
     device const df_dlayer *l = reinterpret_cast<device const df_dlayer *>(l_p);
@@ -1323,6 +1331,11 @@ kernel void k_gdn_hist_b(constant u64 &g_p [[buffer(0)]], constant u64 &l_p [[bu
     if (ch >= cd) return;
     device float *hist = MF(l->cs);
     float v[3];
+    if (sd) LOOP1 for (int b = 0; b + 1 < nslot; b++)
+        UNROLL_ALL for (int i = 0; i < 3; i++) if (i < dc - 1) {
+            int q = b + 1 - (dc - 1) + i;
+            SNAP(l->cs, b)[(u64)i * cd + ch] = q < 0 ? hist[(u64)(i + b + 1) * cd + ch] : CF(g->a + (u64)q * slab)[ch];
+        }
     UNROLL_ALL for (int i = 0; i < 3; i++) if (i < dc - 1) {
         int q = nslot - (dc - 1) + i;
         v[i] = q < 0 ? hist[(u64)(i + nslot) * cd + ch] : CF(g->a + (u64)q * slab)[ch];
@@ -1388,6 +1401,7 @@ static inline gdn_input gdn_read(device const df_dev *g, int h, int j, int s, in
 
 kernel void k_gdn_ab_b(constant u64 &g_p [[buffer(0)]], constant u64 &l_p [[buffer(1)]],
                        constant int &nslot [[buffer(2)]], constant u64 &slab [[buffer(3)]],
+                       constant u64 &sd [[buffer(4)]], constant u64 &ss [[buffer(5)]],
                        uint gid [[thread_position_in_grid]], uint lid [[thread_position_in_threadgroup]]) {
     threadgroup float sm_all[8 * 1024];
     device const df_dev *g = reinterpret_cast<device const df_dev *>(g_p);
@@ -1420,6 +1434,11 @@ kernel void k_gdn_ab_b(constant u64 &g_p [[buffer(0)]], constant u64 &l_p [[buff
             }
             const float y = gdn_row_sum(out, s);
             if (!(s & 3)) MF(g->b + (u64)b * slab)[128 * h + j] = y * g->isn;
+            if (sd && b + 1 < nslot) {
+                device float *sn = SNAP(l->st, b) + ((u64)h * 128 + j0) * 128 + s;
+                UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
+                    sn[128 * (row ^ r) + 32 * q] = a[r][q];
+            }
         }
         UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
             st[128 * (row ^ r) + 32 * q] = a[r][q];
@@ -1450,6 +1469,11 @@ kernel void k_gdn_ab_b(constant u64 &g_p [[buffer(0)]], constant u64 &l_p [[buff
             UNROLL_ALL for (int r = 0; r < DF_GR; r++) { rv[r][q] = FMA(kq[q], dj[r], d[r][q]); acc[r] = FMA(rv[r][q], qv[q], acc[r]); }
         const float o = trees32(acc, DF_GR, s, sm);
         if (s < DF_GR && j0 + s < S) MF(g->b + (u64)b * slab)[h * S + j0 + s] = o * g->isn;
+        if (sd && b + 1 < nslot) {
+            device float *sn = SNAP(l->st, b) + (u64)h * S * S;
+            UNROLL_ALL for (int r = 0; r < DF_GR; r++) UNROLL_ALL for (int q = 0; q < DF_GQ; q++)
+                if (j0 + r < S && s + 32 * q < S) sn[(u64)(j0 + r) * S + s + 32 * q] = rv[r][q];
+        }
     }
     UNROLL_ALL for (int r = 0; r < DF_GR; r++) UNROLL_ALL for (int q = 0; q < DF_GQ; q++)
         if (j0 + r < S && s + 32 * q < S) st[(u64)(j0 + r) * S + s + 32 * q] = rv[r][q];
@@ -2257,16 +2281,63 @@ kernel void k_in_b(constant u64 &stage_p [[buffer(0)]], constant u64 &res_p [[bu
     reinterpret_cast<device float *>(res_p + (u64)sb * slab)[t - sb * nw] = CF(stage_p)[t];
 }
 
+/* Thread per channel, after k_ple_conv_b: the history takes the inputs of the launch's last
+   positions (g is its first). A row is read from a later row or from a slot, then written; the
+   snapshots first (k_gdn_hist_b). */
 kernel void k_ple_hist_b(constant u64 &g_p [[buffer(0)]], constant u64 &l_p [[buffer(1)]],
                          constant int &nslot [[buffer(2)]], constant u64 &slab [[buffer(3)]],
+                         constant u64 &sd [[buffer(4)]], constant u64 &ss [[buffer(5)]],
                          uint gid [[thread_position_in_grid]]) {
     device const df_dev *g = reinterpret_cast<device const df_dev *>(g_p);
     device const df_dlayer *l = reinterpret_cast<device const df_dlayer *>(l_p);
     int ch = (int)gid, hcd = g->hc * g->E, hist = (g->ple_kern - 1) * g->ple_ngram;
     if (ch >= hcd) return;
     device float *ph = MF(l->ph);
+    if (sd) LOOP1 for (int b = 0; b + 1 < nslot; b++)
+        for (int r = 0; r < hist; r++) {
+            int q = b + 1 - hist + r;
+            SNAP(l->ph, b)[(u64)r * hcd + ch] = q < 0 ? ph[(u64)(r + b + 1) * hcd + ch] : CF(g->nrm + (u64)q * slab)[ch];
+        }
     for (int r = 0; r < hist; r++) {
         int q = nslot - hist + r;
         ph[(u64)r * hcd + ch] = q < 0 ? ph[(u64)(r + nslot) * hcd + ch] : CF(g->nrm + (u64)q * slab)[ch];
+    }
+}
+
+/* ---- MTP (GRAPH.md "MTP block") ---- */
+
+/* Thread per word: y = x (the MTP feed keeps a residual for the next pair; a verify pass puts the
+   recurrent state back from a snapshot). */
+kernel void k_copy(constant u64 &y [[buffer(0)]], constant u64 &x [[buffer(1)]], constant int &n [[buffer(2)]],
+                   uint gid [[thread_position_in_grid]]) {
+    const int t = (int)gid;
+    if (t < n) MF(y)[t] = CF(x)[t];
+}
+/* The MTP block's pair, W simdgroups per position of a launch: h_norm = rms_norm(h over all hc E
+   elements) * hnorm and e_norm = rms_norm(e) * enorm, where e is the token row in the slot's n-gram
+   input and h the residual streams `back` slots before (mh for a slot before the first). Out:
+   pair[s] = [e_norm ; h_norm_s], 2 E elements per stream, the input of eh_proj. Each simdgroup
+   computes both sums (lane s holds stripe s), then writes one in W of the outputs. The rounding is
+   that of rms_body. As df_fwd.cu. */
+kernel void k_mtp_pair_b(constant u64 &g0 [[buffer(0)]], constant u64 &hnorm [[buffer(1)]], constant u64 &enorm [[buffer(2)]],
+                         constant u64 &mh [[buffer(3)]], constant u64 &pair [[buffer(4)]], constant int &back [[buffer(5)]],
+                         constant int &W [[buffer(6)]], constant int &per [[buffer(7)]], constant int &nslot [[buffer(8)]],
+                         constant u64 &slab [[buffer(9)]], uint gid [[thread_position_in_grid]]) {
+    int t = (int)gid, sb = t / per; if (sb >= nslot) return; t -= sb * per; const u64 so = (u64)sb * slab;
+    device const df_dev *g = AT(device const df_dev *, g0);
+    const int w = t >> 5, s = t & 31, E = g->E, hcd = g->hc * E;
+    if (w >= W) return;
+    device const float *h = sb < back ? CF(mh) : CF(g->res - (u64)back * slab), *e = CF(g->in);
+    device const float *hn = CF(hnorm), *en = CF(enorm);
+    float ah = 0.0f, ae = 0.0f;
+    const int nh = (hcd - s + 31) / 32, ne = (E - s + 31) / 32;
+    FOLD8(ah, nh, h[s + 32 * k], h[s + 32 * k]);
+    FOLD8(ae, ne, e[s + 32 * k], e[s + 32 * k]);
+    const float rh = inv_sqrt_rne(precise::divide(wsum(ah, s), (float)hcd) + g->eps);
+    const float re = inv_sqrt_rne(precise::divide(wsum(ae, s), (float)E) + g->eps);
+    device float *out = AT(device float *, pair);
+    for (int i = s + 32 * w; i < 2 * hcd; i += 32 * W) {
+        const int st = i / (2 * E), o = i - st * 2 * E;
+        out[i] = o < E ? (e[o] * re) * en[o] : (h[st * E + o - E] * rh) * hn[st * E + o - E];
     }
 }

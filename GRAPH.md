@@ -141,12 +141,12 @@ pool past p + a is written again before any position reads it. Every emitted tok
 own pick on fed tokens the trunk picked, so the tokens and logits are those of plain steps; drafts
 change only the count of trunk passes.
 
-On the card (CUDA, `df_card_generate`) the cycle is the same, with three choices of schedule. Draft 1
+On the card (CUDA and Metal, `df_card_generate`) the cycle is the same, with three choices of schedule. Draft 1
 is the block at index p - 1 on its true pair, so it also writes the block's caches there for good, and
 after the trunk pass the block runs only at the kept indices p .. p + a - 1 (the CPU pass runs it at
 p - 1 again and at every index of the pass). The recurrent state of all layers lies in one region; the
 pass's recurrent kernels also write it after each position but the last to a snapshot region, and one
-copy puts the kept snapshot back. A recorded step graph is not used while the block is on. Draft logits
+copy puts the kept snapshot back. A recorded CUDA step graph is not used while the block is on. Draft logits
 and kept tokens are byte-equal to the CPU pass (`check.sh`, card leg).
 
 ## Functions the graph needs beyond M1
