@@ -9,6 +9,8 @@
 #   tap pass, default 1; each takes about 9 GB of RAM), BATCH (positions per card pass, default 64), POLISH
 #   (sweeps, default 2), SEQ (ids per calibration sequence, default 2048), LAYERS (comma list, default every layer of MODEL with the MTP block), CPU=1 (taps on
 #   the CPU, token by token: days for 40 layers), PROMPT (ids of the check prompt, default fixtures/model.ids), UPSTREAM (a local copy of the checkpoint instead of the Hub).
+#   STOP=layers ends the run after the overlays of LAYERS (a shard: tools/dg2_box.sh); collect every shard's
+#   WORK/dg2/layers/blk.L.* into one WORK/dg2/layers and run this again there to pack and check.
 # WORK may be G0's: the calibration ids, the source hash and the GT1 table are reused. A step whose output
 # exists is skipped, so a stopped run resumes. Writes WORK/dg2/receipt.json.
 set -eu
@@ -55,6 +57,7 @@ stamp "calibration ids ready; source $src; layers $layers"
 $PY "$here/tools/quant_gt.py" layers --layers "$layers" --ids "$work/corpus/calib.ids" --model "$model" --table "$table" \
     --gtcal "$out/gtcal" --out "$work/dg2/layers" --threads "$threads" --rev "$rev" --source-sha256 "$src" --seq "$seq" \
     --group "$group" --lite --polish "$polish" "$@"
+[ "${STOP:-}" != layers ] || { stamp "overlays of $layers done (STOP=layers)"; exit 0; }
 # ---- the one-file models and the table ----
 gt=$work/dg2/Qwen4-35B-A3B-Datum-GT.gguf; lite=$work/dg2/Qwen4-35B-A3B-Datum-GT-Lite.gguf; tgt=$work/dg2/Qwen4-35B-A3B-engram-GT1.gguf_file
 [ -f "$gt" ] || { stamp "pack $gt"; $PY "$here/tools/quant_gt.py" pack --model "$model" --overlays "$work/dg2/layers" --out "$gt.part" --source-sha256 "$src" && mv "$gt.part" "$gt"; }
@@ -95,14 +98,21 @@ for n in ("Qwen4-35B-A3B-Datum-GT.gguf", "Qwen4-35B-A3B-Datum-GT-Lite.gguf", "Qw
         files[n].update(logits=runs, runs_equal=len(got) == 1)
 L = {l: json.load(open(os.path.join(d, "layers", f"blk.{l}.json"))) for l in layers}
 short = lambda r: {k: round(r[k], 6) for k in ("gptq0_rel", "gptq_rel", "rtn_rel", "stock_rel")}
+# a shard of layers may come from another machine: they must share the calibration ids, the stock file, the
+# upstream revision and the settings; the BLAS may differ and is named
+corpus_sha = json.load(open(os.path.join(work, "corpus", "corpus.json")))["calib_ids_sha256"]
+same = {(r["calibration"]["ids_sha256"], r["source_sha256"], r["upstream"], r["calibration"]["seq"], r["polish_sweeps"]) for r in L.values()}
 rep = dict(unit="DG-2", commit=subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(),
            source_sha256=open(os.path.join(work, "source.sha256")).read().strip(),
-           corpus=json.load(open(os.path.join(work, "corpus", "corpus.json")))["calib_ids_sha256"], seconds_since_first_start=wall, files=files,
-           check_prompt=f"{prompt}, 27 greedy tokens",
+           corpus=corpus_sha, seconds_since_first_start=wall, files=files,
+           check_prompt=f"{prompt}, 27 greedy tokens", upstream=sorted({r["upstream"] for r in L.values()}),
+           linalg=sorted({r.get("linalg", "not named") for r in L.values()}), taps=sorted({r["calibration"]["taps"] for r in L.values()}),
+           layers_consistent=len(same) == 1 and next(iter(same))[0] == corpus_sha,
            layers={l: dict(sha256=r["sha256"], lite_sha256=r.get("lite", {}).get("sha256"), tokens=r["calibration"]["tokens"],
                            never_routed=r["calibration"]["never_routed"], gate=short(r["gate"]), up=short(r["up"]), down=short(r["down"]),
                            lite_down=short(r["lite"]["down"]) if "lite" in r else None) for l, r in L.items()})
 json.dump(rep, open(os.path.join(d, "receipt.json"), "w"), indent=1)
 for n, f in files.items(): print(n, f["bytes"], f["sha256"], f.get("logits"), "equal" if f.get("runs_equal") else "")
+if not rep["layers_consistent"]: print("FAIL: the layers do not share calibration ids, stock file, upstream revision and settings")
 EOF
 stamp "DG-2 receipt: $work/dg2/receipt.json"
