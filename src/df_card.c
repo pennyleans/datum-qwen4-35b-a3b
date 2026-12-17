@@ -155,6 +155,9 @@ struct df_card {
     void *f_copy, *f_mtp_pair;
 #ifndef DF_INFERENCE
     df_draft_fn draft; void *draft_user;
+    df_ffn_tap_fn ffn_tap; void *ffn_tap_user;     /* converter taps (df_card_ffn_tap) */
+    uint8_t tap_want[DF_MAX_LAYER];
+    float *tap_buf;
 #endif
 #ifdef DF_PACKED_EXPERT
     cu_ptr group_codes;
@@ -1149,6 +1152,38 @@ static void fwht(df_card *c, cu_ptr x, cu_ptr y, int n) {
     wrote(c, 0, 0, 0);
 }
 
+#ifndef DF_INFERENCE
+/* The converter's record of layer il for each position of the running launches (gtcal's layout):
+   cur, then per routed expert its id, its weight (k_ffn_out's: the probability over the picks' sum,
+   then expert_scale) and its SwiGLU output, before any H_64. */
+static void ffn_tap(df_card *c, int il) {
+    const df_model *m = c->m; const df_dev *g = &c->g;
+    int E = g->E, U = g->n_used, F = g->F, n = c->nb ? c->nb : 1, nr = E + U * (2 + F), pick[32];
+    float pw[32];
+    wait_all();
+    for (int b = 0; b < n; b++) {
+        cu_ptr so = c->so + (cu_ptr)b * c->slab;
+        float p[DF_STRIPES] = {0.0f}, ws, *rec = c->tap_buf;
+        dtoh(rec, g->cur + so, 4 * (size_t)E);
+        dtoh(pick, g->pick + so, 4 * (size_t)U);
+        dtoh(pw, g->pw + so, 4 * (size_t)U);
+        for (int a = 0; a < U; a++) p[a & 31] = p[a & 31] + pw[a];
+        ws = df_tree32(p);
+        if (ws < 6.103515625e-5f) ws = 6.103515625e-5f;
+        for (int a = 0; a < U; a++) {
+            float *r = rec + E + (size_t)a * (size_t)(2 + F), w = pw[a] / ws;
+            if (m->expert_scale != 0.0f && m->expert_scale != 1.0f) w = w * m->expert_scale;
+            r[0] = (float)pick[a]; r[1] = w;
+            dtoh(r + 2, g->g + so + 4 * (cu_ptr)a * (cu_ptr)F, 4 * (size_t)F);
+        }
+        c->ffn_tap(c->ffn_tap_user, c->pos + b, il, rec, nr);
+    }
+}
+#define TAPPED(c, L) ((c)->ffn_tap && (c)->tap_want[(L) - (c)->L])
+#else
+#define TAPPED(c, L) 0
+#endif
+
 static void ffn(df_card *c, clayer *L) {
     const df_dev *g = &c->g;
     cu_ptr G = at(c, c->G), lg = at(c, g->a), np = at(c, c->step + 4 * (cu_ptr)DF_ST_NEXP), jobs = at(c, L->ffn_down.jobs);
@@ -1160,7 +1195,7 @@ static void ffn(df_card *c, clayer *L) {
 #else
     kick(c, c->k_route, (size_t)g->n_expert * 32, r, 3);
 #endif
-    if (c->nb && c->mma && c->pq && L->ffn_m) {     /* the pass's (position, pick) pairs expert by expert: a tile's weights serve up to 32 of them */
+    if (c->nb && c->mma && c->pq && L->ffn_m && !TAPPED(c, L)) {     /* the pass's (position, pick) pairs expert by expert: a tile's weights serve up to 32 of them */
         int gmax = (c->nb * g->n_used + 31) / 32 + g->n_expert, perx = (g->F + 15) / 16 * 32, perd = (g->E + 15) / 16 * 32;
         cu_ptr xj = at(c, L->ffn_exp.jobs), qa0 = at(c, g->qa);
         void *n[] = {&G, &c->cnt, &c->perm, &c->grp, &c->nb, &c->slab, &gmax};
@@ -1198,6 +1233,9 @@ static void ffn(df_card *c, clayer *L) {
     }
     if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), g->E);
     mv(c, L->ffn_exp, 0);
+#ifndef DF_INFERENCE
+    if (TAPPED(c, L)) ffn_tap(c, (int)(L - c->L));
+#endif
     if (L->rot_mid) fwht(c, at(c, g->g), at(c, g->g), g->n_used * g->F);
     codes(c, L->ffn_down);
     DIAG(c->tag = L->ffn_down.tag);
@@ -1487,6 +1525,19 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
     }
     return 0;
 }
+
+void df_card_reset(df_card *c) {
+    if (c->rec_n) dev_zero(c->rec, (size_t)c->rec_n);
+    c->pos = 0; c->bad = 0;
+}
+#ifndef DF_INFERENCE
+void df_card_ffn_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *user) {
+    const df_model *m = c->m;
+    memcpy(c->tap_want, want, sizeof c->tap_want);
+    c->ffn_tap = fn; c->ffn_tap_user = user;
+    if (!c->tap_buf) c->tap_buf = (float *)xalloc((size_t)(m->n_embd + m->n_used * (2 + m->n_ff_exp)), sizeof(float));
+}
+#endif
 
 /* ---- generation with MTP drafts ---- */
 

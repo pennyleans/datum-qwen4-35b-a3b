@@ -242,6 +242,13 @@ check_card_mtp() {
         [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$mtp_logits" ] &&
         [ -n "$want" ] && [ "$(awk '/^draft digest/ {print $3}' "$log")" = "$want" ]
 }
+# converter taps (CUDA): gtcal tap-card's records equal gtcal tap's, 9 sequences of 32 tokens (arguments: log, layers, batch, files)
+check_card_taps() {
+    log=$1; layers=$2; batch=$3; shift 3
+    "$out/gtcal" tap "$layers" 32 1 "$here/fixtures/tiny.ids" "$@" > "$out/taps-cpu.bin" 2> "$log" &&
+        "$out/gtcal" tap-card "$layers" 32 "$batch" "$here/fixtures/tiny.ids" "$ptx" "$@" > "$out/taps-card.bin" 2>> "$log" &&
+        cmp "$out/taps-cpu.bin" "$out/taps-card.bin" >> "$log" 2>&1
+}
 if [ "$card" = 1 ] && [ -z "$card_be" ]; then
     note FAIL "CARD=1 and no supported GPU (NVIDIA CUDA or Apple Metal) on this machine"
 elif [ "$card" = 1 ]; then
@@ -290,6 +297,14 @@ elif [ "$card" = 1 ]; then
                 else
                     note FAIL "card: MTP synthetic model differs (logs: $out/card-mtp.log, $out/card-mtp-oracle.log)"
                 fi
+            fi
+            $cc $base $fl $omp -DDF_CUDA "$here/src/gtcal.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/gtcal"
+            if check_card_taps "$out/card-taps.log" 0,3,5 7 "$tiny" &&
+               check_card_taps "$out/card-taps-gt.log" 1,2,7 32 "$gtf" "$tiny" &&
+               { [ -z "$mtp_logits" ] || check_card_taps "$out/card-taps-mtp.log" 8 7 "$mtpf" "$tiny"; }; then
+                note PASS "card: converter taps (gtcal tap-card) equal the CPU's, edition 2, edition 3 and the MTP block"
+            else
+                note FAIL "card: converter taps differ (logs: $out/card-taps*.log)"
             fi
         fi
     else

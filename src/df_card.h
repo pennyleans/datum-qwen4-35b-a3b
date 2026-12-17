@@ -78,6 +78,17 @@ int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *
 #ifndef DF_INFERENCE
 void df_card_draft(df_card *c, df_draft_fn fn, void *user);    /* a test: fn may replace each draft (df_ctx_draft) */
 #endif
+/* A fresh context on the same weights: position 0, the recurrent state zero (the caches hold nothing a
+   later position reads before writing it). */
+void df_card_reset(df_card *c);
+#ifndef DF_INFERENCE
+/* Converter taps (src/gtcal.c, tools/quant_gt.py; not a law run): after the routed experts' products
+   of each layer il with want[il] (n_layer: the MTP block), fn gets per position the record df_ctx_tap's
+   ffn_inp, ffn_pick and ffn_swiglu give: cur [n_embd], then per routed expert its id, its weight and its
+   SwiGLU output [n_ff_exp], before any H_64. A tapped layer's experts run position by position. */
+typedef void (*df_ffn_tap_fn)(void *user, int pos, int layer, const float *rec, int n);
+void df_card_ffn_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *user);
+#endif
 
 #ifndef DF_INFERENCE
 int df_card_regs(int n);    /* a measurement: the most registers a thread of the tensor-core module may take (0: the driver's choice) */
