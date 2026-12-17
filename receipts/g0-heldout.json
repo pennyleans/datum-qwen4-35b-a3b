@@ -1,6 +1,6 @@
 {
  "gate": "G0",
- "commit": "8ae45eafeb9ce0daedca295e4a01875f9f325c89984142ec01416b3706340307",
+ "commit": "689897c29a3a679eac41db03c044e9ff9f0c9b5c4a0777c5e4b3935a48313e78",
  "text": {
   "name": "heldout",
   "ids_sha256": "4dc2f00e760b68ec8bde109c34ab47e3f7d4b404f33899a6e576f073d80d1344",
@@ -190,6 +190,38 @@
    "se": 0.0032006225701530795,
    "verdict": "miss",
    "logits_digest": "0674a233a5e6f9245ae30e4f70bcfd76f747d52d86e299faba026b9b8427f257"
+  },
+  {
+   "run": "table2",
+   "bar": 0.004,
+   "delta": 0.005162549269013001,
+   "se": 0.0017888407596521507,
+   "verdict": "miss",
+   "logits_digest": "ef88435ce5048813cee983dfc33036aec4f8727e751411bbb1b70e93aaa2fb7e"
+  },
+  {
+   "run": "table4",
+   "bar": 0.004,
+   "delta": 0.0002059865055868793,
+   "se": 0.0013795664420108709,
+   "verdict": "pass",
+   "logits_digest": "ed54d24fd094e64fc55ec550464c57b7b10e9241bc47e416d11ee9b6c91bf97f"
+  },
+  {
+   "run": "tier2",
+   "bar": 0.004,
+   "delta": 0.004644771205844861,
+   "se": 0.001662596877738687,
+   "verdict": "miss",
+   "logits_digest": "49a3e21fb5ddfc7ef3a41cc1accf72f28993a2b90e00e1ac62bc5bfc67ca14c2"
+  },
+  {
+   "run": "gt4",
+   "bar": 0.004,
+   "delta": 0.0016787620017241242,
+   "se": 0.0013910650071690576,
+   "verdict": "pass",
+   "logits_digest": "3dc74f54fd3eabd735883d1557ef507e907bb19325f874ccb70379fa5c8206d8"
   }
  ]
 }

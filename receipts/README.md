@@ -10,4 +10,4 @@ One file per run, as `check.sh`, `speed.sh` and `g0.sh` wrote it (exact bytes); 
 | `pc-wsl-3090ti.json` | Linux x86_64 | gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0 | avx2, 24 thread(s) | NVIDIA GeForce RTX 3090 Ti |
 | `speed-3090ti.json` | speed, side by side with stock | | | NVIDIA GeForce RTX 3090 Ti |
 | `g0-p1.json` | G0 on the calibration text, 4,565 positions | | cpu | |
-| `g0-heldout.json` | G0 on the held-out text, 49,128 positions | | card | NVIDIA GeForce RTX 3090 Ti |
+| `g0-heldout.json` | G0 on the held-out text, 49,128 positions: layers 0 and 1, the n-gram table as GT1, GT2 and GT4_E128, two probes | | card | NVIDIA GeForce RTX 3090 Ti |
