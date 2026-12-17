@@ -6,7 +6,7 @@
 # Environment: THREADS (default all), CC, PY (python3 with numpy), FIRST (calibration sequences, default 64),
 #   REV (upstream revision of the BF16 checkpoint, default main), LAYERS (default "0 1"), IDS (the scored ids,
 #   default fixtures/p1.ids), HELDOUT (N: score instead N sequences of 2,048 ids of the pinned held-out text of
-#   tools/g0_heldout.json, files no calibration manifest holds, each sequence alone; 9.1 rule 3, Q-7),
+#   tools/g0_heldout.json, files no calibration manifest holds, each sequence alone (from position 0); 9.1 rule 3, Q-7),
 #   CARD (1: score with the card's forward pass, whose logits equal the CPU's; else the CPU's).
 # Each step is skipped when its output exists, so a run that stops resumes. Writes WORK/g0/receipt.json, or
 # with HELDOUT WORK/g0/heldout/receipt.json.
@@ -89,7 +89,9 @@ score() {
     [ -f "$sc/$name.npz" ] && return 0
     stamp "score $name ($run, $be)"
     : > "$rd/m2-$name.txt"
-    if [ "$run" = p1 ]; then one "$ids" "$name" "$@"; else
+    if [ "$run" = p1 ]; then one "$ids" "$name" "$@"
+    elif [ "$be" = card ]; then one "$ids" "$name" --seqs "$@"         # every sequence on one load of the weights
+    else
         k=0
         while read -r q; do k=$((k + 1)); printf '%s\n' $q > "$sc/seq.ids"; one "$sc/seq.ids" "$name.$k" "$@"; done < "$ids"
         $PY - "$sc" "$name" "$k" <<'EOF'

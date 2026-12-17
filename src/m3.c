@@ -2,7 +2,11 @@
  * usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid]
  *           [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph]
  *           [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par] [--fuse N] [--prefill] [--batch N]
- *           [--tensor 0|1] [--place 0|1] [--step-first K] [--mtp D [--oracle FILE]] MODEL.gguf [MORE.gguf ...]
+ *           [--tensor 0|1] [--place 0|1] [--step-first K] [--mtp D [--oracle FILE]] [--seqs] MODEL.gguf [MORE.gguf ...]
+ * --seqs     with --prefill: each line of the ids file is a text of its own, fed from position 0 on a
+ *            fresh context (df_card_reset) with the weights loaded once; the logits rows go out text by
+ *            text, and each text gets its own "logits digest" line, the one a run on that line alone
+ *            prints. Not with --greedy, --mtp, --grid, --check, --last or --step-first
  * --stop     end the generation after a step that picks this token id (repeatable, up to 8)
  * --mtp D    generate with D drafts of the MTP block per trunk pass (df_card_generate; D = 0: one
  *            token a pass); the block follows the prompt too. Same tokens, digest and grid as
@@ -112,7 +116,7 @@ int main(int argc, char **argv) {
     int threads = 1, n_ctx = 0, last = 0, greedy = 0, np = 0, grid = 0, profile = 0, kernels = 0;
     int graph = DF_CARD_GRAPH, block = DF_CARD_BLOCK, block_wide = DF_CARD_WIDE, block_deep = DF_CARD_DEEP;
     int f32_down = DF_CARD_F32_DOWN, par = DF_CARD_PAR, fuse = DF_CARD_FUSE;
-    int place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1;
+    int place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1, seqs = 0;
     for (int i = 1; i < argc; i++) {
         if ((!strcmp(argv[i], "--ptx") || !strcmp(argv[i], "--metal")) && i + 1 < argc) ptx = argv[++i];
         else if (!strcmp(argv[i], "--threads") && i + 1 < argc) threads = atoi(argv[++i]);
@@ -136,6 +140,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--fuse") && i + 1 < argc) fuse = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--block-wide") && i + 1 < argc) block_wide = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--prefill")) prefill = 1;
+        else if (!strcmp(argv[i], "--seqs")) seqs = 1;
         else if (!strcmp(argv[i], "--batch") && i + 1 < argc) batch = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--tensor") && i + 1 < argc) tensor = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--place") && i + 1 < argc) place = atoi(argv[++i]);
@@ -180,12 +185,30 @@ int main(int argc, char **argv) {
     if (!feof(f) || ferror(f)) { fprintf(stderr, "refused: %s holds something other than token ids and white space after id %d\n", ids, n_tok); return 3; }
     fclose(f);
     if (n_tok == 0) { fprintf(stderr, "refused: no token ids in %s\n", ids); return 3; }
+    int *len = NULL, n_seq = 0, max_len = 0;      /* --seqs: the number of ids on each line that holds any */
+    if (seqs) {
+        if (!prefill || greedy || mtp >= 0 || grid || check || last || first) {
+            fprintf(stderr, "refused: --seqs takes --prefill, and none of --greedy, --mtp, --grid, --check, --last, --step-first\n");
+            return 2;
+        }
+        int ch, in = 0, k = 0, total_ids = 0;
+        if (!(f = fopen(ids, "r"))) { fprintf(stderr, "refused: cannot read %s\n", ids); return 3; }
+        len = (int *)calloc((size_t)n_tok, sizeof *len);
+        if (!len) { fprintf(stderr, "refused: host memory\n"); return 3; }
+        while ((ch = getc(f)) != EOF || k) {
+            if (ch == EOF || ch == '\n') { if (k) { len[n_seq++] = k; total_ids += k; if (k > max_len) max_len = k; } k = 0; in = 0; if (ch == EOF) break; }
+            else if (ch >= '0' && ch <= '9') { if (!in) k++; in = 1; }
+            else in = 0;
+        }
+        fclose(f);
+        if (total_ids != n_tok) { fprintf(stderr, "refused: %s: the lines hold %d ids, the file %d\n", ids, total_ids, n_tok); return 3; }
+    }
 
     char err[256], name[128], hex[65];
     uint8_t sha[32];
     df_model *m = df_model_load(paths, np, err, sizeof err);
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
-    if (n_ctx <= 0) n_ctx = n_tok + greedy;
+    if (n_ctx <= 0) n_ctx = seqs ? max_len : n_tok + greedy;
     double t0 = now();
     if (df_card_options(block, block_wide, block_deep, f32_down, par, fuse)) { fprintf(stderr, "refused: --block and --block-deep take a multiple of 32 up to 1024, --block-wide up to 512\n"); return 2; }
     if (!batch) batch = last ? df_card_prompt_batch(n_tok) : DF_CARD_BATCH;
@@ -240,7 +263,17 @@ int main(int argc, char **argv) {
     uint8_t state[64] = {0}, d[32], prompt[32] = {0};
     double card_s = 0.0, cpu_s = 0.0, pre_s = 0.0;
     if (first < 0 || first > n_tok || !prefill) first = prefill ? 0 : n_tok;
-    for (int i = 0; i < (mtp >= 0 && total > n_tok ? n_tok : total); i++) {    /* --mtp: the prompt here, the rest by df_card_generate */
+    if (seqs) for (int q = 0, off = 0; q < n_seq; off += len[q++]) {     /* each text alone on a fresh context */
+        df_card_reset(c);
+        memset(chain, 0, sizeof chain);
+        t0 = now();
+        if (df_card_prefill(c, tok + off, len[q], 0, on_logits, NULL)) { fprintf(stderr, "refused: prefill of text %d (%d tokens)\n", q + 1, len[q]); return 3; }
+        pre_s += now() - t0;
+        for (int i = 0; i < len[q]; i++) { memcpy(chain + 32, lsha + 32 * (size_t)i, 32); df_sha256(chain, 64, chain); }
+        df_hex(chain, 32, hex);
+        printf("logits digest %s\n", hex);
+    }
+    else for (int i = 0; i < (mtp >= 0 && total > n_tok ? n_tok : total); i++) {    /* --mtp: the prompt here, the rest by df_card_generate */
         int32_t t = i < n_tok ? tok[i] : next;
         int want = !last || i >= n_tok - 1;
         if (prefill && i == first && first < n_tok) {       /* the rest of the prompt in one call */
@@ -307,7 +340,8 @@ int main(int argc, char **argv) {
         printf("prompt digest %s\n", hex);
     }
     df_hex(chain, 32, hex);
-    printf("logits digest %s\n", hex);
+    if (!seqs) printf("logits digest %s\n", hex);
+    else printf("%d texts\n", n_seq);
     if (grid) {
         df_hex(state, 32, hex); printf("state digest %s (%d positions x %d layers)\n", hex, total, n_layer);
         df_merkle_root(cells, (size_t)total * (size_t)n_layer, d);
@@ -319,7 +353,7 @@ int main(int argc, char **argv) {
     printf("card time %.2f s, %d steps, %.2f tok/s\n", card_s, stepped, card_s > 0 ? stepped / card_s : 0.0);
     df_card_report(c, stdout);
     if (cpu) df_ctx_free(cpu);
-    df_card_free(c); df_model_free(m); free(lg2); free(tok); free(cells); free(lsha); free(top); free(top_v);
+    df_card_free(c); df_model_free(m); free(lg2); free(tok); free(cells); free(lsha); free(top); free(top_v); free(len);
     if (lo) { int e = ferror(lo); if (fclose(lo) != 0 || e) { fprintf(stderr, "refused: the logits file was not written whole\n"); return 1; } }
     return 0;
 }
