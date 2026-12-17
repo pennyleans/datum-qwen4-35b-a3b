@@ -5,11 +5,12 @@
       each from position 0, or one id per line for one text (as nll.py).
   ple_probe.py cover --rank CALIB.npz --test TEST.npz
       For the K rows CALIB hits most, the share of TEST's lookups they take, for each n and in all.
-  ple_probe.py mix --table TABLE.gguf_file --rank CALIB.npz --keep K --rows TEST.npz [--type 1003|1004] --out FILE
+  ple_probe.py mix --table TABLE.gguf_file --rank CALIB.npz --keep K --rows TEST.npz [--type 1003|1004 | --levels L] --out FILE
       A Q8_0 table overlay that reads like a two-tier table: the K rows CALIB hits most keep their stock
       bytes, every other row is rounded to GT1_E128 (or GT2_E128) and written back as Q8_0 (one more rounding,
       about 1/250 of the row). Only TEST's rows are written; the rest of the file is a hole, so the overlay is
-      good for scoring TEST's text and nothing else."""
+      good for scoring TEST's text and nothing else. --levels L rounds instead to 2L+1 levels in the same
+      E128 layout (a binary16 d per row, an int8 scale per run of 32): a code the law does not have yet."""
 import argparse, os, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -104,6 +105,21 @@ def q8_decode(b):
     return (b[:, :, 2:].view(np.int8).astype(np.float32) * d).reshape(-1, 128)
 
 
+def recon(lv, x):
+    """rotated rows [n, 128] -> their E128 rounding to 2 lv + 1 levels, as table_blocks then the law's decode"""
+    X = x.reshape(-1, 4, 32)
+    s = Q.fit_scale(X, lv)
+    d = (s.max(-1) / 127).astype(np.float16)
+    d = np.where(d.astype(np.float32) * 127 < s.max(-1), np.nextafter(d, np.float16(np.inf)), d).astype(np.float16)
+    df = d.astype(np.float32)[:, None]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ls = np.clip(np.rint(np.where(df > 0, s / df, 0)), 0, 127)
+    sc = (df * ls.astype(np.float32)).astype(np.float32)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        q = np.clip(np.rint(np.where(sc[..., None] > 0, X / sc[..., None], 0)), -lv, lv)
+    return (np.repeat(sc, 32, 1).reshape(-1, 4, 32) * q.astype(np.float32)).astype(np.float32).reshape(-1, 128)
+
+
 def cmd_mix(a):
     _, ts = Q.header(a.table); t = ts["per_layer_token_embd.weight"]
     if t["type"] != 8 or t["ne"][0] != 128: raise SystemExit("refused: the table is not Q8_0 rows of 128")
@@ -114,8 +130,10 @@ def cmd_mix(a):
     stock = np.asarray(mm[want])
     cold = ~np.isin(want, keep)
     x = q8_decode(stock[cold])
-    blk = Q.table_blocks(tt, Q.rot(x))                                  # the converter's rows, rotated
-    back = C.fwht64(C.decode(tt, blk.reshape(x.shape[0], -1)))          # the engine's decode, rotated back
+    if a.levels: back = C.fwht64(recon(a.levels, Q.rot(x))); tt = f"{2 * a.levels + 1} levels"
+    else:
+        blk = Q.table_blocks(tt, Q.rot(x))                              # the converter's rows, rotated
+        back = C.fwht64(C.decode(tt, blk.reshape(x.shape[0], -1)))      # the engine's decode, rotated back
     out = stock.copy(); out[cold] = q8_encode(back)
     err = float(((back - x) ** 2).sum() / max(1e-30, (x ** 2).sum()))
     def stream(f):
@@ -140,6 +158,7 @@ def main():
     m = sp.add_parser("mix")
     for k in ("--table", "--rank", "--rows", "--out"): m.add_argument(k, required=True)
     m.add_argument("--keep", type=int, required=True); m.add_argument("--type", default="1003", choices=["1003", "1004"])
+    m.add_argument("--levels", type=int, default=0)
     a = p.parse_args()
     {"hits": cmd_hits, "cover": cmd_cover, "mix": cmd_mix}[a.cmd](a)
 
