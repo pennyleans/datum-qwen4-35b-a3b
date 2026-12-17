@@ -750,7 +750,7 @@ static void ffn(df_ctx *c, int il, float *cur) {
         for (int i = 0; i < F; i++) g[i] = df_silu1(g[i]) * u[i];
         if (y->rot_mid) df_fwht64_f32(hr, g, F);
 #ifndef DF_INFERENCE
-        if (c->tap) { float ef = (float)e; c->tap(c->tap_user, "ffn_pick", il, &ef, 1); c->tap(c->tap_user, "ffn_swiglu", il, g, F); }
+        if (c->tap) { float ew[2] = { (float)e, w[a] }; c->tap(c->tap_user, "ffn_pick", il, ew, 2); c->tap(c->tap_user, "ffn_swiglu", il, g, F); }
 #endif
         mv(c, y->down_exps, e * (size_t)E, F, E, hin, ye);
         if (a == 0) for (int i = 0; i < E; i++) acc[i] = ye[i] * w[a];

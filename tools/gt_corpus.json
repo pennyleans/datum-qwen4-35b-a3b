@@ -1,0 +1,3841 @@
+[
+{
+"repo": "python/cpython",
+"commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+"license": "PSF-2.0",
+"category": "code",
+"extract": "text",
+"files": [
+{
+"path": "Lib/_pydecimal.py",
+"bytes": 227283,
+"sha256": "f918a55369a8eeded94f5f52c38218f86d00969e52c19f102f0cf4baa8861bbc"
+},
+{
+"path": "Lib/argparse.py",
+"bytes": 101648,
+"sha256": "a21e8ced677ee3710d7361c39e903819c702668a37f022c0feafb7275f53dead"
+},
+{
+"path": "Lib/bisect.py",
+"bytes": 3423,
+"sha256": "f1cf7b85fc36b5da249813fc5ab97d9464f8cc1bc817f7146206fa2713e35999"
+},
+{
+"path": "Lib/dataclasses.py",
+"bytes": 64545,
+"sha256": "18b8b97f6c43ece379793745dfd505ed713a4c86bc6babdcdec593101b5f4399"
+},
+{
+"path": "Lib/decimal.py",
+"bytes": 2798,
+"sha256": "ed070025c9742f71f7ea92ec1a3d24f85b3199dd79b9d15a141716154e647989"
+},
+{
+"path": "Lib/difflib.py",
+"bytes": 83308,
+"sha256": "0c6afc23568d55b3e9ac914f9c5361e3033e778aa5b58d3cc82835fc5c638679"
+},
+{
+"path": "Lib/fractions.py",
+"bytes": 40021,
+"sha256": "58f7750133f2e23999ba3f634d1b14edfec6dc48bf8bb00a9911262cd7198f63"
+},
+{
+"path": "Lib/functools.py",
+"bytes": 39565,
+"sha256": "6450c51733e129c11cd21e15491f70cd32dcbc4db06e99e8cd2d57bf3c3d1703"
+},
+{
+"path": "Lib/graphlib.py",
+"bytes": 9656,
+"sha256": "7bd338c5a475d1101064603d3baa5507446d3c5e73f741f6d6e77c6204c1eb65"
+},
+{
+"path": "Lib/heapq.py",
+"bytes": 23024,
+"sha256": "6d43277e5c76fc0f073cd388fcff852d14d068f6bb6d4886c340f8b75a1229a9"
+},
+{
+"path": "Lib/json/__init__.py",
+"bytes": 14020,
+"sha256": "d5d41e2c29049515d295d81a6d40b4890fbec8d8482cfb401630f8ef2f77e4d5"
+},
+{
+"path": "Lib/json/decoder.py",
+"bytes": 12872,
+"sha256": "6d95679fccf178f2af9e9eead42f8efb084c58735951dc47fce89aec11d44955"
+},
+{
+"path": "Lib/json/encoder.py",
+"bytes": 16074,
+"sha256": "3c9263358ba86870d71c52d64a64889ca968c54083ba690dd79c4c0e03f13e8d"
+},
+{
+"path": "Lib/json/scanner.py",
+"bytes": 2434,
+"sha256": "572958017eae8842eeddd0e3d18d3c56cc0a197348224915e1d87ce937841764"
+},
+{
+"path": "Lib/json/tool.py",
+"bytes": 3370,
+"sha256": "d8cc5326c37a495b45c7a448ff0dda3ebc7ccc1c94639861d989bfd56ad9160a"
+},
+{
+"path": "Lib/statistics.py",
+"bytes": 61831,
+"sha256": "0f618d7c13e99f5289d5e2a20ba8b7340be27ab424f2bffb739ab3be291fe261"
+},
+{
+"path": "Lib/textwrap.py",
+"bytes": 19939,
+"sha256": "26836f5c17cdb4ffdeaff1a5146ed61a262aa410bdf3ad204e2bd0792f010d5e"
+}
+]
+},
+{
+"repo": "lua/lua",
+"commit": "1ab3208a1fceb12fca8f24ba57d6e13c5bff15e3",
+"license": "MIT",
+"category": "code",
+"extract": "text",
+"files": [
+{
+"path": "lapi.c",
+"bytes": 36183,
+"sha256": "31611303561f660701b03f75e090cf729103d9878bf7ac43b49234f17b4f02ba"
+},
+{
+"path": "lcode.c",
+"bytes": 53147,
+"sha256": "12d834467b3d6792621f148641e65ea938e442020b26f18c2649fe7e9f963f0f"
+},
+{
+"path": "ldo.c",
+"bytes": 34895,
+"sha256": "bed5e9cb2da0bf4d47ffdd9d47c7065589caa3c1f7ac4b41d8e5659e59c63ceb"
+},
+{
+"path": "lgc.c",
+"bytes": 56792,
+"sha256": "bf28b521954d66ba02a49569c0f7bf37ebdd4f0a62fde4312284e817fb1e42fe"
+},
+{
+"path": "llex.c",
+"bytes": 17100,
+"sha256": "5cfbaabf3dc0d75835aaafc37fcd87a92f3dba451e002732747b602fda122958"
+},
+{
+"path": "lobject.c",
+"bytes": 19504,
+"sha256": "7a9748e38c52e45bc468cae74ccea08b98f8c53a523c1b0f9a117e5cf162c921"
+},
+{
+"path": "lparser.c",
+"bytes": 56348,
+"sha256": "bc3f7f5dbffd7f67228a455e8b280b2cfc36c6e604081687dc9ff923fcf1599e"
+},
+{
+"path": "lstrlib.c",
+"bytes": 56541,
+"sha256": "3257cd857653560773947d70b65c8b8bf8ef43f920ed449587fa662224d859e1"
+},
+{
+"path": "ltable.c",
+"bytes": 32757,
+"sha256": "27a711276b1e22aaea3b9182e2d17693f598cfe9bc7fd203c05d400df6673853"
+},
+{
+"path": "lvm.c",
+"bytes": 58994,
+"sha256": "e72a783157291555290d2de9b4e8855c9bd00a4ea02dc367caf498daa25928b6"
+}
+]
+},
+{
+"repo": "DaveGamble/cJSON",
+"commit": "acc76239bee01d8e9c858ae2cab296704e52d916",
+"license": "MIT",
+"category": "code",
+"extract": "text",
+"files": [
+{
+"path": "cJSON.c",
+"bytes": 78800,
+"sha256": "75c51de8fa40ac9d7a99319c6330719bd692eb81c0a869265f3d4c682533f9b9"
+},
+{
+"path": "cJSON.h",
+"bytes": 16193,
+"sha256": "0578cc29132912edbc88f83207a8fc76e5db3db0605497e909a9384ef3cc474b"
+},
+{
+"path": "cJSON_Utils.c",
+"bytes": 40729,
+"sha256": "c405ae37f92d738796badefd9692d081a3564d3d7cc5a856278bf471067267c6"
+}
+]
+},
+{
+"repo": "rust-lang/regex",
+"commit": "9870c06e6c772daaad7ab612faab29130753e41c",
+"license": "MIT OR Apache-2.0",
+"category": "code",
+"extract": "text",
+"files": [
+{
+"path": "regex-automata/src/nfa/thompson/backtrack.rs",
+"bytes": 74664,
+"sha256": "041015ea153c1e485e9cf39ec60d1e51c7ab9e400ecd77cad2078af45775339b"
+},
+{
+"path": "regex-automata/src/nfa/thompson/builder.rs",
+"bytes": 59169,
+"sha256": "7adf6aba69171f6acd47fea0fec85ba589154fead83f2042a1c6fe9486aa4dbd"
+},
+{
+"path": "regex-automata/src/nfa/thompson/compiler.rs",
+"bytes": 86101,
+"sha256": "66c0c513d365e88ebf09e4042f9332c23ae32519f2da727fe650bcd792e6c677"
+},
+{
+"path": "regex-automata/src/nfa/thompson/error.rs",
+"bytes": 6999,
+"sha256": "78488c2fdb85f819f53cc30bb11c7f96169112da5dd14c351e5cc3bcccf0e10e"
+},
+{
+"path": "regex-automata/src/nfa/thompson/literal_trie.rs",
+"bytes": 21933,
+"sha256": "c2d1d09b44da4648db797386c2410cbf63337afef8cb62e6e78cf34786892a11"
+},
+{
+"path": "regex-automata/src/nfa/thompson/map.rs",
+"bytes": 12261,
+"sha256": "fcd17ce7359b5179ef2e809fc9152dfa0b6c61d3d849d8c502497e1d0d8b0fa9"
+},
+{
+"path": "regex-automata/src/nfa/thompson/mod.rs",
+"bytes": 3715,
+"sha256": "0651520debd6f023ae1a2c422806aab37f8491e5bb092e20dfdc4fe4179d695c"
+},
+{
+"path": "regex-automata/src/nfa/thompson/nfa.rs",
+"bytes": 84641,
+"sha256": "410c3745c159eb17bea18256ec03ee92e1fccca630f01a24618a75fffcf86866"
+},
+{
+"path": "regex-automata/src/nfa/thompson/pikevm.rs",
+"bytes": 97231,
+"sha256": "aaf792832d1bf15fad8a8f0b2e6597170361eb3cbcb9343eb5bd242ff346d750"
+},
+{
+"path": "regex-automata/src/nfa/thompson/range_trie.rs",
+"bytes": 41839,
+"sha256": "3f2568f96f0da87744a108eafb7e756a145f7bf0e8ea1a4ec96a448e0372a9c7"
+},
+{
+"path": "regex-syntax/src/ast/mod.rs",
+"bytes": 61343,
+"sha256": "21cda9fe9e1810b285cb8f8a2aa5eeaff6c38e256ceed036b68c66fb6b0124d6"
+},
+{
+"path": "regex-syntax/src/ast/parse.rs",
+"bytes": 221022,
+"sha256": "89a3701a9a95fea692be925e97b7dcfc5af1ac41f20e8f054eafaeb391e8dec2"
+},
+{
+"path": "regex-syntax/src/ast/print.rs",
+"bytes": 18436,
+"sha256": "99cb69ece252ef31e0be177fb3364797eb30b785f936532b8dcd8106e7be0738"
+},
+{
+"path": "regex-syntax/src/ast/visitor.rs",
+"bytes": 19008,
+"sha256": "f0fdf758801fe70e6b299b73ab63196e814af95ef6eccad7ef4f72075743fcf6"
+},
+{
+"path": "regex-syntax/src/hir/interval.rs",
+"bytes": 21717,
+"sha256": "74d75837d24ab9a3cff33b375b70694cdd3b9a4610c799137533f365755ba604"
+},
+{
+"path": "regex-syntax/src/hir/literal.rs",
+"bytes": 115701,
+"sha256": "6a8108b8919fbfd9ab93072846124c51d2998489810fcd6e7a89fdccc45833e0"
+},
+{
+"path": "regex-syntax/src/hir/mod.rs",
+"bytes": 146844,
+"sha256": "599ceb4921f2345a7d01d2390188fad13f236b98efe7a38c9beb9a0ce5c4ebad"
+},
+{
+"path": "regex-syntax/src/hir/print.rs",
+"bytes": 21913,
+"sha256": "ad51c515c933bfd67d307ba3d7e6ac59c9c5903b4f393a9f9a4785c92b88348d"
+},
+{
+"path": "regex-syntax/src/hir/translate.rs",
+"bytes": 128398,
+"sha256": "6129a12a686a6ec8965cdeb9f889640891da6aae75995606080fa88d4dd1a602"
+},
+{
+"path": "regex-syntax/src/hir/visitor.rs",
+"bytes": 7892,
+"sha256": "71ca9c93aa48a5ed445399659fa6455093a1bbd9ef44b66bc7095c1b08b2ec1f"
+}
+]
+},
+{
+"repo": "TheAlgorithms/Python",
+"commit": "9059f70e80e3be3c987b9e7c20d63f5053b0d440",
+"license": "MIT",
+"category": "math",
+"extract": "text",
+"files": [
+{
+"path": "dynamic_programming/abbreviation.py",
+"bytes": 935,
+"sha256": "c03f492f8830ef9937e2df50e50eb2cd1be810eb4abe51cdd6925a44fcc3eabc"
+},
+{
+"path": "dynamic_programming/all_construct.py",
+"bytes": 1982,
+"sha256": "5fe0e78318ba9dd7fcb086f3462774f3a16975d38818e8d561ed7ae40e8363aa"
+},
+{
+"path": "dynamic_programming/bitmask.py",
+"bytes": 3133,
+"sha256": "91c6992e602d5b63031c9f292fd56d6b493df2faf8c1c2ce95ce3e287d79c8a6"
+},
+{
+"path": "dynamic_programming/catalan_numbers.py",
+"bytes": 2695,
+"sha256": "6d217116c2a050243cb2c4a13dce7da5b27a423c516cc63dddfa77044d5d2922"
+},
+{
+"path": "dynamic_programming/climbing_stairs.py",
+"bytes": 1114,
+"sha256": "35c1403f4dfeb603d9698e22cbfb358fe5bf9adc16c55e3897c50997c08fd43d"
+},
+{
+"path": "dynamic_programming/combination_sum_iv.py",
+"bytes": 2824,
+"sha256": "6e641a2a05e3e1b75eb158def39854bc0913ee624f61278e207b38a8ebdc8c4d"
+},
+{
+"path": "dynamic_programming/edit_distance.py",
+"bytes": 3443,
+"sha256": "e844589a5505736ab8a8ee6aee2494f124a7c56c28d92ab860fb817993f0e433"
+},
+{
+"path": "dynamic_programming/egg_dropping.py",
+"bytes": 2601,
+"sha256": "333af712bd7d2206606ab710d1e17d2d82cb50ae6f9cfb6b98fcf79f631638e3"
+},
+{
+"path": "dynamic_programming/factorial.py",
+"bytes": 585,
+"sha256": "87ab13f7a95604c221cc8804c5809d70bd94bcdaffd7a83c94cce2e17aa7cc76"
+},
+{
+"path": "dynamic_programming/fast_fibonacci.py",
+"bytes": 863,
+"sha256": "3a6fcbcd00ddfe1dfabe506d40f253f91e0ea1748b6e4346ac31eba0c6e4544e"
+},
+{
+"path": "dynamic_programming/fibonacci.py",
+"bytes": 1366,
+"sha256": "310380824b48f56e16a67dfeb216afbaf3688d005e539465862c74aaabcc2a31"
+},
+{
+"path": "dynamic_programming/fizz_buzz.py",
+"bytes": 1979,
+"sha256": "ca2eb715b0cd6d0dae272ddebc07b9bc8a0d5cd8a20223b3c418a83bb35b8c1c"
+},
+{
+"path": "dynamic_programming/floyd_warshall.py",
+"bytes": 2286,
+"sha256": "f0fb56ba28e2909213896c6a6b27b650ed9d581a508ad68b2b27c52770d3b79c"
+},
+{
+"path": "dynamic_programming/integer_partition.py",
+"bytes": 1761,
+"sha256": "7e32485bf2ad4e12984f6f44f22e2b9179be6e0c43283d488ba1fcb908550d27"
+},
+{
+"path": "dynamic_programming/iterating_through_submasks.py",
+"bytes": 1747,
+"sha256": "6b3a81c39a963d4845c99347a5986f4399f988446a47b59ecd40253e60723b0b"
+},
+{
+"path": "dynamic_programming/knapsack.py",
+"bytes": 5180,
+"sha256": "380ab6e529d0a09993f7b4390b1ba1f84d2f0f0899366cad0fb54aba79208a70"
+},
+{
+"path": "dynamic_programming/largest_divisible_subset.py",
+"bytes": 2151,
+"sha256": "18f05cd1f78baba36706f85b8e90c043681c9f4c3a19b84db5ac74ee62098b77"
+},
+{
+"path": "dynamic_programming/longest_common_subsequence.py",
+"bytes": 2715,
+"sha256": "83fba1ad212d1e6beb9999f5fe16faaf463b0f5e73c3144829c642685546f60a"
+},
+{
+"path": "dynamic_programming/longest_common_substring.py",
+"bytes": 2052,
+"sha256": "4b60ccb26882d8fa5d87e4e2417d9ed810fb12dc4e386f6689b10a2b985bda77"
+},
+{
+"path": "dynamic_programming/longest_increasing_subsequence.py",
+"bytes": 1876,
+"sha256": "faa6e117738e78353e8c498fb2976ca59e0d128f758c24d61c51e0d14c31994b"
+},
+{
+"path": "dynamic_programming/longest_increasing_subsequence_iterative.py",
+"bytes": 2183,
+"sha256": "f506b58c91a55529c5efb42e168e6984140224feeb634c217f498206f4e48a3a"
+},
+{
+"path": "dynamic_programming/longest_increasing_subsequence_o_nlogn.py",
+"bytes": 1390,
+"sha256": "2c711292c4008166a31d89971d08f3774b9dbb51f519787f9d70255ea30f0cf0"
+},
+{
+"path": "dynamic_programming/longest_palindromic_subsequence.py",
+"bytes": 1256,
+"sha256": "302d0a05762769bcf7fa9b6f5b7e9ee501675af4d5a341c90d05d5644b705a51"
+},
+{
+"path": "dynamic_programming/longest_repeating_subsequence.py",
+"bytes": 2611,
+"sha256": "cd139a61af3c9163d09eaa3094e40a2526fadf54a625b48932c321fa41a7ccfa"
+},
+{
+"path": "dynamic_programming/matrix_chain_multiplication.py",
+"bytes": 4868,
+"sha256": "208210e98c2fe369d0ec30a4f8aca0a3310cd5773743d13bdc0e0ccd883d4a86"
+},
+{
+"path": "dynamic_programming/matrix_chain_order.py",
+"bytes": 1874,
+"sha256": "18cd15dd9f58090498d093f2db586f62bc3ffa5ae65f0358de34aaef62872032"
+},
+{
+"path": "dynamic_programming/max_non_adjacent_sum.py",
+"bytes": 879,
+"sha256": "5508c19071d450920648bfd293b1bf0e8b39e2397624d31acb8edd37ce77fbde"
+},
+{
+"path": "dynamic_programming/max_product_subarray.py",
+"bytes": 1604,
+"sha256": "4b40e662312e163ac4cab83e65ac057c0594660c847a0c87381a17345f830f8f"
+},
+{
+"path": "dynamic_programming/max_subarray_sum.py",
+"bytes": 1776,
+"sha256": "a1746db66c2abb971745c64f89bd1cbbc5b33362015f4e0417371e53954da59c"
+},
+{
+"path": "dynamic_programming/min_distance_up_bottom.py",
+"bytes": 1406,
+"sha256": "08af3788e728063e1b8bb09339a4fe09ff5f02ba19e915fe8e5a81d3d8e36c9f"
+},
+{
+"path": "dynamic_programming/minimum_coin_change.py",
+"bytes": 1092,
+"sha256": "99c2cb60caf5fce243d1aa55ea3d709b79edded4f85951019aa3f8cdeea4e2e5"
+},
+{
+"path": "dynamic_programming/minimum_cost_path.py",
+"bytes": 936,
+"sha256": "92ffdcfe4248c514c2865c9e634c92c1f9037f0be6988bbc3c16d3b0d996e7c9"
+},
+{
+"path": "dynamic_programming/minimum_partition.py",
+"bytes": 1662,
+"sha256": "fc580257732646d174145221224f6fd67a0e66523ded3c44b835030a7566f568"
+},
+{
+"path": "dynamic_programming/minimum_size_subarray_sum.py",
+"bytes": 1795,
+"sha256": "9b6dcc097633ddfdb42623810430bde98c73dbd9658757879dd8d76ee7f974f2"
+},
+{
+"path": "dynamic_programming/minimum_squares_to_represent_a_number.py",
+"bytes": 1426,
+"sha256": "ea6230721fd5163e60736db37f72a4ccf8628d6dc7fe57bd3706ce3a10c8c7d7"
+},
+{
+"path": "dynamic_programming/minimum_steps_to_one.py",
+"bytes": 1350,
+"sha256": "2e916b23672be344c66f8b6e343caa2c93e7637b74a1c394966d6532afe3da55"
+},
+{
+"path": "dynamic_programming/minimum_tickets_cost.py",
+"bytes": 3707,
+"sha256": "e514bf389adb1cd5bab0777afd3e1a4e4e32018476f8dff05449585da83df8c8"
+},
+{
+"path": "dynamic_programming/narcissistic_number.py",
+"bytes": 3559,
+"sha256": "be768b9f5b63b6a9ee65b73a68dca1410c09e39af31e108b2fd86ef0bfa7c600"
+},
+{
+"path": "dynamic_programming/needleman_wunsch.py",
+"bytes": 7007,
+"sha256": "585cd16e592d5d67ff18c72e17550394b33f62d2c0d7141ec18f84d2026286d4"
+},
+{
+"path": "dynamic_programming/optimal_binary_search_tree.py",
+"bytes": 5635,
+"sha256": "9eb9f2aef6bad4515b9cae7f127d446da72b746eb1d44196e7ed8629a5bf502b"
+},
+{
+"path": "dynamic_programming/palindrome_partitioning.py",
+"bytes": 1221,
+"sha256": "d0e8af291bd6ec09cb9dde96f35173fd79ee507b280a953c1da915549229793a"
+},
+{
+"path": "dynamic_programming/range_sum_query.py",
+"bytes": 2662,
+"sha256": "46f23936b404c4842a5b560b93cc127d5936f43f621094f6df9a6c07579a4d93"
+},
+{
+"path": "dynamic_programming/regex_match.py",
+"bytes": 2547,
+"sha256": "650a4ab9cbde9a16a0e27c6a4def84ea41be51842c6bbdb30dbe29df042c45f2"
+},
+{
+"path": "dynamic_programming/rod_cutting.py",
+"bytes": 6068,
+"sha256": "4253f89b9128e1db52dff0d20cf07cd18223e1019460effbb28e13bd986a8f22"
+},
+{
+"path": "dynamic_programming/smith_waterman.py",
+"bytes": 6406,
+"sha256": "e98d9a57cfd9d47ad13413d62d9a4379e978ab7f83dbb5d87031a019656d42d7"
+},
+{
+"path": "dynamic_programming/subset_generation.py",
+"bytes": 2143,
+"sha256": "2e35d4ee2712cb9aaa922416812584af56b1a1e420692ac946fa6e46dfcc987c"
+},
+{
+"path": "dynamic_programming/sum_of_subset.py",
+"bytes": 1066,
+"sha256": "080a05ca4638194474c1040206f8b4ee5bdecabf9fa8a2f9735241c35741f12f"
+},
+{
+"path": "dynamic_programming/trapped_water.py",
+"bytes": 2086,
+"sha256": "efaed7166533de1d8b3becdecc89f78cad2dbfe827c9e32cb92bc822e6b79a6e"
+},
+{
+"path": "dynamic_programming/tribonacci.py",
+"bytes": 452,
+"sha256": "27a2cceab62312656a9227505a04c5d60c67a8779c82a8b7c774466e2938bfe7"
+},
+{
+"path": "dynamic_programming/viterbi.py",
+"bytes": 13447,
+"sha256": "d6f8ba0eead9989be21d1c63761b670b330483224f71d90c339fcec8d4d29203"
+},
+{
+"path": "dynamic_programming/wildcard_matching.py",
+"bytes": 1760,
+"sha256": "e5f049e38c9c56823b63ecb149f3fb70bef69178be8885756395ef8b6aff0256"
+},
+{
+"path": "dynamic_programming/word_break.py",
+"bytes": 2885,
+"sha256": "f40d36c3548022191fa78b2eb5e7ed9f8f8352967927e6f595772ed62e8aa08b"
+},
+{
+"path": "graphs/a_star.py",
+"bytes": 4442,
+"sha256": "9e1415a3aaeb2cd562b0513cbf201b38330da7305f78fe8e16d42752fad9e5ce"
+},
+{
+"path": "graphs/ant_colony_optimization_algorithms.py",
+"bytes": 8147,
+"sha256": "24a37dca5981e5be2749b0d9af762b24dc22fa5908b0f81b82375120d6d5c3be"
+},
+{
+"path": "graphs/articulation_points.py",
+"bytes": 1354,
+"sha256": "7399a4bcfe56d79d6ce104358fbd2e0f4fb57bbb147d13fd8d0a4915595db9b0"
+},
+{
+"path": "graphs/basic_graphs.py",
+"bytes": 11492,
+"sha256": "bc9c979f8366bf61e659c61e08a182ac913da4691e95a6ce2f49958d34149568"
+},
+{
+"path": "graphs/bellman_ford.py",
+"bytes": 2320,
+"sha256": "fb0d9faf24c5d34f0ca7ac6fd1e6f9962708b1dc865f816c894c311e0ba52176"
+},
+{
+"path": "graphs/bi_directional_dijkstra.py",
+"bytes": 3361,
+"sha256": "b981fe4b3bff448a89ad4f664a31d1bb71cba6edc005299d476142cb55a5163b"
+},
+{
+"path": "graphs/bidirectional_a_star.py",
+"bytes": 10110,
+"sha256": "dad3fe77da343a6a0b85226a786327a0fefe4242bcbf1e802175f6087a4d6769"
+},
+{
+"path": "graphs/bidirectional_breadth_first_search.py",
+"bytes": 6069,
+"sha256": "e1604f6cb0b4cf111a6b76b08d2a91f33dff2632b25e67bc96376e4f71d6c833"
+},
+{
+"path": "graphs/bidirectional_search.py",
+"bytes": 5656,
+"sha256": "b72ac8bb4e9359ae97e4a03a3ad7707f6950ffb4c44e85da84e7587de8d4babf"
+},
+{
+"path": "graphs/boruvka.py",
+"bytes": 6411,
+"sha256": "df435eafc51dc85e38b71a0cfbce840caf06729d3ea9e7c30d50d1045b5f1eab"
+},
+{
+"path": "graphs/breadth_first_search.py",
+"bytes": 2390,
+"sha256": "621e11bd4a320c7437bba42e29715608b05e84a5939562715cde8e32a576a529"
+},
+{
+"path": "graphs/breadth_first_search_2.py",
+"bytes": 2320,
+"sha256": "71441ae9458c659a36a557e378597cd68f875ebcc5b45573ef899866326efc85"
+},
+{
+"path": "graphs/check_bipatrite.py",
+"bytes": 5108,
+"sha256": "a1dd5e0e2252b43a46ef1c83bde8f590ccdcb5546e36a24ef0aa71a8a34c3a29"
+},
+{
+"path": "graphs/check_cycle.py",
+"bytes": 1538,
+"sha256": "b1b9e3959fffecc92fb4be790c4404cd7647f1342a06a07635b89202008d4aa5"
+},
+{
+"path": "graphs/connected_components.py",
+"bytes": 1430,
+"sha256": "95b8ac86c8451bad7c40da072b4d4472cc771767c667c50a7bd55e3e8aee9580"
+},
+{
+"path": "graphs/deep_clone_graph.py",
+"bytes": 1741,
+"sha256": "8f6199e6078a36884c40b87375d3bc5f8a4fe1c077becdbc522e5ea94c652fd3"
+},
+{
+"path": "graphs/depth_first_search.py",
+"bytes": 1392,
+"sha256": "77905093e10b9fa6ed2fc2567424d1333305eca6a5e249cfe901fcfdc00dbc94"
+},
+{
+"path": "graphs/depth_first_search_2.py",
+"bytes": 3327,
+"sha256": "79f5d01ed43763bf0260f07ca4ec52d46b6f8d2116479857c4716ed22c005541"
+},
+{
+"path": "graphs/dijkstra.py",
+"bytes": 3765,
+"sha256": "eebe79cba9ede0138a97bd21d3bcce7ca8749b5e05b735859fa22b4d1077552a"
+},
+{
+"path": "graphs/dijkstra_2.py",
+"bytes": 3259,
+"sha256": "5aeb19551c9efc189fde97c9cf94ecc5bb6fdeb525e8c538e1568f85dce75d71"
+},
+{
+"path": "graphs/dijkstra_algorithm.py",
+"bytes": 14735,
+"sha256": "333eb32f64a55531065c0c01fae65a86cdc5ac0b3b0d0d8c225221e7f6d92682"
+},
+{
+"path": "graphs/dijkstra_alternate.py",
+"bytes": 3198,
+"sha256": "f2b7d46b6ce67f4d2666dc869be74ec152183f96356a0ceaf4e70d0ba95783bc"
+},
+{
+"path": "graphs/dijkstra_binary_grid.py",
+"bytes": 2875,
+"sha256": "6ca1420ba7981b2e53d9c52758777290a8133caa588bce7495178aed5a2f17ee"
+},
+{
+"path": "graphs/dinic.py",
+"bytes": 3073,
+"sha256": "3d65a7d28cf5af7bbe82ca65a03a34f121cc70e604f7050fc924d2c651b80afd"
+},
+{
+"path": "graphs/directed_and_undirected_weighted_graph.py",
+"bytes": 18658,
+"sha256": "4fd7e3d6bf01501381e2e72b1fae0a4d6f30a570e9e6648cbc8407fbace4a5b2"
+},
+{
+"path": "graphs/edmonds_blossom_algorithm.py",
+"bytes": 10664,
+"sha256": "5d96717157f5b78f4676fdb015924aded0f8df0a00a648c4779aeaec8abda6c7"
+},
+{
+"path": "graphs/edmonds_karp_multiple_source_and_sink.py",
+"bytes": 6688,
+"sha256": "e9cc39e4f819bd433fc3b53d3014516c4a7d9a380ef5cb30aec8898da9636b3a"
+},
+{
+"path": "graphs/eulerian_path_and_circuit_for_undirected_graph.py",
+"bytes": 4115,
+"sha256": "8cbc80f40e6c7724f62001c85c16ec1a2c6c727499d084533e3cbdbf22482ee1"
+},
+{
+"path": "graphs/even_tree.py",
+"bytes": 1343,
+"sha256": "921962870a1d7326d31964ca1d6f5c3d1fc1afee43273c43710c3a06b923df85"
+},
+{
+"path": "graphs/finding_bridges.py",
+"bytes": 2775,
+"sha256": "b2af0c6709be66933b9c7daf056abaa38cd2bb027d61b34e4a22f950393608e1"
+},
+{
+"path": "graphs/frequent_pattern_graph_miner.py",
+"bytes": 7407,
+"sha256": "4f2ebd9fb5c54f9d3621b76c5912815c9b35c3f74caae14402dc5594c2b0bd41"
+},
+{
+"path": "graphs/g_topological_sort.py",
+"bytes": 970,
+"sha256": "8f885c3f490986ab1d25e81a3186f8fb40e47cd3b9e337f4ef41420917caa6d0"
+},
+{
+"path": "graphs/gale_shapley_bigraph.py",
+"bytes": 1991,
+"sha256": "98070bb77f0bcf03c9514995d7f9c22d23cbfb03581cccd1598c882b3ad38322"
+},
+{
+"path": "graphs/graph_adjacency_list.py",
+"bytes": 21680,
+"sha256": "366cabbf034d0c0b8ada76193cc94ece3237d28660363b0431abba233cb8cfc1"
+},
+{
+"path": "graphs/graph_adjacency_matrix.py",
+"bytes": 22110,
+"sha256": "a02d1014006ec09a66dccd9ae02d95709464b06cd9a51dac657ed0012ff776d4"
+},
+{
+"path": "graphs/graph_centrality.py",
+"bytes": 12294,
+"sha256": "ca5a2f5591ec70fa38a897924290427b21a1de678880e26818edb6ae17f5387d"
+},
+{
+"path": "graphs/graph_list.py",
+"bytes": 6550,
+"sha256": "b83c9c1d92af95d3aebf9053837d65c3fd52589d8dc1c1b8046a4283f44e71dd"
+},
+{
+"path": "graphs/graph_peripherality.py",
+"bytes": 12239,
+"sha256": "4f9363206b3b7a970f1a6e7e7ba5435624808dc949eeac1f67a03d08aea20c48"
+},
+{
+"path": "graphs/graphs_floyd_warshall.py",
+"bytes": 3738,
+"sha256": "1ea14987a25eff07da0762985dce1263141a9dbacc27925182f23b8fb7bc6bc7"
+},
+{
+"path": "graphs/greedy_best_first.py",
+"bytes": 5405,
+"sha256": "8cd2267edfdc6bc87c2ac89bbe09bef7448c308dc4dd4509c0dcfd7a7ab5974a"
+},
+{
+"path": "graphs/greedy_min_vertex_cover.py",
+"bytes": 2332,
+"sha256": "5109154f086a73ff1c2510378bac755f785faacbc1d4bd39c9e92517882dd610"
+},
+{
+"path": "graphs/hopcroft_karp.py",
+"bytes": 12140,
+"sha256": "ada22b6c82e555af330722a3092cc409b3f2398416278877dd2b75127b01c5ec"
+},
+{
+"path": "graphs/johnson.py",
+"bytes": 3386,
+"sha256": "968ca17bc28ff0a7feb8ccee0ea80cf66862791aa2ab01e4ef1519c20decfcff"
+},
+{
+"path": "graphs/kahns_algorithm_long.py",
+"bytes": 780,
+"sha256": "ffd1ae8d8cba1aa85d4f029b88a15378edca048c7601c806fa9e79e1fbe726d4"
+},
+{
+"path": "graphs/kahns_algorithm_topo.py",
+"bytes": 2080,
+"sha256": "76fdea22e32a946829839f60bebd68d85db1fa089cb0d683cf815b99ac8ecc9a"
+},
+{
+"path": "graphs/karger.py",
+"bytes": 2574,
+"sha256": "6c82b3511d47c006917c94b7ef7176a846031ea61195d49af77d82e9f3b51b44"
+},
+{
+"path": "graphs/lanczos_eigenvectors.py",
+"bytes": 7844,
+"sha256": "83093912da7679927a99197986ccb2caf8283eb9dd17af5a6b5e9056f5827fe2"
+},
+{
+"path": "graphs/markov_chain.py",
+"bytes": 2093,
+"sha256": "901f9ee823ede253d6b7388e5e8105f70168a6b5ffdb599aaba1f9d4dcc7b48c"
+},
+{
+"path": "graphs/matching_min_vertex_cover.py",
+"bytes": 2181,
+"sha256": "9d21277318da3ffe02153c88c55e7bb276df284d307aa6158d62a1dd24400a4f"
+},
+{
+"path": "graphs/minimum_path_sum.py",
+"bytes": 1580,
+"sha256": "6b488508b135315fe8e7b80471abfb49993c213a9ddd0d1c698701e6980af878"
+},
+{
+"path": "graphs/minimum_spanning_tree_boruvka.py",
+"bytes": 6007,
+"sha256": "11bec23d92eb83b12a8dc89edb1a214ea9337328e8d22190bcfff71c58f62055"
+},
+{
+"path": "graphs/minimum_spanning_tree_kruskal.py",
+"bytes": 1353,
+"sha256": "eb027edcd5e2f5293f7a9618f0fba76eade1021aad13ff51be0c296ec45b998b"
+},
+{
+"path": "graphs/minimum_spanning_tree_kruskal2.py",
+"bytes": 4059,
+"sha256": "5ad21b8d3f6d635854f2bec85b55700d6fbb33c92dabce05eb0dd859db0d7bfc"
+},
+{
+"path": "graphs/minimum_spanning_tree_prims.py",
+"bytes": 4924,
+"sha256": "5b5a5b7f4c4c102c76b389bd38abba3e0af5e7ff3bd60d671a86c6793492e24a"
+},
+{
+"path": "graphs/minimum_spanning_tree_prims2.py",
+"bytes": 8951,
+"sha256": "f22a3d85bcbc18a39e430cdfbf16ba31c26a68c6f5c291382b3ebab76849fcf6"
+},
+{
+"path": "graphs/multi_heuristic_astar.py",
+"bytes": 8620,
+"sha256": "e6412729e16f6547ff1a5b8af30de9aaa3c67dd11f491e0384bdbd3f577c20d8"
+},
+{
+"path": "graphs/page_rank.py",
+"bytes": 1835,
+"sha256": "baa1c54504ec13f8b46e73a16fb836b2ad2e575cb6160ddc22611fc0579c0cec"
+},
+{
+"path": "graphs/prim.py",
+"bytes": 3553,
+"sha256": "707bdb3badaa7ebcdc71607c6c387d84e0b5eb9ee04b7273584239e8710f0e48"
+},
+{
+"path": "graphs/random_graph_generator.py",
+"bytes": 2164,
+"sha256": "4eb93a259161ea67ae43816eb98318e052d028bd447579e03c98e93dd619d9dc"
+},
+{
+"path": "graphs/scc_kosaraju.py",
+"bytes": 1306,
+"sha256": "42b1637f23004232c88c6ded5f16274857a6d6848b2aaf830e69cfbae1bde355"
+},
+{
+"path": "graphs/strongly_connected_components.py",
+"bytes": 2499,
+"sha256": "20c8303666f25b637725b6f706ac1af4f046c912d61ea86fe5c6fe4e2b5c9ebf"
+},
+{
+"path": "graphs/tarjans_scc.py",
+"bytes": 3578,
+"sha256": "9d3f656eeb29a35f698e9938f37f5da54cc67d3325c6d9336eacb284a5cd8299"
+},
+{
+"path": "graphs/travelling_salesman_problem.py",
+"bytes": 7894,
+"sha256": "36e04e9a162c60fb017bc2cd89675d2c63a4f4cb0a325b09c84eab6a1b673722"
+},
+{
+"path": "maths/abs.py",
+"bytes": 1897,
+"sha256": "2c21391ff48c59ba77c34f7f4ddba53a3421fcc79aa4752596e6b23282847e93"
+},
+{
+"path": "maths/addition_without_arithmetic.py",
+"bytes": 1000,
+"sha256": "201dfe0423ff84a04613eb2c8645aa24f29d136145dc4f0e644014e6bd23d864"
+},
+{
+"path": "maths/aliquot_sum.py",
+"bytes": 1406,
+"sha256": "d5490e8d00cb929fde550bafb6cea318857f6c33c0a719082d7e75c88cfb4cf2"
+},
+{
+"path": "maths/allocation_number.py",
+"bytes": 1711,
+"sha256": "8f98cb7f35879d597730e5f01526d4659e507a7a817679ba58db59f1a27c8253"
+},
+{
+"path": "maths/arc_length.py",
+"bytes": 340,
+"sha256": "df18ab2a9d4fdfce2996ce5224be9e8e2d833d8c84c6ee7c26b7e7fb33cc8e17"
+},
+{
+"path": "maths/area.py",
+"bytes": 23345,
+"sha256": "c4f970a36a143a365f6b98afcef2c1fcc67d9ba35d45b5fb119026e55f923ff3"
+},
+{
+"path": "maths/area_under_curve.py",
+"bytes": 1663,
+"sha256": "f44d8535b7da9c3cc9ef633e1c3c6a880a28d2684e924f56fbe85a0ca7b4b127"
+},
+{
+"path": "maths/autocorrelation.py",
+"bytes": 1488,
+"sha256": "549622c40f0df826f12dcc829528c81c878dca424306e42a5d0b4ac35091b061"
+},
+{
+"path": "maths/average_absolute_deviation.py",
+"bytes": 859,
+"sha256": "a7f1da1f025b6eb909d25a2aa7934b891a38fd55aeced4a3a70ddfe4db43a434"
+},
+{
+"path": "maths/average_mean.py",
+"bytes": 574,
+"sha256": "4631a33faeeff0531b61a9ea900be47920b06b760f5a082abadaa002d8f45440"
+},
+{
+"path": "maths/average_median.py",
+"bytes": 812,
+"sha256": "016bb5900cacd60592a72ed0cca12afcd21724066dec78a35573ac6b8c557fd0"
+},
+{
+"path": "maths/average_mode.py",
+"bytes": 935,
+"sha256": "2ab883ef45d229b9cc25c0dfc606df15e94dddfa8b14febe6b80a3cf5361b82b"
+},
+{
+"path": "maths/bailey_borwein_plouffe.py",
+"bytes": 3600,
+"sha256": "497f06e8b1030fddeb33c2a549aaeaa89c21a32d36694a4739ec77ce42474e0a"
+},
+{
+"path": "maths/base_neg2_conversion.py",
+"bytes": 797,
+"sha256": "d3a1ab01f119281bee020940d4e2a58e0bf8a7ffba0f75406a620b336b0c9b9e"
+},
+{
+"path": "maths/basic_maths.py",
+"bytes": 3110,
+"sha256": "7ee8bef19004c06dcd5cdae72309fbf2b2faa2b50a03fd13196e72e119cb9d41"
+},
+{
+"path": "maths/bearing.py",
+"bytes": 2230,
+"sha256": "f6d05ce7fdfe9926aee06b1daa393f4b6e89fe824cbeae71c8ce2c7b9d6fb624"
+},
+{
+"path": "maths/binary_exponentiation.py",
+"bytes": 5175,
+"sha256": "52554576c9d40931127dfa35eb429ddd6969c3d691ff8646e8e7196baa71617d"
+},
+{
+"path": "maths/binary_multiplication.py",
+"bytes": 2246,
+"sha256": "eec3cbab4dc09195880907c528086535d01dd6262478e8f0b672f7dd4f2eb2f7"
+},
+{
+"path": "maths/binomial_coefficient.py",
+"bytes": 1685,
+"sha256": "8259ba897db18bfee144117a7d051f701f3d095b2dfe8e5f0a79f7930b08b853"
+},
+{
+"path": "maths/binomial_distribution.py",
+"bytes": 1547,
+"sha256": "2f677bc17700de4e39e51ec2884b82de4664fc987ef8480115a4cda396f60b5b"
+},
+{
+"path": "maths/binomial_expansion.py",
+"bytes": 1467,
+"sha256": "f3573f569e167a7de3b79d651639af1458bdbb5c986554c2288f600a6a4c1d10"
+},
+{
+"path": "maths/ceil.py",
+"bytes": 485,
+"sha256": "4cea1f8533dc151eda48fed3b1dedb926899e1155e1b1193f0cfe3d3156240cf"
+},
+{
+"path": "maths/chebyshev_distance.py",
+"bytes": 753,
+"sha256": "23a91f6912b70982471b09ce1184e5634b6cbf3e7fb5ed86bbc8e2ce3d1bfb66"
+},
+{
+"path": "maths/check_polygon.py",
+"bytes": 1429,
+"sha256": "1e253993f744cbe895cf8f9cb75e3004497bc1573aae111f2926e8b563281b0a"
+},
+{
+"path": "maths/chinese_remainder_theorem.py",
+"bytes": 2284,
+"sha256": "83251cec88b99a78829554e17cd05f62fbe83f2eccdf679dcd8374ddaea6fa43"
+},
+{
+"path": "maths/cholesky_decomposition.py",
+"bytes": 3412,
+"sha256": "779fc2ca659a00e2a88fc19d9aa1c4d4b358d47b0dfde4626907a45bb5d53feb"
+},
+{
+"path": "maths/chudnovsky_algorithm.py",
+"bytes": 2048,
+"sha256": "da8292f08ac4ad933feec6581d15e689777547967945f3e6978c260e5c67f30f"
+},
+{
+"path": "maths/collatz_sequence.py",
+"bytes": 2597,
+"sha256": "0d3586728251af0c28d95ff2380bb8a0ac34eeb143a40b1a5e6fac6c685d6ff1"
+},
+{
+"path": "maths/combinations.py",
+"bytes": 1464,
+"sha256": "92db5fc40de2fa5b2c4de702e11b641010ca9197a22953c92a26040ac6bfbce0"
+},
+{
+"path": "maths/continued_fraction.py",
+"bytes": 1584,
+"sha256": "fabeb92822d0f75acedf40f6549cb56c579b87eb483bf9e777c4a7e2a182be78"
+},
+{
+"path": "maths/convolve_1d.py",
+"bytes": 1748,
+"sha256": "7fab3b03fb766934a6ee4f1160114da2a964115d5b7e3c1e020c6d476816a6af"
+},
+{
+"path": "maths/decimal_isolate.py",
+"bytes": 1213,
+"sha256": "13e1f7d44dda65f557320148a5711d39c30533c17772531c56bf243fca5aed99"
+},
+{
+"path": "maths/decimal_to_fraction.py",
+"bytes": 1968,
+"sha256": "2e1a568bee0193c72f4c150439227fc82d6d96e38b86f01e2616fac1a6bf691d"
+},
+{
+"path": "maths/derangement.py",
+"bytes": 1023,
+"sha256": "102dafbf55c5d2b6896250293a112223d25aea18c83bac1b179aaf0eb882ef4d"
+},
+{
+"path": "maths/digital_root.py",
+"bytes": 1187,
+"sha256": "3371ad012c01ffe856aacbc2b415952e153129026594c41899a91f8bccd76803"
+},
+{
+"path": "maths/disarium.py",
+"bytes": 464,
+"sha256": "ee88f538883a530401b6ed5cba32d08784976e249ac3f872e73d900cc5cf29fe"
+},
+{
+"path": "maths/dodecahedron.py",
+"bytes": 2109,
+"sha256": "3e9caa2fc0afd64838c72f6c8ef75e6bdfc54f6cff2c935ca71bea390884638a"
+},
+{
+"path": "maths/double_factorial.py",
+"bytes": 2074,
+"sha256": "c48437588d8f3efa6716b13ccab8c06230ea5673a64026130874406e5136dbca"
+},
+{
+"path": "maths/dual_number_automatic_differentiation.py",
+"bytes": 4541,
+"sha256": "a8eb863e4d0a9664332c5f5322e54ca2b2c122556b23183f390e8e991535d066"
+},
+{
+"path": "maths/ear_clipping_polygon_triangulation.py",
+"bytes": 9197,
+"sha256": "487ac417b706ccc0033d03e302a35ddb61ed62784ddec3f3915292a7d9194bb1"
+},
+{
+"path": "maths/entropy.py",
+"bytes": 4866,
+"sha256": "5dd6779751fbb171f52742adf702143bf75ae540fc4958581a049084c74fe480"
+},
+{
+"path": "maths/euclidean_distance.py",
+"bytes": 1934,
+"sha256": "00d03d949cc63271148cc57ad2ff164903a57b2e811ff8531f9ebf3260e770a2"
+},
+{
+"path": "maths/euler_method.py",
+"bytes": 1219,
+"sha256": "64e549da5d488c464901304011c2a5868f54651113618c72d4bf8f64262cae20"
+},
+{
+"path": "maths/euler_modified.py",
+"bytes": 1448,
+"sha256": "234a7eb48c8b1afe0b5d63efa0e0f30e88a98e56ff8030c258c66891ee6d1562"
+},
+{
+"path": "maths/eulers_totient.py",
+"bytes": 1163,
+"sha256": "7b5c501b882b23a4ab22849ef8a1f8c545f27a2cc99e958b8fcd6a5f453ecb01"
+},
+{
+"path": "maths/extended_euclidean_algorithm.py",
+"bytes": 2063,
+"sha256": "932d502e02bc3a6fe680a8185159cba3757556f91427758d2cfe288ee6d07f16"
+},
+{
+"path": "maths/factorial.py",
+"bytes": 2051,
+"sha256": "3b7afb82c620c4a678341534ac2b87fd6a5ff498a2a95679c82718d98b22c873"
+},
+{
+"path": "maths/factors.py",
+"bytes": 845,
+"sha256": "0393624984f428234f5b0c0b0cd1ba000c634a9e9d3fa8b38f9f0bde91428664"
+},
+{
+"path": "maths/fast_inverse_sqrt.py",
+"bytes": 1690,
+"sha256": "32d6273f314b01ec8758517b0f02a84e5521ca12af2385db60b78bd4caba1542"
+},
+{
+"path": "maths/fermat_little_theorem.py",
+"bytes": 1081,
+"sha256": "96fce8acd5cf1945874defa4ae211b40bcd7d2b661ba0016ceb1391916ec2651"
+},
+{
+"path": "maths/fibonacci.py",
+"bytes": 9206,
+"sha256": "9b183e0f8ab752ca23b57a22c7d89a9aaa199e79241d3dc09cb03748be5d1323"
+},
+{
+"path": "maths/find_max.py",
+"bytes": 2923,
+"sha256": "7ee7947173230d011ee1301840199d43e8d6be590120f1c74beae8f831935952"
+},
+{
+"path": "maths/find_min.py",
+"bytes": 2628,
+"sha256": "1b191d73cbefe293dd3f0d9b7e0015e45a2551507f13f6a6e9b389e8827bd1bb"
+},
+{
+"path": "maths/first_fundamental_form.py",
+"bytes": 2282,
+"sha256": "51e8498d46b3c8d9872d637a28a2812fbef8c34c7fe574efc4e6d0363abe09c6"
+},
+{
+"path": "maths/floor.py",
+"bytes": 483,
+"sha256": "4465e255f5820d5c986f092368d5e91469587fd28aa2c8f27409e602c53abd70"
+},
+{
+"path": "maths/gamma.py",
+"bytes": 3519,
+"sha256": "09c0fc8860a260d944d60d93fcf1864ae0b96e28783fdb56f3adca60e05bea24"
+},
+{
+"path": "maths/gaussian.py",
+"bytes": 1650,
+"sha256": "005279cc0dc6283f7c5123406b9c8ebb9994106808d92355c67bcb763611a61b"
+},
+{
+"path": "maths/gcd_of_n_numbers.py",
+"bytes": 3423,
+"sha256": "c1e0c36c4113a5286e2387cc78080eb9cbf2478ac2b77b6b81287cc841fecca2"
+},
+{
+"path": "maths/geometric_mean.py",
+"bytes": 1851,
+"sha256": "b78effa612b40b3c77e912e9e918be4afd5ec99aee2a42e0e09aa04977296772"
+},
+{
+"path": "maths/germain_primes.py",
+"bytes": 1898,
+"sha256": "57598d6148bc0491da61e4a26ee67d247c5198aa036f4dec850ca3519a286696"
+},
+{
+"path": "maths/hardy_ramanujanalgo.py",
+"bytes": 1043,
+"sha256": "e35be14374477d2e0785c0315e374babb88670c0fa3c22196865d70b6c5491dc"
+},
+{
+"path": "maths/integer_square_root.py",
+"bytes": 2218,
+"sha256": "2a016065c6f3f2b713cfdeae6ee5396706238cf49da66871a5cc72b3e70c5d6f"
+},
+{
+"path": "maths/interquartile_range.py",
+"bytes": 1894,
+"sha256": "7858d7f508b7aa96a01ca5cb7babb102d4a34a78f571a543dbd312cecf063c70"
+},
+{
+"path": "maths/is_int_palindrome.py",
+"bytes": 689,
+"sha256": "f7337c32f99bdd1602c00ce016fe9beb10db1eeff0fb7956fa31b061da8a9cb5"
+},
+{
+"path": "maths/is_ip_v4_address_valid.py",
+"bytes": 1652,
+"sha256": "210b02bfba4d5740ce145166a343bc2166f1ba7ac2b137b6627c5f089397c61d"
+},
+{
+"path": "maths/is_ipv6_address_valid.py",
+"bytes": 3905,
+"sha256": "2a27f2ebf6e87b8a41209051371a1d8743637d8e476cd7cea368183ce942d2a3"
+},
+{
+"path": "maths/is_square_free.py",
+"bytes": 946,
+"sha256": "c03192c17cc0a864a55b41062325e932a9ea9601d9da557aacb629f9021a8f37"
+},
+{
+"path": "maths/jaccard_similarity.py",
+"bytes": 3327,
+"sha256": "6a8805dabbe527841f56c6dfbce84985a3b0955b90743e9de30c3c1de9f9ac1a"
+},
+{
+"path": "maths/joint_probability_distribution.py",
+"bytes": 3988,
+"sha256": "881cb814043709167192ff1aecd397080e5340433f31abe2864479dc5d7c11fa"
+},
+{
+"path": "maths/josephus_problem.py",
+"bytes": 4010,
+"sha256": "ba6e0f4d30faf62abc188e9f00dfb06b3fb6a4b3ff775e5ce244e1e7fe2e0eb7"
+},
+{
+"path": "maths/juggler_sequence.py",
+"bytes": 1875,
+"sha256": "956ed9381c19b44e70de02b901c679312c1722da6bd145f661e3493e5d28cb33"
+},
+{
+"path": "maths/karatsuba.py",
+"bytes": 653,
+"sha256": "e29cb9df497f75ab9d7da24f4acd98a570386b2f008c85226b46879f2a6c360f"
+},
+{
+"path": "maths/keith_number.py",
+"bytes": 5381,
+"sha256": "94e4979c50c1d62f046bfda0b17f0eb1f59269cbdfdb002b596c7cc2c014105b"
+},
+{
+"path": "maths/kth_lexicographic_permutation.py",
+"bytes": 1088,
+"sha256": "d4d9ddf681cb8b76de9521d0357ece773a3b5a7673f38a97d27cdf06363fbc2f"
+},
+{
+"path": "maths/laplace_transformation.py",
+"bytes": 2267,
+"sha256": "05626e72628656cfe95c21e81ef38fa548bc464fadd35ca81c317fde88c21ec3"
+},
+{
+"path": "maths/largest_of_very_large_numbers.py",
+"bytes": 1323,
+"sha256": "d3039bd00e00390c2e800778249ed02c59a6f6bd4cdc4c080c9da66c396af6e4"
+},
+{
+"path": "maths/least_common_multiple.py",
+"bytes": 2688,
+"sha256": "5817ac295ef7475e45f3df576dcc31f6bbc5511f9f50aae826acd9df4112e4c2"
+},
+{
+"path": "maths/line_intersection.py",
+"bytes": 5046,
+"sha256": "52794583da99dcfdeb7ece9d91017798d4505328ee4b266cd9e0025f4294585a"
+},
+{
+"path": "maths/line_length.py",
+"bytes": 1662,
+"sha256": "e536206f5a43222486707f779eef2828810997fd4fe7d467daabd66fab21c77f"
+},
+{
+"path": "maths/liouville_lambda.py",
+"bytes": 1368,
+"sha256": "5e8c586fdfd6424cc8712da747d9cc861b2606bf3b53ddac6afd68a6049234b5"
+},
+{
+"path": "maths/lucas_series.py",
+"bytes": 1844,
+"sha256": "281576bb568148a1e73ab86813ae69873c01ba86baeadb3c1934dca55de4a976"
+},
+{
+"path": "maths/maclaurin_series.py",
+"bytes": 3875,
+"sha256": "e65adc42bc12c607dcfa5a7d41646f1eae7c9aafc279dcf3f3b00955d4fb0b82"
+},
+{
+"path": "maths/manhattan_distance.py",
+"bytes": 4125,
+"sha256": "b73145bf85a86181705ff845c5be60904d9658ff1e676152d65bb6db516bbe66"
+},
+{
+"path": "maths/matrix_exponentiation.py",
+"bytes": 3436,
+"sha256": "84af4e5cdadc246efcd5eedebf39c78810c213f0cd0f9b3f6e419c415025a50b"
+},
+{
+"path": "maths/max_sum_sliding_window.py",
+"bytes": 1403,
+"sha256": "9ac1814403632ca55a5f5cabbff3ed6328af14ab4e85eda94a3ed96a53b3c099"
+},
+{
+"path": "maths/minkowski_distance.py",
+"bytes": 1481,
+"sha256": "cad82933b5d43027dd76ac131f10ebb2f0031602e32ffa7fc2a7fd98e7d78b2c"
+},
+{
+"path": "maths/mobius_function.py",
+"bytes": 972,
+"sha256": "433b55e61601f9913908b50fd5abe1009552139ab4ea2b3616bf53ed9388497e"
+},
+{
+"path": "maths/modular_division.py",
+"bytes": 3660,
+"sha256": "1389a34f9e80cd4013a3d47f40bacb9fd8234555638a6246289f25286b61de49"
+},
+{
+"path": "maths/modular_exponential.py",
+"bytes": 869,
+"sha256": "4b116eefbe1cfaf380f830cc396ea39f29a23c2d8577810ad83c37c04d4d117f"
+},
+{
+"path": "maths/monte_carlo.py",
+"bytes": 4577,
+"sha256": "2257a91a94802e5c91d4bc11be7767604a5bb9d246060668e5db5535e307b76d"
+},
+{
+"path": "maths/monte_carlo_dice.py",
+"bytes": 1268,
+"sha256": "c2cea0954227495f84d8c2e6742b32b8e11070937ab8430916b88cb320adec87"
+},
+{
+"path": "maths/ncr_combinations.py",
+"bytes": 1890,
+"sha256": "db3d62867e9f97a947e71eaf31cfb09a3332a40287c2767ad362339b46922d56"
+},
+{
+"path": "maths/next_prime_number.py",
+"bytes": 1788,
+"sha256": "f6a55595692d5bac402e3b8a2305fc444ec16abad231a0982fa616ee1cc7f3a9"
+},
+{
+"path": "maths/number_of_digits.py",
+"bytes": 2703,
+"sha256": "c990cec2b0769ccca2282f7d1aa81f8963e7465a30a8064ecd52df43d378c14b"
+},
+{
+"path": "maths/numerical_analysis/adams_bashforth.py",
+"bytes": 7099,
+"sha256": "6df44a9c56d83a66a4614235c761bcb615c1db82cb24398da2d14def6c3e28af"
+},
+{
+"path": "maths/numerical_analysis/bisection.py",
+"bytes": 1670,
+"sha256": "a4ede0385579cc24beaf2e671171c658190adb76cdf977a48136a99e1b7cc874"
+},
+{
+"path": "maths/numerical_analysis/bisection_2.py",
+"bytes": 1415,
+"sha256": "f2e57b576cbc53da0d3a62923fa4219791bf7ae20e4d37acab816cd01c313fb5"
+},
+{
+"path": "maths/numerical_analysis/brent_method.py",
+"bytes": 2940,
+"sha256": "4af21c80bd9a81d2de06fb96bf6013baf6f368bd2f310cb68641f1ee17c6036a"
+},
+{
+"path": "maths/numerical_analysis/gauss_seidel_method.py",
+"bytes": 1307,
+"sha256": "5a3d3ae066c0496199ff3fe8bd779bfea2a5043b6328de5b3859809cb47374fe"
+},
+{
+"path": "maths/numerical_analysis/integration_by_simpson_approx.py",
+"bytes": 3880,
+"sha256": "abfacce41e086d9cd5cb0f5cb22309571204791614329cfd16af3a9f51b724af"
+},
+{
+"path": "maths/numerical_analysis/intersection.py",
+"bytes": 1655,
+"sha256": "34a16af70b11257ab0d59d303c4074c185dbeaae17410df29e74f89493232fac"
+},
+{
+"path": "maths/numerical_analysis/nevilles_method.py",
+"bytes": 1825,
+"sha256": "c08836a18b9229ac9f47b253612e0c44357f42ab676538f0126a783c11fa77a4"
+},
+{
+"path": "maths/numerical_analysis/newton_forward_interpolation.py",
+"bytes": 1311,
+"sha256": "e94e9cb154b89a0a82962cd29aa39fe52990289700a658ff6a22ebb64408c88e"
+},
+{
+"path": "maths/numerical_analysis/newton_raphson.py",
+"bytes": 3752,
+"sha256": "c00112deb2b4d0ac0fd79c1d5ea23b2811c19c75290b03026271f10f36c1bba2"
+},
+{
+"path": "maths/numerical_analysis/nth_root.py",
+"bytes": 4627,
+"sha256": "c60a3e5ffd935ba1ed73d2f9bb1e33b79e16065934e97a9e6bc25c4e1f090f09"
+},
+{
+"path": "maths/numerical_analysis/numerical_integration.py",
+"bytes": 1676,
+"sha256": "b24c4536ecbe3c0428f61776d8ae931a51610d426894f84272188a23cebac1e3"
+},
+{
+"path": "maths/numerical_analysis/proper_fractions.py",
+"bytes": 1147,
+"sha256": "e531f1062dce70c835ff51662c4189e6c3ded8ef12c047975f976697cc6358cb"
+},
+{
+"path": "maths/numerical_analysis/runge_kutta.py",
+"bytes": 1021,
+"sha256": "4d2f6e9f779023354e469d0ad91bcd1afb73d992e055bfeefe9f3423c1c1744d"
+},
+{
+"path": "maths/numerical_analysis/runge_kutta_fehlberg_45.py",
+"bytes": 3212,
+"sha256": "aac47390382cf39ce6e166d541bfdae2618b367b9c9ff49dd1a43604318935de"
+},
+{
+"path": "maths/numerical_analysis/runge_kutta_gills.py",
+"bytes": 2489,
+"sha256": "3a1a2784a8325fae3e02e6020e7bb5bf6942f29921557faa060a7a0623b70309"
+},
+{
+"path": "maths/numerical_analysis/secant_method.py",
+"bytes": 575,
+"sha256": "0a9999e0ba1085062de162517bb8836b26d969f85b2390be067d406636eda446"
+},
+{
+"path": "maths/numerical_analysis/simpson_rule.py",
+"bytes": 2249,
+"sha256": "337d5a10cf65268b356312ff49247cfd6b73f1a59c31607039ac7fd693e5b39b"
+},
+{
+"path": "maths/numerical_analysis/square_root.py",
+"bytes": 1252,
+"sha256": "2d9d2cc1a0e45966149babc48b69f28b312442cdb04b733ae89787a1e169f882"
+},
+{
+"path": "maths/numerical_analysis/weierstrass_method.py",
+"bytes": 3003,
+"sha256": "83967e518e3ebf5a3e181a3631a8dade7802f2edd9956f7e227cf556731413ec"
+},
+{
+"path": "maths/odd_sieve.py",
+"bytes": 1034,
+"sha256": "e4618007e5ad0eefadd3993fb26e313cdefd4b45975c980914ed46e12e831b7d"
+},
+{
+"path": "maths/padovan_sequence.py",
+"bytes": 1232,
+"sha256": "a0ca15a4a5c06333c7423e6c837aba7955df3ebf7030cbb803b76bd4771d2a37"
+},
+{
+"path": "maths/pell_number.py",
+"bytes": 2246,
+"sha256": "638b444af482e8d59ed0784a97a34c0f5e7e8915ae4c7f02fb7fbb51d787e312"
+},
+{
+"path": "maths/perfect_cube.py",
+"bytes": 1355,
+"sha256": "5c1fd3afa6184154d51dd0cf71b66cab2f5ac5b16501fc9cc4e40e83243575f8"
+},
+{
+"path": "maths/perfect_number.py",
+"bytes": 7981,
+"sha256": "4bc343e3225f813378afb453402488573a2114387216c6d06da3a1ace6da3e7e"
+},
+{
+"path": "maths/perfect_square.py",
+"bytes": 1808,
+"sha256": "cc4fc1867d63c30eecf51a774cc7ae1c715f780f65e72ade31ce5f35952975e6"
+},
+{
+"path": "maths/persistence.py",
+"bytes": 2131,
+"sha256": "b64404686ed6be4d5078e426d48cd21952c4f29c8e8663d9e915e60461381d18"
+},
+{
+"path": "maths/pi_generator.py",
+"bytes": 2404,
+"sha256": "836d0a25b1230896b6f539d3ba79fc95bfe2541d2ed060336a6c6dbcaf9811f7"
+},
+{
+"path": "maths/pi_monte_carlo_estimation.py",
+"bytes": 2370,
+"sha256": "9c71393a00c40b16eb8c40f134013282f7e96ef9cdf5677935adb816c5275a68"
+},
+{
+"path": "maths/points_are_collinear_3d.py",
+"bytes": 4627,
+"sha256": "42eac9262f16bc8a3a5e64fa70ad71c3bb877deffb07b149577b1f4072863e7c"
+},
+{
+"path": "maths/pollard_rho.py",
+"bytes": 5558,
+"sha256": "b2616b6366c0f8636581ddb6b04600706b21158a9d9a18985b08aa44000639b8"
+},
+{
+"path": "maths/polynomial_evaluation.py",
+"bytes": 1673,
+"sha256": "7d4263f4a784602890cde2861e1c4c28109178fb7e08451f1698027e41f94d5d"
+},
+{
+"path": "maths/polynomials/single_indeterminate_operations.py",
+"bytes": 5870,
+"sha256": "bc4fd0b2b68b0f1666d42fff722499c2cd72c119f678dbbcc4ef7b990f12c91e"
+},
+{
+"path": "maths/power_using_recursion.py",
+"bytes": 1691,
+"sha256": "509f99198cf29e9588aac3ed264f3afd4b56e7ff39176fa0106432cdb6a9780a"
+},
+{
+"path": "maths/prime_check.py",
+"bytes": 2277,
+"sha256": "ecf02c5e98ca9c3e45085c3d2acfd4f8a3980145161a3d07fa3762f18d3a8884"
+},
+{
+"path": "maths/prime_factors.py",
+"bytes": 2098,
+"sha256": "c5637623df3d4eecc10d76cccf29c2881e46c754482e2c94fa99af32be42bc20"
+},
+{
+"path": "maths/prime_numbers.py",
+"bytes": 3032,
+"sha256": "1b7416a2a40c0535d5b18ab033f539c638324cf7ee0ccd746aaa784baea24a8d"
+},
+{
+"path": "maths/prime_sieve_eratosthenes.py",
+"bytes": 1161,
+"sha256": "41a17a0765abd1480e43ae88f06c325a5ccf57ba99362fc202334297c4e4f693"
+},
+{
+"path": "maths/primelib.py",
+"bytes": 20482,
+"sha256": "228cf0586a98bf37886fd8a2dc55d0f6e51a549de090d45a1481a83176bc79a2"
+},
+{
+"path": "maths/print_multiplication_table.py",
+"bytes": 627,
+"sha256": "0d276481f265cb960271a18ba638161b53ed1952ba2677a5f8853ad9ac7619ca"
+},
+{
+"path": "maths/pythagoras.py",
+"bytes": 720,
+"sha256": "902a78910e317057a22b3643f2eefc6b112902b2dd6bc403f06f076cdab6a991"
+},
+{
+"path": "maths/qr_decomposition.py",
+"bytes": 2155,
+"sha256": "40f2689f22db86ed933464b8d18327fb037742d223ae6d45ace61715f2c57fd5"
+},
+{
+"path": "maths/quadratic_equations_complex_numbers.py",
+"bytes": 937,
+"sha256": "6778003c85de2c8aad73efb97534a01cf008601fb484fa0a96b5b7a8446bcf11"
+},
+{
+"path": "maths/radians.py",
+"bytes": 592,
+"sha256": "3ba39a229a66aaa6ff8821a9b994d542a18806a9cb9094cd12e8a83e9f150adb"
+},
+{
+"path": "maths/radix2_fft.py",
+"bytes": 6183,
+"sha256": "718fbd863f23ae27fd742a5534a02f8bae537442c4935fea75609433312877d8"
+},
+{
+"path": "maths/recursive_digit_sum.py",
+"bytes": 1769,
+"sha256": "03b7affa95c39df3dc054cf6a95e0e7a2dcbfdaf3e4fdf91d3a5c93ae602b3d2"
+},
+{
+"path": "maths/remove_digit.py",
+"bytes": 994,
+"sha256": "ecabd83f86a9ebe0f570fc9901ab10c82c0ad86cd46889d9e1dbcc8733ce2623"
+},
+{
+"path": "maths/reverse_factorial_recursive.py",
+"bytes": 1788,
+"sha256": "3c3c6d59b44271bbea9f87c9a547af02e016f041e64d33f63a41376397fa1015"
+},
+{
+"path": "maths/segmented_sieve.py",
+"bytes": 1780,
+"sha256": "0de31a37cdfc01597ccc0ec9129bdd0d424ead36cc61941f8f0c3aa2ca087a09"
+},
+{
+"path": "maths/series/alternate_harmonic_series.py",
+"bytes": 1998,
+"sha256": "671a1482359cd593a6187248e9c18eefa1a66415a2d20501477967d249d15de0"
+},
+{
+"path": "maths/series/alternating_harmonic_series.py",
+"bytes": 775,
+"sha256": "6d64200062aa9748846f1c14d6b1ef4b2abba83e95d41dfec2ff84439b460979"
+},
+{
+"path": "maths/series/arithmetic.py",
+"bytes": 2166,
+"sha256": "346f717308d769f64bd1325342942c1b7d15eea7be964e85149f58aaa92d4268"
+},
+{
+"path": "maths/series/geometric.py",
+"bytes": 2315,
+"sha256": "9a707f3bcd3d06f26b38ca8f83a0bd0b15d6ac0f315f4deccef36db5cbed4b5c"
+},
+{
+"path": "maths/series/geometric_series.py",
+"bytes": 2341,
+"sha256": "caf69e223ca1a884a69bd455fc51f82b989af6d5fed59f9a92384feeeb56a49d"
+},
+{
+"path": "maths/series/harmonic.py",
+"bytes": 2747,
+"sha256": "96d608eafbee579787e69a8c99b130e46b9ad6138bbdd46cc345f3bdcb7c472a"
+},
+{
+"path": "maths/series/harmonic_series.py",
+"bytes": 1255,
+"sha256": "630c50504da055ab74fb10ff2926eed95ffaeed88a51ec6792cac2377debd362"
+},
+{
+"path": "maths/series/hexagonal_numbers.py",
+"bytes": 1350,
+"sha256": "d59c87a55e09a8d353903b34d1a64d85e341fa6f9dce8f5011a608ed564dd70d"
+},
+{
+"path": "maths/series/logarithmic_series.py",
+"bytes": 1730,
+"sha256": "bb7fbad8350aef80e6e2037ccca4cde1561302999b32b273143538bfba4078e4"
+},
+{
+"path": "maths/series/p_series.py",
+"bytes": 1401,
+"sha256": "3e66a8e9c9268bbbb867823f5589b000e1cacd755f7ae260c70de4700eb6f9f6"
+},
+{
+"path": "maths/shoelace_area.py",
+"bytes": 1803,
+"sha256": "d92cac5961b925aa047744b611b03f9ff66c983a25a17a8cdecf4acd0fd2c4a5"
+},
+{
+"path": "maths/sieve_of_atkin.py",
+"bytes": 2996,
+"sha256": "4026fdabef552355a302daf9923260cdb8871e61dd67e3ac7709e461f3cea7e6"
+},
+{
+"path": "maths/sieve_of_eratosthenes.py",
+"bytes": 1717,
+"sha256": "2af1c1841c977005cb42cb258adde5af445794f316c3d3608f46f44e99eff8ff"
+},
+{
+"path": "maths/sigmoid.py",
+"bytes": 948,
+"sha256": "9be91f9d686df78d6a0bc7b1fb15a58ae7932f62cc7231c5109d397a8fafa4ab"
+},
+{
+"path": "maths/signum.py",
+"bytes": 1183,
+"sha256": "26f4699783f61ba190a40244a931e39d65861f15ef872e0f7473c996b47c4684"
+},
+{
+"path": "maths/simultaneous_linear_equation_solver.py",
+"bytes": 5281,
+"sha256": "9101322d353193965d889075038ef664506c86486a4c3ce5f62079ae0c4a6fdc"
+},
+{
+"path": "maths/sin.py",
+"bytes": 1404,
+"sha256": "88c56721062525f510e46ca66c3aeb74a0247cd3e6bc1e703bfe6dfb1504a63e"
+},
+{
+"path": "maths/sock_merchant.py",
+"bytes": 502,
+"sha256": "2ac1c1a62c578e37845db636bf992b656d576eb16b3f028ed74e6bb77520eea5"
+},
+{
+"path": "maths/softmax.py",
+"bytes": 4935,
+"sha256": "5ad0f04a31ccc40b632221aad477ddd545e7294e46413f8e7134b1f6fb3dd86c"
+},
+{
+"path": "maths/spearman_rank_correlation_coefficient.py",
+"bytes": 3002,
+"sha256": "5198fd64597d0ca105ad1c82ec4cc7e29bfd865aa2abd64dcedfc49bb8751573"
+},
+{
+"path": "maths/special_numbers/abundant_numbers.py",
+"bytes": 1421,
+"sha256": "8942bd19373d78dfc49041bb2e4fb70a1fb992d6287965980282cc2a153bf227"
+},
+{
+"path": "maths/special_numbers/armstrong_numbers.py",
+"bytes": 2927,
+"sha256": "07e75e0a022cefe435a53f979de4eb8e94e1b2db65568ad5bb5395561e4f0a8e"
+},
+{
+"path": "maths/special_numbers/automorphic_number.py",
+"bytes": 1576,
+"sha256": "a64d9d75999b55c1727766a958aeebe2c3464c518d33226ef7bad0e866ac53c7"
+},
+{
+"path": "maths/special_numbers/bell_numbers.py",
+"bytes": 2194,
+"sha256": "68e59360ee1a1b778db17d69c88ed157981d4d6f87a7c25914f49ac0a23356a4"
+},
+{
+"path": "maths/special_numbers/carmichael_number.py",
+"bytes": 2049,
+"sha256": "cb1571ee9218d37928b54f8bf1a06568f20d5dfb1fd6b5272ad3be118550e8b3"
+},
+{
+"path": "maths/special_numbers/catalan_number.py",
+"bytes": 1185,
+"sha256": "4d717755f195431e575392c1c9deeff3d015594b3ce8ffce2ca6d8069af171a9"
+},
+{
+"path": "maths/special_numbers/deficient_numbers.py",
+"bytes": 1441,
+"sha256": "0ac9883be5b70345c54fb58ff53fb7dc6e896fd6e7dbc045eae2cd4bfe82e045"
+},
+{
+"path": "maths/special_numbers/disarum_number.py",
+"bytes": 1329,
+"sha256": "523d9f21e4c115599b77e22c5423db06741229813ed03211a47f8213506dabdf"
+},
+{
+"path": "maths/special_numbers/evil_number.py",
+"bytes": 1628,
+"sha256": "36a482550d48bf4c0391acdff7598779a5c89986c02a1bc0ac220aeae2a3c7c0"
+},
+{
+"path": "maths/special_numbers/hamming_numbers.py",
+"bytes": 1866,
+"sha256": "926630307ebc0c79ae0bdfbde9f37af38c499df0a14ee5a5eceb3aa866fdd8a4"
+},
+{
+"path": "maths/special_numbers/happy_number.py",
+"bytes": 1416,
+"sha256": "9f2d8218de353f5cf3b3be0dc642cc6fbe9052ffffc4a5121646581575c8133f"
+},
+{
+"path": "maths/special_numbers/harshad_numbers.py",
+"bytes": 4502,
+"sha256": "609125192e76d55fb7cfa01bed936dd5e494a467da95d121b29a00bdf8338747"
+},
+{
+"path": "maths/special_numbers/hexagonal_number.py",
+"bytes": 1356,
+"sha256": "47423a82a8e93af59943d93491c30096e246a25a063737fca089d9f4194cf45e"
+},
+{
+"path": "maths/special_numbers/jacobsthal_number.py",
+"bytes": 2890,
+"sha256": "d8f1d09f467520cf02e4fbcd4f49a579cfebb873e2c84c88590d9456b0df2acc"
+},
+{
+"path": "maths/special_numbers/kaprekar_constant.py",
+"bytes": 6337,
+"sha256": "d63bedc4c0f3e85234d8f791bb5ed9b4c6a1bcb1965ff326001f0d92aa0be9e4"
+},
+{
+"path": "maths/special_numbers/kaprekar_number.py",
+"bytes": 1367,
+"sha256": "3993b3054f3066c475f7ddd463169b3e68d80455b71b6f48c64f01e42b3e4866"
+},
+{
+"path": "maths/special_numbers/krishnamurthy_number.py",
+"bytes": 1072,
+"sha256": "ea454c89e5014af4b4521a5fdf0cdfcfdf5d5569398f00fb7fc3ae2f377afaa9"
+},
+{
+"path": "maths/special_numbers/perfect_number.py",
+"bytes": 2105,
+"sha256": "6b9a651328f94b5ab17e1e0060640904ddd1777fbb04f89e8cb5fb7b0bae57f7"
+},
+{
+"path": "maths/special_numbers/polygonal_numbers.py",
+"bytes": 914,
+"sha256": "0ab08c2f54c765a964377c447c633333c99854e3b70cc06ed5a5346a1a25d3b9"
+},
+{
+"path": "maths/special_numbers/pronic_number.py",
+"bytes": 1309,
+"sha256": "da4f5559f2f27c1f627c8fc6a8ed06b5dc98a5d7d577407a02dac224a7cecaa4"
+},
+{
+"path": "maths/special_numbers/proth_number.py",
+"bytes": 3344,
+"sha256": "e3fed55f9fc123958bc9bda2767fedafbedbf33acbc859bad48c54dca96bf841"
+},
+{
+"path": "maths/special_numbers/spy_number.py",
+"bytes": 1157,
+"sha256": "0985cd86804443f017248de68cf7f53ab87190c4d747fda7a6b3ec1ac10dd453"
+},
+{
+"path": "maths/special_numbers/triangular_numbers.py",
+"bytes": 1041,
+"sha256": "75c1c7ea0fe284661c3928dceb3cdc38e0e5cc8e12790f5e4c1250613c210646"
+},
+{
+"path": "maths/special_numbers/trimorphic_number.py",
+"bytes": 1186,
+"sha256": "b587512c02ae009d1debbb9d0d2c887aa517abf43c40e9ade612b4935b50350e"
+},
+{
+"path": "maths/special_numbers/ugly_numbers.py",
+"bytes": 1352,
+"sha256": "bc6274a04a42e3fd5d8c8cc1ca128c631e1ae7ded98cb87c5cf7ea105521edda"
+},
+{
+"path": "maths/special_numbers/weird_number.py",
+"bytes": 2000,
+"sha256": "5b512dd21a96969527cddf90dabac1ef496dff4e6553063afdc16bc5ea69e540"
+},
+{
+"path": "maths/sum_of_arithmetic_series.py",
+"bytes": 1357,
+"sha256": "51211271f3c2ef8c98b31f3aad6dfdc7dafd3bace7927f202f7a1964c125c771"
+},
+{
+"path": "maths/sum_of_digits.py",
+"bytes": 1755,
+"sha256": "7137250ef6e246e088f24e58d3e0b8894b3b037ba38fd09ad6386c5706457d56"
+},
+{
+"path": "maths/sum_of_geometric_progression.py",
+"bytes": 937,
+"sha256": "b9c66a2043b7d3d5ed72fa9e2f69d2540fa4cfafcc2028be6b20680dd8264e6c"
+},
+{
+"path": "maths/sum_of_harmonic_series.py",
+"bytes": 989,
+"sha256": "3dd62e59e5353672234963cf7aabc5ab442094caad51213a58ff5dcc393790e4"
+},
+{
+"path": "maths/sumset.py",
+"bytes": 921,
+"sha256": "3390b1cb60f59cb6dde555b6feaceed530f561651ff412da0e4c91911510b853"
+},
+{
+"path": "maths/sylvester_sequence.py",
+"bytes": 1076,
+"sha256": "fd510aa147de4cee4276de848924a0f1287889b2dc9bfe87bcc223b088770072"
+},
+{
+"path": "maths/tanh.py",
+"bytes": 1132,
+"sha256": "6a3ec965607c0ded8a091058e155631f700156d6a171f98a664225a69c1b1285"
+},
+{
+"path": "maths/three_sum.py",
+"bytes": 1240,
+"sha256": "4b43aab49aebc4f47a87c48ccc488dfc54a42d663f2aa5f5f271d0cf9f87f495"
+},
+{
+"path": "maths/tonelli_shanks.py",
+"bytes": 3968,
+"sha256": "7863b9457bb20eca92b4e2def35a569b6a8df8ce949f4897e6d2e7c04418bec9"
+},
+{
+"path": "maths/trailing_zeroes.py",
+"bytes": 711,
+"sha256": "773eaf675f4a94a51a1468cc09becbf28b13d3700febae65bef10515bc579bb3"
+},
+{
+"path": "maths/trapezoidal_rule.py",
+"bytes": 2516,
+"sha256": "e7caf079a5a345b17f8723de93138f70fcdb7df8307c9dc7766cb929722e0a36"
+},
+{
+"path": "maths/triplet_sum.py",
+"bytes": 2458,
+"sha256": "8f1953b3880ac5d75ca1bdb4fa86def8f969254c0bb698879f4b6b9ea644d8c3"
+},
+{
+"path": "maths/twin_prime.py",
+"bytes": 1131,
+"sha256": "eb3928fe0c8dd2b5fe57f0553a2a98f76fbefeae1447d9acea960b77de5aa696"
+},
+{
+"path": "maths/two_pointer.py",
+"bytes": 1487,
+"sha256": "4d382a5281653fcaa7dda2b17afcf259b03302ddde8886aa8465175ab3ee9dbc"
+},
+{
+"path": "maths/two_sum.py",
+"bytes": 1103,
+"sha256": "fc9e52329506ff9ae1dcc6feec30044e3fc88288203e0f9fc6f71e051e1d3158"
+},
+{
+"path": "maths/volume.py",
+"bytes": 19305,
+"sha256": "20ce8be8f1ceface4b449d208f1ceaf9c05d7cc957eabf09c5c37a45c594f639"
+},
+{
+"path": "maths/weddles_rule.py",
+"bytes": 4424,
+"sha256": "b6f53ebea72c1c7b9c8deddcd6236d94e6ad891896e2bff9637caeba187e7165"
+},
+{
+"path": "maths/weighted_average.py",
+"bytes": 1374,
+"sha256": "4803a5b0f049e59f2f33aeb6d95d136f71e45b154405657f9cd77b98ab706bff"
+},
+{
+"path": "maths/zellers_congruence.py",
+"bytes": 4291,
+"sha256": "a541cad5744db046f88d69dc1f39a5fd740adcba065b664e9297996eec53b395"
+}
+]
+},
+{
+"repo": "TheAlgorithms/C-Plus-Plus",
+"commit": "51625c11398caaa4ebcecf14e1f4e49dc1c9088e",
+"license": "MIT",
+"category": "math",
+"extract": "text",
+"files": [
+{
+"path": "dynamic_programming/0_1_knapsack.cpp",
+"bytes": 5113,
+"sha256": "95b2756ff3a7dadba027c68f55ac9301d6b90f5e003c6ea8c3b8825615710d94"
+},
+{
+"path": "dynamic_programming/abbreviation.cpp",
+"bytes": 7836,
+"sha256": "af2d25126e7518664ec932ce42f4a70e8e285d57c8897d0fc7aa7e59ca05fd2e"
+},
+{
+"path": "dynamic_programming/armstrong_number_templated.cpp",
+"bytes": 2732,
+"sha256": "415ebe584db5e4cae4743448ccd42f0c5ca70a680b1a588a4b30ca4e7d4a34ac"
+},
+{
+"path": "dynamic_programming/bellman_ford.cpp",
+"bytes": 3073,
+"sha256": "bda73678b35f8be4a85ebba10ac6a6b4471219bd7f390d5d2d5ca8aa93e2e6c5"
+},
+{
+"path": "dynamic_programming/catalan_numbers.cpp",
+"bytes": 2479,
+"sha256": "7dadda4849d341e0b902699f5e0ea41b3f4791b5b81eb4026beb3413ee7e929c"
+},
+{
+"path": "dynamic_programming/coin_change.cpp",
+"bytes": 1265,
+"sha256": "e5011db571b67aec920e000aac83bd31ac593ea2c33f2ec63dbc27451b12d991"
+},
+{
+"path": "dynamic_programming/coin_change_topdown.cpp",
+"bytes": 2798,
+"sha256": "5c6bff4f4e31777a2c13e15410d362701afe2c2a4ab5db65d4c198e8c168e0c8"
+},
+{
+"path": "dynamic_programming/cut_rod.cpp",
+"bytes": 3859,
+"sha256": "6d29d4b5f6c0f248307750b9d17e765dbd55521b7b5f504562e27179ae6e028d"
+},
+{
+"path": "dynamic_programming/edit_distance.cpp",
+"bytes": 2310,
+"sha256": "4211c252821507021802224ec8b5fcf359d3c55e824c32dd5b8637cf0330fd6f"
+},
+{
+"path": "dynamic_programming/egg_dropping_puzzle.cpp",
+"bytes": 1250,
+"sha256": "3118afc0550c884be521a0f90486633e381dd060e2daf014f8cea21149ef7d09"
+},
+{
+"path": "dynamic_programming/fibonacci_bottom_up.cpp",
+"bytes": 395,
+"sha256": "0ba23cff7d5d938b24fbc68a40827b01b828cac18894c269fe3a51dfb405d37b"
+},
+{
+"path": "dynamic_programming/floyd_warshall.cpp",
+"bytes": 3029,
+"sha256": "684121d0f2153b9c36bed4b223ae2b742817f550925a9baba40449cc2b20791f"
+},
+{
+"path": "dynamic_programming/house_robber.cpp",
+"bytes": 3666,
+"sha256": "7885f6ddf803410d1c13c084e4a255c5e6c9e39d4ccf5baa09c4a4a396bd6ddd"
+},
+{
+"path": "dynamic_programming/kadane.cpp",
+"bytes": 2486,
+"sha256": "95e997468d9741b60ae8cbb60feb13b2a7fb3adcaa010ca1ef401b1617f0e840"
+},
+{
+"path": "dynamic_programming/longest_common_string.cpp",
+"bytes": 5380,
+"sha256": "3fbf21ae14b2035b3a39676cdbaa82455929253da38badfd8d6d10325054d01b"
+},
+{
+"path": "dynamic_programming/longest_common_subsequence.cpp",
+"bytes": 1843,
+"sha256": "9ca15fbc6da6d52bdd0e275b811813007e0579a2758481b5fb62a79053712f23"
+},
+{
+"path": "dynamic_programming/longest_increasing_subsequence.cpp",
+"bytes": 2896,
+"sha256": "9ebdf1a0cba45b28fa61cebb38e4969f9766ed49416109433223333261344304"
+},
+{
+"path": "dynamic_programming/longest_increasing_subsequence_nlogn.cpp",
+"bytes": 1337,
+"sha256": "73d1ece1d2f935766576f5534f80e5273ca818963e81ee7f641531f55fd379ff"
+},
+{
+"path": "dynamic_programming/longest_palindromic_subsequence.cpp",
+"bytes": 3125,
+"sha256": "671435ebafb801790c7df17f54984718f820493cb8bca4b0df7407bb60f7f644"
+},
+{
+"path": "dynamic_programming/matrix_chain_multiplication.cpp",
+"bytes": 1752,
+"sha256": "a3ad8973921669d206c1b7ed150a9325609d96c1c90638ab56794771dd4c6cb6"
+},
+{
+"path": "dynamic_programming/maximum_circular_subarray.cpp",
+"bytes": 2722,
+"sha256": "695ea18edf7124ea1ec8e2a00445d98df66fcab07d01f1aa5c4b5d5e6ff2559d"
+},
+{
+"path": "dynamic_programming/minimum_edit_distance.cpp",
+"bytes": 6298,
+"sha256": "c2e4c1fa84c0f840e5174bfc20506a37b1d6d77a391a0a31644fe7e060279388"
+},
+{
+"path": "dynamic_programming/palindrome_partitioning.cpp",
+"bytes": 4184,
+"sha256": "91de1e8e102cd110db3dc1df79207e0202a33f85b8fe7dcc10c25b4483b5d49f"
+},
+{
+"path": "dynamic_programming/partition_problem.cpp",
+"bytes": 4304,
+"sha256": "29352327c9ac66bfd53ce57a32831dc3fd94a4ee41e19b4a9566fa7d560d3057"
+},
+{
+"path": "dynamic_programming/searching_of_element_in_dynamic_array.cpp",
+"bytes": 2929,
+"sha256": "b8fa6137f2ab65b0b4ebfba7ea0946d42409b7881e57b0061fdb40e54906670a"
+},
+{
+"path": "dynamic_programming/subset_sum_dynamic.cpp",
+"bytes": 3927,
+"sha256": "ef125d33b0ea4b36f129076bb4c44b6ef680d23e8023b459d096e725576b1d9e"
+},
+{
+"path": "dynamic_programming/trapped_rainwater.cpp",
+"bytes": 3446,
+"sha256": "30252aacff874dd48429a90e42e9075601b25bde5a396be123f074eb1a0fa5f3"
+},
+{
+"path": "dynamic_programming/trapped_rainwater2.cpp",
+"bytes": 3924,
+"sha256": "2e0ba1c71acfa72492771035f91bf9241f39f2d8b9f70bdca74c64aa3713c1ab"
+},
+{
+"path": "dynamic_programming/tree_height.cpp",
+"bytes": 1798,
+"sha256": "5acb2ddc612396b38c606b358d8f02e5ca852dedb0cbef9dc64ee03749c311db"
+},
+{
+"path": "dynamic_programming/unbounded_0_1_knapsack.cpp",
+"bytes": 7033,
+"sha256": "1d63ce418e106ffe7b36f4c8bdb877695024633aa51a2a0c590ae480920c95a2"
+},
+{
+"path": "dynamic_programming/word_break.cpp",
+"bytes": 6429,
+"sha256": "dc318c6e2318c9daeb78b6ab5298e9b56a57eb0e9f918704fc1c6f75cd1cebe2"
+},
+{
+"path": "graph/bidirectional_dijkstra.cpp",
+"bytes": 11179,
+"sha256": "4dc3393b27db373b12e40d2db316d2f32a951eb51f879db87e8fed4efaf0307a"
+},
+{
+"path": "graph/breadth_first_search.cpp",
+"bytes": 6651,
+"sha256": "48bb57cf2441dfb2f49546cf4f15d68c62e31992f67c8028121fffda90bf7496"
+},
+{
+"path": "graph/bridge_finding_with_tarjan_algorithm.cpp",
+"bytes": 2344,
+"sha256": "9e3235098b48f6e5c4e33afb093d3e524237de558b10fcf7acd8be2993cc42e9"
+},
+{
+"path": "graph/connected_components.cpp",
+"bytes": 4093,
+"sha256": "e5f801d00d22d88f7debe3ca7113f8bc2a538e5e8f1b291d119cd90287e1cc50"
+},
+{
+"path": "graph/connected_components_with_dsu.cpp",
+"bytes": 3469,
+"sha256": "032bc0d66919a3137d10eb56ee9156c53462eb960e8c32b9cc2ca20882c61521"
+},
+{
+"path": "graph/cycle_check_directed_graph.cpp",
+"bytes": 10921,
+"sha256": "76c068e0936b7ae9c2cfdcc54c22d254ff0bb3ea657267c0697bcdbcd1af33cf"
+},
+{
+"path": "graph/depth_first_search.cpp",
+"bytes": 3414,
+"sha256": "75f67557e2b21c4b84d8c322d1bcedf941ccf056d05c037229dc9f1589f95555"
+},
+{
+"path": "graph/depth_first_search_with_stack.cpp",
+"bytes": 6460,
+"sha256": "a305eca4d652fbb12987e447f32c2b60db69de58aebba441b873b9d9850b984c"
+},
+{
+"path": "graph/dijkstra.cpp",
+"bytes": 5802,
+"sha256": "be06ae72791ef04c1c9ef4800ee3295cf1f168c80060690673ad39139b280e90"
+},
+{
+"path": "graph/hamiltons_cycle.cpp",
+"bytes": 4058,
+"sha256": "3fac0d370c54a213f9b95760f476d40b574a8421bbf238b596c19e70e6ab5544"
+},
+{
+"path": "graph/hopcroft_karp.cpp",
+"bytes": 10105,
+"sha256": "72c34706b05f3118983dbb04540e0bc6824676550276bc1a063572f5f1bd512c"
+},
+{
+"path": "graph/is_graph_bipartite.cpp",
+"bytes": 4788,
+"sha256": "fc604959d713e2af4394f38d0158d4236964857031d4d8b98142b51db7079bdd"
+},
+{
+"path": "graph/is_graph_bipartite2.cpp",
+"bytes": 4848,
+"sha256": "86f3429463d85849a742c99ce6b03f58ca51dcb5faf146cef73f24ab55579522"
+},
+{
+"path": "graph/kosaraju.cpp",
+"bytes": 4085,
+"sha256": "fdb13e58de183fe0e337918633a75b73fa6b7a92a733d41db7cf2d0b1bfd6bbd"
+},
+{
+"path": "graph/kruskal.cpp",
+"bytes": 1584,
+"sha256": "aa1bebbbfb43ad6ef9ef064a1f1e67524d6221e9ca3abb9e7fc6df1f348ccad9"
+},
+{
+"path": "graph/lowest_common_ancestor.cpp",
+"bytes": 8177,
+"sha256": "d0c34bb4dd46ec9fb09bf47cf2a1ffbd3ee66e94404c2d05a9eed028a08ede51"
+},
+{
+"path": "graph/max_flow_with_ford_fulkerson_and_edmond_karp_algo.cpp",
+"bytes": 3894,
+"sha256": "4e106604089688b64b8bd4aa63e8bbb5b6aee54158d3df47f81f8dea406b0813"
+},
+{
+"path": "graph/number_of_paths.cpp",
+"bytes": 5567,
+"sha256": "dcc913c60b7176c4945e9ae53725cb6df75cfad5d91d7c8eb72b22c049fb791e"
+},
+{
+"path": "graph/prim.cpp",
+"bytes": 1580,
+"sha256": "8dfa786b3047e9c3fe94c5c0aa3dd0e65254da58e0c9ada53966b9554f541a56"
+},
+{
+"path": "graph/topological_sort.cpp",
+"bytes": 5237,
+"sha256": "6619ca9c3566f5baaa82cb3010fc10844546d9251cfce5523240560ac8ceecdb"
+},
+{
+"path": "graph/topological_sort_by_kahns_algo.cpp",
+"bytes": 1587,
+"sha256": "f18a7ca79ed212ab16eb7f89b15f5fd71bc253ebc7af26a1eeea47dbb9c92df8"
+},
+{
+"path": "graph/travelling_salesman_problem.cpp",
+"bytes": 3669,
+"sha256": "f7600241f427fbc6fc9acd294e6b3fe56f799308ea6029bff94667545beb0a94"
+},
+{
+"path": "math/aliquot_sum.cpp",
+"bytes": 1679,
+"sha256": "aad71e4a2c48c50ddcc4d3418c5aa6d84434c504ace371092ffc064d6d995bbe"
+},
+{
+"path": "math/approximate_pi.cpp",
+"bytes": 2385,
+"sha256": "2234113ecf89162c4e0682b2f69677744abfb0b1e7be64cc46c4baee1180a2bb"
+},
+{
+"path": "math/area.cpp",
+"bytes": 10491,
+"sha256": "a969d536f6cb2ba3e8f1bc5649811d8a6f2e271e43b6c5c52e721c45a083762c"
+},
+{
+"path": "math/armstrong_number.cpp",
+"bytes": 2664,
+"sha256": "983a7864f95f4c8d7a2af046cf6f7dec0c0758d0214a862c95b59967d8bba1e6"
+},
+{
+"path": "math/binary_exponent.cpp",
+"bytes": 2020,
+"sha256": "5d2064435fb4a2d74a1fda2cfba4805d970d566ef001a84d7ab8d45fd9236df3"
+},
+{
+"path": "math/binomial_calculate.cpp",
+"bytes": 2398,
+"sha256": "cfc3f2bee83c5d1b3a86bd132485f283fdada4f82e08c2d6a69005251d7208ec"
+},
+{
+"path": "math/check_amicable_pair.cpp",
+"bytes": 2473,
+"sha256": "58b5f6ffcc10f2788451105fe68781451423cb4ffe22b900865ad3a4162b2499"
+},
+{
+"path": "math/check_factorial.cpp",
+"bytes": 1936,
+"sha256": "044940577bd21d8ac727634cb9531241d89a7dfe1573c8644a005e90f4cf47bc"
+},
+{
+"path": "math/check_prime.cpp",
+"bytes": 2735,
+"sha256": "813876dd42927020422256a37513dc4865a38f97c12b7281d73c96ea67927848"
+},
+{
+"path": "math/complex_numbers.cpp",
+"bytes": 9501,
+"sha256": "cfbdd6fe037593b7ab38cbe47953d1a3c200773df1e6309d8470983957adb00e"
+},
+{
+"path": "math/double_factorial.cpp",
+"bytes": 1957,
+"sha256": "0615c2715408071b55f1b9dceebd9eaa87085baab70d2ea8c3030949dddebafe"
+},
+{
+"path": "math/eratosthenes.cpp",
+"bytes": 3497,
+"sha256": "d1d6aedfe984e843cfff358fbdcfcbaa723a37bbbededf45e33c87a5c813be30"
+},
+{
+"path": "math/eulers_totient_function.cpp",
+"bytes": 2144,
+"sha256": "eee0ad1235b4b60a783789ef2359f4244d92ef187f0ec3faa21974f9e80278f1"
+},
+{
+"path": "math/extended_euclid_algorithm.cpp",
+"bytes": 2481,
+"sha256": "c2fbc0a3b995648baace79bb77d4f5e3d95caaf37745335ede335f696740d91b"
+},
+{
+"path": "math/factorial.cpp",
+"bytes": 1500,
+"sha256": "7397e47d04dea9b1b330dff69708eb18b917157fbbd2bf8ddd25f8e99184b648"
+},
+{
+"path": "math/factorial_memoization.cpp",
+"bytes": 1930,
+"sha256": "833e812498fdbe222ba4822b437b455a38d6b1efb201c87ac75a426b10bf7584"
+},
+{
+"path": "math/fast_power.cpp",
+"bytes": 2401,
+"sha256": "8f0c5cc08a21c729a1fb6d61cc148a681ce2e2afb5acc64b6a86c87f693e159a"
+},
+{
+"path": "math/fibonacci.cpp",
+"bytes": 1727,
+"sha256": "852faacf9ff89a44a787c6b1a9f0eed8aeafd873f8ba2a0a4531cd831b9316bc"
+},
+{
+"path": "math/fibonacci_fast.cpp",
+"bytes": 5911,
+"sha256": "a24d13eceae496a49e3519c10257be6a092e3c6925e42eba43a4dcde2ce67644"
+},
+{
+"path": "math/fibonacci_large.cpp",
+"bytes": 3129,
+"sha256": "967a63d21452548910eadf4dc9e9241e6e564b778e27d2b41ce9758d43a8cdd7"
+},
+{
+"path": "math/fibonacci_matrix_exponentiation.cpp",
+"bytes": 3604,
+"sha256": "322920de1343049869753989c1df31c11f737804e188965ab53dbcffcec70e10"
+},
+{
+"path": "math/fibonacci_sum.cpp",
+"bytes": 3821,
+"sha256": "ccda43fdbd049e8aaa43f8138999cc774b31917ede79bc9dad5a4deaadac252b"
+},
+{
+"path": "math/finding_number_of_digits_in_a_number.cpp",
+"bytes": 3337,
+"sha256": "47afe7b303f52eb64e3d14981ad448ceb46f4c0dde163cf7de3049cc3b273ca4"
+},
+{
+"path": "math/gcd_iterative_euclidean.cpp",
+"bytes": 1418,
+"sha256": "c4d893b19654138be76906c2f1c9341112c98ba63dd4f48f9bf6c828b293d106"
+},
+{
+"path": "math/gcd_of_n_numbers.cpp",
+"bytes": 3267,
+"sha256": "9047630fc12d6a34f76d7ec6c938bba8ed37fbae8ff1cbbe1614a4b79261a061"
+},
+{
+"path": "math/gcd_recursive_euclidean.cpp",
+"bytes": 1242,
+"sha256": "6436dbae624454f727a0e9982ca836a28d9ee619ce6a4663d491a0600f1514e4"
+},
+{
+"path": "math/integral_approximation.cpp",
+"bytes": 5614,
+"sha256": "9066bad4c2fa6684969e7b5e5cdf4895dfc1a6b74d8649b85b825e5e2515df39"
+},
+{
+"path": "math/integral_approximation2.cpp",
+"bytes": 7355,
+"sha256": "19d52d7bc5c5d9ef67377c1d61048ada7eac84f5ce185f802428c334fd631b35"
+},
+{
+"path": "math/inv_sqrt.cpp",
+"bytes": 3986,
+"sha256": "9377b8eda05dbfc1da8455cc8f41ae923d9150a16c0e01b583de9a6e0ffadbe5"
+},
+{
+"path": "math/iterative_factorial.cpp",
+"bytes": 3123,
+"sha256": "47a9a090869e7cdd43bd51c64e51fccea64c3135f3b314aedda4fe34794ddcd7"
+},
+{
+"path": "math/large_factorial.cpp",
+"bytes": 3388,
+"sha256": "0f32f98a5c1c818932198e0d024f9a4b806f8379ac0bbace4efa20e48cfce9ab"
+},
+{
+"path": "math/largest_power.cpp",
+"bytes": 1972,
+"sha256": "57cc4e1e20d8ee8a6b727c77e7069700d625788a19b06937164a254d3a284622"
+},
+{
+"path": "math/lcm_sum.cpp",
+"bytes": 2820,
+"sha256": "80915c1e599917365ea339cb5f744fcb8ea0a7ef7d1f5690dc4354b12db99b48"
+},
+{
+"path": "math/least_common_multiple.cpp",
+"bytes": 2304,
+"sha256": "8ce1b34d10582013677f89c68067e4ec5d3705411f66696147fb844d8a23f161"
+},
+{
+"path": "math/linear_recurrence_matrix.cpp",
+"bytes": 14774,
+"sha256": "76faf63611bb8954ba60890604c14e024ca9e6ace572419a8f24dc729548e6a4"
+},
+{
+"path": "math/magic_number.cpp",
+"bytes": 2453,
+"sha256": "4fe589d61b30779f2afdface6b3e6100187a1aa18bc6768f347bcd35126e8c3c"
+},
+{
+"path": "math/miller_rabin.cpp",
+"bytes": 5857,
+"sha256": "a0e7ae4d941a646a97d02e1d16547e852618b4f2b32416d0a0084b5a038ccefa"
+},
+{
+"path": "math/modular_division.cpp",
+"bytes": 3789,
+"sha256": "574d2310949a1c4d2d67a959ab6bc6025932c7e0f1a41b64e4892b8b4f2c2e2e"
+},
+{
+"path": "math/modular_exponentiation.cpp",
+"bytes": 2391,
+"sha256": "1cc515c106051c2c790bb4f2476d70ef1f18759e64f8b84e27c1929ac99f1b5f"
+},
+{
+"path": "math/modular_inverse_fermat_little_theorem.cpp",
+"bytes": 4200,
+"sha256": "81c2d01b52d4de19997bdf1661c02e5f1abc0af4e404381383012917f8330284"
+},
+{
+"path": "math/modular_inverse_simple.cpp",
+"bytes": 1529,
+"sha256": "33444fb2dd2ee43d5fdbef85192f9bb5e65d171edf4e256a3cabaaa367114f53"
+},
+{
+"path": "math/n_bonacci.cpp",
+"bytes": 3212,
+"sha256": "71307203d92374675ab33343f132763e0f2acf58407660abdffefe3233e376ba"
+},
+{
+"path": "math/n_choose_r.cpp",
+"bytes": 2356,
+"sha256": "3faa632bb65e7061f271fba88df2d0c9c8f1e2feabd73ac41192200f1b8ddd33"
+},
+{
+"path": "math/ncr_modulo_p.cpp",
+"bytes": 6004,
+"sha256": "173412b05c7e3e48c561d933d4d439cdaef3d98d5a4d2222118789d559b1ef6b"
+},
+{
+"path": "math/number_of_positive_divisors.cpp",
+"bytes": 2944,
+"sha256": "a22fd58f5d7e9d55cb3c1a8a6412f666452ed855fafeaeee3a375de5778223a5"
+},
+{
+"path": "math/perimeter.cpp",
+"bytes": 10202,
+"sha256": "82c45d88f930027eb14770d7d60f872fde4f1df155810131b6cf85d45299619f"
+},
+{
+"path": "math/power_for_huge_numbers.cpp",
+"bytes": 2111,
+"sha256": "114ff60540a31e10e48fd2af0ed42fc30185904514b6611543157f7229810086"
+},
+{
+"path": "math/power_of_two.cpp",
+"bytes": 2840,
+"sha256": "b011b2669c989c019adc48da0e1eb6633aac37884fa07504063d87522929457f"
+},
+{
+"path": "math/prime_factorization.cpp",
+"bytes": 1747,
+"sha256": "98bd388a87c2b3f15187fc201e2334c52d093a94124b3bb34102e92596079880"
+},
+{
+"path": "math/prime_numbers.cpp",
+"bytes": 951,
+"sha256": "b4202c8ce8519fd5094cea33d6535e96f62ab2fe7037f3aa93d9cd31ab06f096"
+},
+{
+"path": "math/primes_up_to_billion.cpp",
+"bytes": 881,
+"sha256": "59cd27b5ec98ef8fc70e4bd060b9af64400ed49f4934cbc61c3331a61ab403ca"
+},
+{
+"path": "math/quadratic_equations_complex_numbers.cpp",
+"bytes": 6373,
+"sha256": "2245a9c94112c25ef547cd0aca465da4c0ebc52271edcb01f252c224739c6448"
+},
+{
+"path": "math/realtime_stats.cpp",
+"bytes": 5498,
+"sha256": "608c7aee5581ca81a12037207ad1785bad690020b3fe44b6caab4ddb0c2c8ca3"
+},
+{
+"path": "math/sieve_of_eratosthenes.cpp",
+"bytes": 4121,
+"sha256": "2041fe31fae53c67e6d320c8e161c78faaa94e104b2685d1e988b22606161c3f"
+},
+{
+"path": "math/sqrt_double.cpp",
+"bytes": 1836,
+"sha256": "cc6643347fa82a30ad5f7f1347326704de45fc1af432061208343c8c194010ba"
+},
+{
+"path": "math/string_fibonacci.cpp",
+"bytes": 2054,
+"sha256": "da2d92313dfbb1dc2cbdada7a55c0b2cac2781a41c428fe164a2721971497d90"
+},
+{
+"path": "math/sum_of_binomial_coefficient.cpp",
+"bytes": 1875,
+"sha256": "340bef44f64bc41b0c86835d393fd4bd8e511791cec542f1829a69a9a024bcdc"
+},
+{
+"path": "math/sum_of_digits.cpp",
+"bytes": 1636,
+"sha256": "936a307a558c037ab361dd1910f21589b1cbeb5e20330097550b61c0c052b942"
+},
+{
+"path": "math/vector_cross_product.cpp",
+"bytes": 4404,
+"sha256": "f23a9d27619196b2c65996bb59da1919f2bbdc5ac764c509a70b7a51c3feef3d"
+},
+{
+"path": "math/volume.cpp",
+"bytes": 8204,
+"sha256": "56a3ebffa707608f2317bf0ddec9cd7e7a570d241ca5a8e3180650a2e8cc939f"
+}
+]
+},
+{
+"repo": "sympy/sympy",
+"commit": "b4ce69ad5d40e4e545614b6c76ca9b0be0b98f0b",
+"license": "BSD-3-Clause",
+"category": "math",
+"extract": "text",
+"files": [
+{
+"path": "doc/src/explanation/active-deprecations.md",
+"bytes": 63477,
+"sha256": "f830468dbefb9990bdf4ed1d51432e930b4badcd608df04286edcf142bc48aaf"
+},
+{
+"path": "doc/src/explanation/best-practices.md",
+"bytes": 50712,
+"sha256": "856a9c7adbafa64e5686f63246ecf7ba36f76d8cecff74ea231596f908037888"
+},
+{
+"path": "doc/src/explanation/glossary.md",
+"bytes": 39052,
+"sha256": "f8411ada6308c8668574d6bf17e4f8f9ba047e93d8d8137f6da81e8b7343d639"
+},
+{
+"path": "doc/src/explanation/gotchas.rst",
+"bytes": 26643,
+"sha256": "e408785ef122bf4bfd0efd4944c351a77bdf6bc8cbe207d62f9f01c4a73ce110"
+},
+{
+"path": "doc/src/explanation/index.rst",
+"bytes": 454,
+"sha256": "65fa071a20603aa477a9e73b529e1b06804ac275a592edc4d78dfa988ea7f33d"
+},
+{
+"path": "doc/src/explanation/solve_output.rst",
+"bytes": 5203,
+"sha256": "0b2b7ec514825491d50bc5a4663e0c2964a327a76aa9ad24c8288f6bd981a6a8"
+},
+{
+"path": "doc/src/explanation/special_topics/classification.rst",
+"bytes": 3132,
+"sha256": "ab9f90a45d17403a49c680ba5ecf2a77c66fb3bbcd1121f765530592130d7a89"
+},
+{
+"path": "doc/src/explanation/special_topics/finite_diff_derivatives.rst",
+"bytes": 12094,
+"sha256": "f5c2a790902b8cbfb75d20d90850ea3165c9067e20fd5f053fb2ff2531056791"
+},
+{
+"path": "doc/src/explanation/special_topics/index.rst",
+"bytes": 466,
+"sha256": "83f8c12682dac91087731af14c99b09ddee0bd3c6f364e783e735f5f95a64995"
+},
+{
+"path": "doc/src/tutorials/intro-tutorial/basic_operations.rst",
+"bytes": 7053,
+"sha256": "bc6f195f1bdd6ce26d86633c63785ca87ab2fb2e5ac4c0382a1cb59f08db6e54"
+},
+{
+"path": "doc/src/tutorials/intro-tutorial/calculus.rst",
+"bytes": 13410,
+"sha256": "bc0f2ce9be905011edb08316ee769d258fe21a57c2a4ae1249cda853b789b347"
+},
+{
+"path": "doc/src/tutorials/intro-tutorial/features.rst",
+"bytes": 317,
+"sha256": "db2f73f951fd2de698c166a4636aacecd69a92bce833afa16ad6975f489776c8"
+},
+{
+"path": "doc/src/tutorials/intro-tutorial/gotchas.rst",
+"bytes": 10762,
+"sha256": "34376db331a530bf3ba3f1ff46b5719f9b052d8c9ba834286f4d7b162ec4faff"
+},
+{
+"path": "doc/src/tutorials/intro-tutorial/index.rst",
+"bytes": 2053,
+"sha256": "b34516f17e9335583dbb3d33b8741be92628e0c168384ccf4395a3f5640e655c"
+},
+{
+"path": "doc/src/tutorials/intro-tutorial/intro.rst",
+"bytes": 8455,
+"sha256": "9651811bd8d26accc6e2f3e17f8ea34a638e155fa2fa3d8d0f7836c160678056"
+},
+{
+"path": "doc/src/tutorials/intro-tutorial/manipulation.rst",
+"bytes": 21349,
+"sha256": "7a3f626ee5720523fbdb56db1fa8e2602683eeb07da4fe92690d83add0b3a17b"
+},
+{
+"path": "doc/src/tutorials/intro-tutorial/matrices.rst",
+"bytes": 17910,
+"sha256": "d1a33300c23ddac1f2f0d048fe33696db3800153fa49a908a2425afa5a542260"
+},
+{
+"path": "doc/src/tutorials/intro-tutorial/next.rst",
+"bytes": 562,
+"sha256": "b4551133f364ceff83178d756ca8754a8c5a1914e65b194d2b6b0c2252e8cf43"
+},
+{
+"path": "doc/src/tutorials/intro-tutorial/preliminaries.rst",
+"bytes": 1339,
+"sha256": "013f92e2eb89a2579ea36624bbbb94f95cb15d2dc64a9363e429560ebe8897eb"
+},
+{
+"path": "doc/src/tutorials/intro-tutorial/printing.rst",
+"bytes": 7515,
+"sha256": "c470a64b55c1b1ec8964376598fe4fe3f285604ad131a5ab4c477d8bd70f6b77"
+},
+{
+"path": "doc/src/tutorials/intro-tutorial/simplification.rst",
+"bytes": 29005,
+"sha256": "4643b8935d57fecc7228a2bd283d8dbb6630c68f7687a5790b52b8b309f834ce"
+},
+{
+"path": "doc/src/tutorials/intro-tutorial/solvers.rst",
+"bytes": 7501,
+"sha256": "921b3859c6d9fc3fdf79e53bb0344c37376afd11661da07805a8a8c7280366fa"
+}
+]
+},
+{
+"repo": "rust-lang/book",
+"commit": "c976903459e37407cfa6964530ea3469957b3549",
+"license": "MIT OR Apache-2.0",
+"category": "prose",
+"extract": "text",
+"files": [
+{
+"path": "src/SUMMARY.md",
+"bytes": 7350,
+"sha256": "cf36f3d2c46320747f62e050649f2a5b9d32fcaa009605742a1908ff8d02ce61"
+},
+{
+"path": "src/appendix-01-keywords.md",
+"bytes": 5268,
+"sha256": "9178c0420eb760c7c8fc7dd3a5c6d790c133f66968a9cac90f71c743c65ed8d6"
+},
+{
+"path": "src/appendix-02-operators.md",
+"bytes": 22595,
+"sha256": "bc33afa09cd57576dacd399d348950fa5bc8a3642818c1bc05ddbc088c0c5514"
+},
+{
+"path": "src/appendix-03-derivable-traits.md",
+"bytes": 9870,
+"sha256": "5ea4664c1cda3c660cf77a247296c730f0d4e3734d702c0f02726cd690474d8e"
+},
+{
+"path": "src/appendix-04-useful-development-tools.md",
+"bytes": 5335,
+"sha256": "528432253e5d52f4bd0b08de53b634026f85ff993200639f378af9a82295408b"
+},
+{
+"path": "src/appendix-05-editions.md",
+"bytes": 3075,
+"sha256": "4f116f147d8f51119240b8aa235be830b86cf1d5f12ebca21c8ceeaa7bcfa73f"
+},
+{
+"path": "src/appendix-06-translation.md",
+"bytes": 1991,
+"sha256": "abaff80fa1c28b88d5e48518f3954b72b320135787abe542d9b7f09ac51336a2"
+},
+{
+"path": "src/appendix-07-nightly-rust.md",
+"bytes": 9050,
+"sha256": "87fcdd7cc2df1a8430a9044369e077ac60eda4a0902999542a984dc92a2ddc0c"
+},
+{
+"path": "src/ch00-00-introduction.md",
+"bytes": 10839,
+"sha256": "2eba711175d633b5c6bf2585bcb6382fef4eec2b39f18689a1a2b9134dd9d273"
+},
+{
+"path": "src/ch01-00-getting-started.md",
+"bytes": 303,
+"sha256": "152b24e7ca44a75c8b092d0c4eabce84ee82224978bf666ef627799e97f922db"
+},
+{
+"path": "src/ch01-01-installation.md",
+"bytes": 6660,
+"sha256": "5796f74894f69e71d937ef93be972815294c6047c65038981d4d155e89d890c4"
+},
+{
+"path": "src/ch01-02-hello-world.md",
+"bytes": 7690,
+"sha256": "645189892417cf5431fafb29c4e9b413db2c8cb07fb99e993efaf3c3e9d7a143"
+},
+{
+"path": "src/ch01-03-hello-cargo.md",
+"bytes": 11025,
+"sha256": "61369f359b84b646fc3773eb569a26bc18ba6edb4cf2be06a84472c7054c0e39"
+},
+{
+"path": "src/ch02-00-guessing-game-tutorial.md",
+"bytes": 40398,
+"sha256": "bf8769bd079c4b6ae75183f6e22a6b33ed82fdac17cdec52377edae56ab291f0"
+},
+{
+"path": "src/ch03-00-common-programming-concepts.md",
+"bytes": 1183,
+"sha256": "577cfc9c38aef8a921625806872f74d15d26e6457e3f7249665ea7afef29e014"
+},
+{
+"path": "src/ch03-01-variables-and-mutability.md",
+"bytes": 9435,
+"sha256": "f8e3bd09891f35846d61ec183508fcd4e88ef3450da1107cb6749eeddc815f60"
+},
+{
+"path": "src/ch03-02-data-types.md",
+"bytes": 17272,
+"sha256": "edd88c0a5be94e0b804d01121bab8d70f6732d75bfc988052d855e8b44920a90"
+},
+{
+"path": "src/ch03-03-how-functions-work.md",
+"bytes": 10772,
+"sha256": "e7e7b8a143345a7deaf64163ea8a728526fe6d6af6e42f3a5191cd682ae0f268"
+},
+{
+"path": "src/ch03-04-comments.md",
+"bytes": 1529,
+"sha256": "82b0aac1db631041ec36dc64c6eb115c2a34e0deb062464ee0ed86203b044372"
+},
+{
+"path": "src/ch03-05-control-flow.md",
+"bytes": 17064,
+"sha256": "dcf589530b27653579874f189bf572600a3061712964f525a06844642a2defb6"
+},
+{
+"path": "src/ch04-00-understanding-ownership.md",
+"bytes": 406,
+"sha256": "c928725db99b50317a78423e90e790868e7efa4ffb87c62062b71ad6f3b5e59f"
+},
+{
+"path": "src/ch04-01-what-is-ownership.md",
+"bytes": 25352,
+"sha256": "873724c6862ad0cc447becf0e818eb39a324c5d4bfa26ef721286aae1941c0ba"
+},
+{
+"path": "src/ch04-02-references-and-borrowing.md",
+"bytes": 10608,
+"sha256": "7d983eec6235630df6e85c7a5b4cfbdfc7c380c780f60774df65ba2fa1d05ca4"
+},
+{
+"path": "src/ch04-03-slices.md",
+"bytes": 13237,
+"sha256": "fb0ac90f3652f4096624bc008f2a5ade603ed1d7af078281cec7a88da66e82bb"
+},
+{
+"path": "src/ch05-00-structs.md",
+"bytes": 859,
+"sha256": "f868f22d0149966b0d0b7191ce20318bf12981275cb0e393dbcd52caaab8b173"
+},
+{
+"path": "src/ch05-01-defining-structs.md",
+"bytes": 13693,
+"sha256": "344424e680093f9fd0291e895cd1002c5645a769d3b928de541d78148b93caa7"
+},
+{
+"path": "src/ch05-02-example-structs.md",
+"bytes": 11585,
+"sha256": "bebb0dfbd5dd94bfcd19f9d2f6216fcac10a9b168eef6a07a1d753ae85512557"
+},
+{
+"path": "src/ch05-03-method-syntax.md",
+"bytes": 12204,
+"sha256": "7c99bde44d1cb2735239a441e1898be4cfd4b21ef6862978640491903624d06a"
+},
+{
+"path": "src/ch06-00-enums.md",
+"bytes": 670,
+"sha256": "efa473933293ae1d6cdca81c2efd61e9d2a602d43f4b8978b7bd145ec8e6c2c1"
+},
+{
+"path": "src/ch06-01-defining-an-enum.md",
+"bytes": 15757,
+"sha256": "d0958df229fd25f89f140896449ce69bbd6f40db8398a99e4a53635dba0438f2"
+},
+{
+"path": "src/ch06-02-match.md",
+"bytes": 12595,
+"sha256": "db9a32dfa0c24d89d74362e0bbdb9e5793a6e61fe3aa487b67897b1cb3f90899"
+},
+{
+"path": "src/ch06-03-if-let.md",
+"bytes": 6634,
+"sha256": "f6fcaea8b33c8a39aedc4209b7b8bb57a389ab8c64ff051a1793f0c0e025e1da"
+},
+{
+"path": "src/ch07-00-managing-growing-projects-with-packages-crates-and-modules.md",
+"bytes": 2970,
+"sha256": "d5dcbe4f7799c942a95051d313df3b70383a1835cff1fb71510c027c4581a242"
+},
+{
+"path": "src/ch07-01-packages-and-crates.md",
+"bytes": 3806,
+"sha256": "7141297fcc8bd0d0cb4e850b9f853574ddbb15b48a8b56c615539979c8a9e27e"
+},
+{
+"path": "src/ch07-02-defining-modules-to-control-scope-and-privacy.md",
+"bytes": 8018,
+"sha256": "9a47196bd42516d57eaa32a2813db3f89d404ef3a02f78fb465329acc9c95571"
+},
+{
+"path": "src/ch07-03-paths-for-referring-to-an-item-in-the-module-tree.md",
+"bytes": 15311,
+"sha256": "ed9bb2ccb89214a0a47050c4870105a36916c35e634ea68486e5cc669804286b"
+},
+{
+"path": "src/ch07-04-bringing-paths-into-scope-with-the-use-keyword.md",
+"bytes": 13686,
+"sha256": "0eb94c4c75fd6fc0cf8f4f13170b277888f72da4d1603a3f6094859e1de95a8f"
+},
+{
+"path": "src/ch07-05-separating-modules-into-different-files.md",
+"bytes": 6077,
+"sha256": "f71fdf4512195e4c048c6b9c89e5575fea219332099660464e1b2a279f9d5782"
+},
+{
+"path": "src/ch08-00-common-collections.md",
+"bytes": 1355,
+"sha256": "0226216f7782e55712c8c583b06280c38483c093b9b4ef501b1c95f09eb2514a"
+},
+{
+"path": "src/ch08-01-vectors.md",
+"bytes": 11646,
+"sha256": "8ded9a736f59d44aa6dc9c9121b503db8ef1d3e2eae8db5be83c04180e3d618f"
+},
+{
+"path": "src/ch08-02-strings.md",
+"bytes": 17635,
+"sha256": "c69284d04088681b53c2fd05bc87219f122414aa639d9ea68f8e2d35c7b4b2c4"
+},
+{
+"path": "src/ch08-03-hash-maps.md",
+"bytes": 11627,
+"sha256": "2588825afb8c1fa18a4ab8b4b5ba6c49976fbda23e25d304ab916576c41b63d8"
+},
+{
+"path": "src/ch09-00-error-handling.md",
+"bytes": 1378,
+"sha256": "8c5d97ecf63d50fcb053197176dc31544d19add7df3c60e61791b95659890733"
+},
+{
+"path": "src/ch09-01-unrecoverable-errors-with-panic.md",
+"bytes": 8520,
+"sha256": "edce46b44eee961106ca49be8b1ce306e400c767304e9005b8763c141a444d1d"
+},
+{
+"path": "src/ch09-02-recoverable-errors-with-result.md",
+"bytes": 26432,
+"sha256": "dab3e88d324cdde74cf96356c58a423747a5735ac6848d8d4592dc7c13637c62"
+},
+{
+"path": "src/ch09-03-to-panic-or-not-to-panic.md",
+"bytes": 13532,
+"sha256": "a3f14104d56462a27c3d2b3a0cdb19eb7aaa4176ad1d80b82b0d6d667304d54e"
+},
+{
+"path": "src/ch10-00-generics.md",
+"bytes": 5738,
+"sha256": "d020e896ebc0b986fcddcbab0511462ebb9e4ca4b6ebdb456b2993041f2614af"
+},
+{
+"path": "src/ch10-01-syntax.md",
+"bytes": 14580,
+"sha256": "c88e9d9404ce16c820b4f4f84af73f40b4eb4978020dc3a1cead90ba0ac2569a"
+},
+{
+"path": "src/ch10-02-traits.md",
+"bytes": 18682,
+"sha256": "705ae11758c687175e47104a302a9b5f694d04d683bffc28dcc61ffe9a0dc80e"
+},
+{
+"path": "src/ch10-03-lifetime-syntax.md",
+"bytes": 30935,
+"sha256": "8660fe043e6ca70645f6734f357dc61224ecd4e3454ebde7b696f89d6a0d6e91"
+},
+{
+"path": "src/ch12-00-an-io-project.md",
+"bytes": 2497,
+"sha256": "0558d29b101abf718e8944d8ac3687282579dbdc1e3626c3eb2c18f9badf1495"
+},
+{
+"path": "src/ch12-01-accepting-command-line-arguments.md",
+"bytes": 6275,
+"sha256": "79feeecffe1076f3555c8459e5bec4db9b257a0d7f471bb55fd7a2cfa3414dfc"
+},
+{
+"path": "src/ch12-02-reading-a-file.md",
+"bytes": 2372,
+"sha256": "43a390d84480ff0f5ae94b422cc07a131b97784d6a0b9943f8401a235090b39c"
+},
+{
+"path": "src/ch12-03-improving-error-handling-and-modularity.md",
+"bytes": 25414,
+"sha256": "51b686ec16b974ffef5494fbaaaf84342322f080cfe28764df78f682f13c6a9f"
+},
+{
+"path": "src/ch12-05-working-with-environment-variables.md",
+"bytes": 9541,
+"sha256": "83185725d64339fa71448b45152abf9cc2c5efb33db6aacda25de9d5b7b456b5"
+},
+{
+"path": "src/ch12-06-writing-to-stderr-instead-of-stdout.md",
+"bytes": 4451,
+"sha256": "f61a0dce702794c35688c89b09a7b5db6b91769a3d65ce1b53d45d84b2202ffb"
+},
+{
+"path": "src/ch13-00-functional-features.md",
+"bytes": 1242,
+"sha256": "13f319cc2e816545bbad17d38aa661748680f83ae67c2775fce05ee43ef541be"
+},
+{
+"path": "src/ch13-01-closures.md",
+"bytes": 20936,
+"sha256": "a20cbb0b6af2a985486d9ec88f5be83dac27fd45893983bfe600a08c5faf7b6e"
+},
+{
+"path": "src/ch13-02-iterators.md",
+"bytes": 10151,
+"sha256": "0c547a5ab78fc6692bb36c2cc183d2dd1ac140a979537acb49f59c6c509ac01e"
+},
+{
+"path": "src/ch13-03-improving-our-io-project.md",
+"bytes": 9090,
+"sha256": "0ba736d1914be507b6ab06bdd64ede35dc4d5ce57836b09c87dd84c177681cc9"
+},
+{
+"path": "src/ch13-04-performance.md",
+"bytes": 2871,
+"sha256": "200b43a32e2bef5de723b6211bb0e6b6ca01461093ccb5c277bad1954bad0de0"
+},
+{
+"path": "src/ch14-00-more-about-cargo.md",
+"bytes": 718,
+"sha256": "b65b3d97000dff979a58e111dcdab150284674c21b73d16a7d0745578be243fd"
+},
+{
+"path": "src/ch14-01-release-profiles.md",
+"bytes": 3018,
+"sha256": "89c703f79284a38445f136feede175a251d0161b1c0efb3d49aa84344af04bf0"
+},
+{
+"path": "src/ch14-02-publishing-to-crates-io.md",
+"bytes": 21548,
+"sha256": "dc30b41f9c5d8c5ae3ff2e13d193a7466709483e90ca8d4939b663e39c450a79"
+},
+{
+"path": "src/ch14-03-cargo-workspaces.md",
+"bytes": 14191,
+"sha256": "309df855d8cc7aeb6481ec604b2043992db9de371f4b0fb34fd52412cce72fcd"
+},
+{
+"path": "src/ch14-04-installing-binaries.md",
+"bytes": 2175,
+"sha256": "5e9d6e61baa315b97a51080bd2dd96acd69690c280e6cb9bc13b4e6b6af82b15"
+},
+{
+"path": "src/ch14-05-extending-cargo.md",
+"bytes": 977,
+"sha256": "1a18d238852672a56de0b521226c4a6ef21946f0a3d6bec7f0ffb11794a4232e"
+},
+{
+"path": "src/ch15-00-smart-pointers.md",
+"bytes": 2687,
+"sha256": "adf324198a3eb791ba5828cee69a201f3f2e6f8493280bfb5c897e8b50fca0f1"
+},
+{
+"path": "src/ch15-01-box.md",
+"bytes": 13269,
+"sha256": "67822be0c96dcae16057dadf4cb17d685586a8165f42134871c3e0590b5adf09"
+},
+{
+"path": "src/ch15-02-deref.md",
+"bytes": 14476,
+"sha256": "36001d087e5aeabe658ce2689fe7c286c774fc74045841d62f6cf01108d0980e"
+},
+{
+"path": "src/ch15-03-drop.md",
+"bytes": 7158,
+"sha256": "b7be9004339b812131797124d5afc0658b35197e21de39d39ba7af814ad7488c"
+},
+{
+"path": "src/ch15-04-rc.md",
+"bytes": 8911,
+"sha256": "3ef419d9f6d39ad665238bd0ead40f7ad65485e8762a8f8f64dd13d7152e5868"
+},
+{
+"path": "src/ch15-05-interior-mutability.md",
+"bytes": 18548,
+"sha256": "44b89630fd7ba91ef3916854e849623118219d900adb94ad1e13a870a3dba8ed"
+},
+{
+"path": "src/ch15-06-reference-cycles.md",
+"bytes": 16080,
+"sha256": "63e59efb318ea3cf88df11b3f87528bd221abfd25174f8a0388a445c41018e71"
+},
+{
+"path": "src/ch16-00-concurrency.md",
+"bytes": 3010,
+"sha256": "0101c582d4410d0136c4ef46195c3fa382438dc1a667cbe5d754605e2aa89fb2"
+},
+{
+"path": "src/ch16-01-threads.md",
+"bytes": 12564,
+"sha256": "84d2e46991bce433f8d50c29479e36fd0c7f62e735758c8a096ab4e1ebe58fe7"
+},
+{
+"path": "src/ch16-02-message-passing.md",
+"bytes": 11867,
+"sha256": "883ed745d87151fa820cd337420a24f59cf8391d4ce87d2ee22af3bd278e05d1"
+},
+{
+"path": "src/ch16-03-shared-state.md",
+"bytes": 12519,
+"sha256": "9aa8adf23ccf6ceaf7586b9aac35c30769bd13ebfbb8950a185d9b136104f10b"
+},
+{
+"path": "src/ch16-04-extensible-concurrency-sync-and-send.md",
+"bytes": 5153,
+"sha256": "0f8675202aba9f931af209bb9a4cce659af4686719ba54e9c9904ac6fd8264f4"
+},
+{
+"path": "src/ch17-00-async-await.md",
+"bytes": 9734,
+"sha256": "f9cd7f4b2e03b4be88231c9dd2d6d0e10a4b770dc4f3033cf3e33a6e6a69550e"
+},
+{
+"path": "src/ch17-01-futures-and-syntax.md",
+"bytes": 19958,
+"sha256": "dff0af8b0374b505748ded80c3f7656742a8d3a219a6e276ce69478e82f06633"
+},
+{
+"path": "src/ch17-02-concurrency-with-async.md",
+"bytes": 19550,
+"sha256": "c839d2eb1a7051a3719a948f4aa972577bd6e3def82e08c6d903931dcb29cad5"
+},
+{
+"path": "src/ch17-03-more-futures.md",
+"bytes": 10329,
+"sha256": "f9ab52571b5926c51076018f6b0657f75e6b14d40afac769bf79f883ec12ec4d"
+},
+{
+"path": "src/ch17-04-streams.md",
+"bytes": 5159,
+"sha256": "b494f9019a1e9a79992db4c056377995227764d2822bb8cd0f86d51ce4a08655"
+},
+{
+"path": "src/ch17-05-traits-for-async.md",
+"bytes": 27754,
+"sha256": "be42c58afa827ff8212031e08903faa4a1730116331d86b72d3d73b2ebe80ec8"
+},
+{
+"path": "src/ch17-06-futures-tasks-threads.md",
+"bytes": 5828,
+"sha256": "1d6018f020d01dc2f9d460765e995e587025029ef66c41a64b98dd61926b74cd"
+},
+{
+"path": "src/ch18-00-oop.md",
+"bytes": 1004,
+"sha256": "422a0ab9c4e755eb30c3b057632d51cd76ee3b4983239bc215ae65e9a2d850c7"
+},
+{
+"path": "src/ch18-01-what-is-oo.md",
+"bytes": 8203,
+"sha256": "09efdf84fb2fd7197a221e8bdd8df24fb7b0a25468b2c84a01a9d71e537f6526"
+},
+{
+"path": "src/ch18-02-trait-objects.md",
+"bytes": 13160,
+"sha256": "be159095c388554e8bdd41791f73f86cb4ecad440ee78f6226bbf556bff865ba"
+},
+{
+"path": "src/ch18-03-oo-design-patterns.md",
+"bytes": 28054,
+"sha256": "2f87e2bda9a748c973642b0c7f9ded2ac0467059a708aecabe7bd11e08eb305a"
+},
+{
+"path": "src/ch19-00-patterns.md",
+"bytes": 1436,
+"sha256": "6fcb23c2cc53ff1a4ea10ae3ba914a75678fa6b3cfc56645b22b1893b4fabb6d"
+},
+{
+"path": "src/ch19-01-all-the-places-for-patterns.md",
+"bytes": 11039,
+"sha256": "6d7fcf955b94ce6424d13e912688b6ba4536fb9c2cb7c5d08b8384f44d090921"
+},
+{
+"path": "src/ch19-02-refutability.md",
+"bytes": 4380,
+"sha256": "815644eaa08948e0adb23fe62c64d1359cd1f6eddbb923af294f7028f5b9e5e2"
+},
+{
+"path": "src/ch19-03-pattern-syntax.md",
+"bytes": 27808,
+"sha256": "cc8b098538391d5e5f28e66c126209262e9aaf55d12f99056950be043d748679"
+},
+{
+"path": "src/ch20-00-advanced-features.md",
+"bytes": 1178,
+"sha256": "dc250ffa5f82d92ee01e7a6bf46ac6fb7b1f71f0ae368bbb5fe88d71b1f6e5e5"
+},
+{
+"path": "src/ch20-01-unsafe-rust.md",
+"bytes": 28212,
+"sha256": "5d91b909eec72d9a9438ed2f9d6db65cfa1243e607109d4f152e0be8e2295d7b"
+},
+{
+"path": "src/ch20-02-advanced-traits.md",
+"bytes": 22062,
+"sha256": "f544ee583a8c59cfaad510536590be8723547c299c39b44a7bad22b7eb1acdea"
+},
+{
+"path": "src/ch20-03-advanced-types.md",
+"bytes": 14389,
+"sha256": "ac319cf753fedbff44163411b0ed93df81781bfe970666d5f68e5478134ca1af"
+},
+{
+"path": "src/ch20-04-advanced-functions-and-closures.md",
+"bytes": 8215,
+"sha256": "cfbbca957a9a1657c75e2d61a511643b06ffffbbb57da101ab2da6eccca97bf4"
+},
+{
+"path": "src/ch20-05-macros.md",
+"bytes": 24927,
+"sha256": "403fb3429c4c11ef118a31477aae7ce73cfcc0a2776289faac1a797c7f57f173"
+},
+{
+"path": "src/ch21-00-final-project-a-web-server.md",
+"bytes": 2123,
+"sha256": "2a0e9ef98893b80390e0c428b109ad90bc200852c6bc0151144bcdf6843f2abd"
+},
+{
+"path": "src/ch21-01-single-threaded.md",
+"bytes": 21877,
+"sha256": "899122a94a52c45f4c934e1967460a36c7803fcc1b6a933b790e610a9376f04f"
+},
+{
+"path": "src/ch21-02-multithreaded.md",
+"bytes": 33854,
+"sha256": "ea94b0a16b87464290058c5c650d4e859d3d5d796af955742068a915ee97cd14"
+},
+{
+"path": "src/ch21-03-graceful-shutdown-and-cleanup.md",
+"bytes": 10563,
+"sha256": "e4c2abaaa676697bc84f66443a4f10ee3ebd19f305e5edcda888e5872ab7ff92"
+},
+{
+"path": "src/foreword.md",
+"bytes": 3148,
+"sha256": "7e4f1d244bc9d1df7330b6aff2819ec30d27d578f2fcec748b4dca9bee53d282"
+},
+{
+"path": "src/title-page.md",
+"bytes": 1284,
+"sha256": "dee71368181be7082a1b1d658c2811c72cb14b579801f959e8397f0967035257"
+}
+]
+},
+{
+"repo": "python/cpython",
+"commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+"license": "PSF-2.0",
+"category": "prose",
+"extract": "text",
+"files": [
+{
+"path": "Doc/tutorial/appendix.rst",
+"bytes": 5680,
+"sha256": "50fd6e5509d6c21023178915984e99220f6bab75fa76c71c2674fa2f4066d046"
+},
+{
+"path": "Doc/tutorial/appetite.rst",
+"bytes": 4507,
+"sha256": "c5766ddd864601b50b54a1882f2fbec67945d421339ddea67cd545d3b0ffad55"
+},
+{
+"path": "Doc/tutorial/classes.rst",
+"bytes": 37042,
+"sha256": "fd28b82a81acda33c4997dc931ab63d5a4fea4ef65d820b579dcf2d4bf7304a4"
+},
+{
+"path": "Doc/tutorial/controlflow.rst",
+"bytes": 40828,
+"sha256": "1e589edc233e3654a8a64073e1cce668304453c1d64e163955df8e08dec73f66"
+},
+{
+"path": "Doc/tutorial/datastructures.rst",
+"bytes": 24839,
+"sha256": "f54ef650be44719660b0d5f0f53c71a4b05a691c972e0748ac2889ec06f2fb47"
+},
+{
+"path": "Doc/tutorial/errors.rst",
+"bytes": 24232,
+"sha256": "77b6fbae30c5ab25d00efd089737bde813bda9a789606f8b1cff26856dc3d711"
+},
+{
+"path": "Doc/tutorial/floatingpoint.rst",
+"bytes": 13025,
+"sha256": "8e648340d27e4ad469e40a53f8b47389d8490a7b10ea828f0bc76186c3863a55"
+},
+{
+"path": "Doc/tutorial/index.rst",
+"bytes": 2386,
+"sha256": "cbe35a0878b649eca9d05bbc27c6fa69aec607a4e8698343883f4ca27d187d69"
+},
+{
+"path": "Doc/tutorial/inputoutput.rst",
+"bytes": 20798,
+"sha256": "210f867a77f007c622ca3b268c0962fb49550adec8bedea5f7bb2926a6443795"
+},
+{
+"path": "Doc/tutorial/interactive.rst",
+"bytes": 2417,
+"sha256": "9e89a965c17c29e7ae69b7fda7b0845644f846a81d11fe4f2d04ccf8c1ddde4e"
+},
+{
+"path": "Doc/tutorial/interpreter.rst",
+"bytes": 6514,
+"sha256": "8f8d649e94b4058e2485a625cd43c0b3edfeb3c4c69e0c674dded783cd241698"
+},
+{
+"path": "Doc/tutorial/introduction.rst",
+"bytes": 18949,
+"sha256": "e9b5f55a7c57b170a7894de6aa0a5e852af83316fab028108a74c01e7cdfc146"
+},
+{
+"path": "Doc/tutorial/modules.rst",
+"bytes": 25544,
+"sha256": "5103a4f1a7571e79382299c36e77fddaffc6744c232616438f8678e123aaac03"
+},
+{
+"path": "Doc/tutorial/stdlib.rst",
+"bytes": 11436,
+"sha256": "f0f425a1346f45d5510b531295ac54c5f3c46e560712a51df7e7fafa833d0947"
+},
+{
+"path": "Doc/tutorial/stdlib2.rst",
+"bytes": 15197,
+"sha256": "b38c38bd657b4f74b3a1d4168cd93dbbc233a78c9d8d4971cbfbec4a2143e183"
+},
+{
+"path": "Doc/tutorial/venv.rst",
+"bytes": 7416,
+"sha256": "f9dac36833979e1e2885ea9bdb1975548b6ff6fca7f57bb3ba6a77810c93d7ac"
+},
+{
+"path": "Doc/tutorial/whatnow.rst",
+"bytes": 3197,
+"sha256": "f2f4243d916a0403c405cfc74f643e715af121223b771fd620ff7361cfbeff38"
+}
+]
+},
+{
+"repo": "python/python-docs-fr",
+"commit": "dda0482a5960c8ede02857231a94aa8c61be35e8",
+"license": "PSF-2.0 (translations CC0-1.0)",
+"category": "prose",
+"extract": "po",
+"files": [
+{
+"path": "tutorial/appendix.po",
+"bytes": 11481,
+"sha256": "389588b697e09e7f4baf6215d81fa28f13e4678c211a2615e1fd0fc84c987ac1"
+},
+{
+"path": "tutorial/appetite.po",
+"bytes": 11540,
+"sha256": "f5efd408a36e11d316914cf1597981ba792e43cf0caa262f03c41cbcfc0a2b47"
+},
+{
+"path": "tutorial/classes.po",
+"bytes": 74382,
+"sha256": "0066da7dfa4bed25f709a933e56a4b2a2815765c0d2d4c14cea295363b4a4650"
+},
+{
+"path": "tutorial/controlflow.po",
+"bytes": 70400,
+"sha256": "ce7085732282873aec6261d1575f33cb4ac0186e5535d41aaeae6871735a194e"
+},
+{
+"path": "tutorial/datastructures.po",
+"bytes": 40614,
+"sha256": "0066c5364ed577318bc33d66bf3db637371857425203128e5b9cc83146199326"
+},
+{
+"path": "tutorial/errors.po",
+"bytes": 35462,
+"sha256": "195f3dd167f9fe4385d0a87b72b4e76b3b0187f644dd0fa13ee6d648ce48811e"
+},
+{
+"path": "tutorial/floatingpoint.po",
+"bytes": 24859,
+"sha256": "4ae09b7e303a99bf819a0103ab5e3ddda128e101ed60cafa24568314a6901d22"
+},
+{
+"path": "tutorial/index.po",
+"bytes": 5476,
+"sha256": "7e0e708ed2d73316622610fcd1743b0bdd6a9d261a7bd08e93e2f822d45b6112"
+},
+{
+"path": "tutorial/inputoutput.po",
+"bytes": 37965,
+"sha256": "e76e9f7d649c3450929052f1afe68c5d94af6168e46727d0c36dfd13610f8527"
+},
+{
+"path": "tutorial/interactive.po",
+"bytes": 5436,
+"sha256": "4ac8438e63457fb5f88826a5e3a9e28653a365147962f7173b010089e70b7ebd"
+},
+{
+"path": "tutorial/interpreter.po",
+"bytes": 14435,
+"sha256": "f33b65b715c3180b1b93ea2aad403529aea14a720cc5c0033a75ce1ca183b3fb"
+},
+{
+"path": "tutorial/introduction.po",
+"bytes": 32644,
+"sha256": "7ed4ee67e5afe499a6da1b3271aa605c03f539e680187b9ab7a658e9d0a6ee29"
+},
+{
+"path": "tutorial/modules.po",
+"bytes": 42616,
+"sha256": "838cd5dfc49e72c72aef1c4184ca5435b0fc803032c510aa4a3c0de57e033034"
+},
+{
+"path": "tutorial/stdlib.po",
+"bytes": 16476,
+"sha256": "1bc98107a0e93fd93c8c8f97cc336c4053a640fff74c0e4c7f65782acad37b77"
+},
+{
+"path": "tutorial/stdlib2.po",
+"bytes": 21409,
+"sha256": "aa930a1eb6d0da8856e92a4f2d72519ae5b1d9639470ef4ed2362dcd2a5f493c"
+},
+{
+"path": "tutorial/venv.po",
+"bytes": 12264,
+"sha256": "e916417932f84ce7f673110ac28faa5194eb442cf42301691e49a635bea97b95"
+},
+{
+"path": "tutorial/whatnow.po",
+"bytes": 9228,
+"sha256": "66e7dd5bd4c8a55dc3514bacedbb7f52b7b98c645803315c67b84d3fbd16ac47"
+}
+]
+},
+{
+"repo": "rust-lang-ja/book-ja",
+"commit": "5092e5395bf32a65b277c3b1cc1a81ba288c7d46",
+"license": "MIT OR Apache-2.0",
+"category": "prose",
+"extract": "text",
+"files": [
+{
+"path": "src/SUMMARY.md",
+"bytes": 15824,
+"sha256": "7c7f4c9e00fcada129eaed79dbb2390fdd731e488e45ba7a9e0d4adb5156b36e"
+},
+{
+"path": "src/appendix-00.md",
+"bytes": 243,
+"sha256": "c77bfe42ba5e7875a4f191ca4b0bf9d29227b367b283db6daf727539e0f643c5"
+},
+{
+"path": "src/appendix-01-keywords.md",
+"bytes": 10773,
+"sha256": "9c5b4906d7d4ec5a9ae616b4db29843d6b1b0db6172dea70235066fed3ae184e"
+},
+{
+"path": "src/appendix-02-operators.md",
+"bytes": 25731,
+"sha256": "0ba9d665382f7b4d1eff01801c4c813eb9ff1ef31b31df671368b4988117cf6e"
+},
+{
+"path": "src/appendix-03-derivable-traits.md",
+"bytes": 21110,
+"sha256": "4bcf9b6c0ab50a1be8b8a3ba2755d6ef94a3a7de34b196c874bc2ed48273f949"
+},
+{
+"path": "src/appendix-04-useful-development-tools.md",
+"bytes": 10436,
+"sha256": "bec55093016558d34bc7fcdba5f04be0192595387fc5cede197bb31421d549e2"
+},
+{
+"path": "src/appendix-05-editions.md",
+"bytes": 8065,
+"sha256": "76c5f266dc8bfddfc0fc179be836f1b28bf4fad1b7dc5cb8772994a4d5a71d2c"
+},
+{
+"path": "src/appendix-06-translation.md",
+"bytes": 1715,
+"sha256": "747348051b44530428cae7c56277a09c96de00e6d6565055e52ee54c765c6cf8"
+},
+{
+"path": "src/appendix-07-nightly-rust.md",
+"bytes": 20584,
+"sha256": "dd08e18ab7df6f47b462bdfbfe4e42612ed1b9cb177bc0bbbc0480a31f332d44"
+},
+{
+"path": "src/ch00-00-introduction.md",
+"bytes": 24253,
+"sha256": "974b26a20b3f65d8fd1322547ad0232d41eeeaa73cc6b7ba262bf7bdd82b0589"
+},
+{
+"path": "src/ch01-00-getting-started.md",
+"bytes": 747,
+"sha256": "5fce40286cff5d6b87af356b3914bde98901a56ab12696de3e089ced62a6c30b"
+},
+{
+"path": "src/ch01-01-installation.md",
+"bytes": 13273,
+"sha256": "342724707ac5e638502b6d5a84a44aa1ad382f3d21a51a3012270bbec0b14161"
+},
+{
+"path": "src/ch01-02-hello-world.md",
+"bytes": 16477,
+"sha256": "f454712de934eda82d75b0e90ed33dc77cbf7c25b5e61421fc8621ad392fbbce"
+},
+{
+"path": "src/ch01-03-hello-cargo.md",
+"bytes": 24848,
+"sha256": "a2f802dad356856a10ea79f53ce69b8a8b9d66b2b7b04ff6c14e4cde59ecfc34"
+},
+{
+"path": "src/ch02-00-guessing-game-tutorial.md",
+"bytes": 83954,
+"sha256": "d75643de89f16dcc3da3d43f7760acc733a750934d4cd1699fa665aad86b5c73"
+},
+{
+"path": "src/ch03-00-common-programming-concepts.md",
+"bytes": 2752,
+"sha256": "defb62ca958a05828d912f38e77f243c8b302a49629771abc28e6ac70dcbb76e"
+},
+{
+"path": "src/ch03-01-variables-and-mutability.md",
+"bytes": 19921,
+"sha256": "0f6536ddd484e3f220484cd7edcdede06311df39b5e719177e26be71eb91317a"
+},
+{
+"path": "src/ch03-02-data-types.md",
+"bytes": 37424,
+"sha256": "5a8f33a6fa6ac28dd1a94d97c28ef2d93129ed15a409be46b3c234154e49584e"
+},
+{
+"path": "src/ch03-03-how-functions-work.md",
+"bytes": 22343,
+"sha256": "75a0b9fd3a7dead9cabf2c8e50e923921c3325aba6e0bab940070a7fc92c1f06"
+},
+{
+"path": "src/ch03-04-comments.md",
+"bytes": 3101,
+"sha256": "dc0e5d5fd2836be378c3981d187b06fa51b55e5795ddc7ba9abeefc77641a8b1"
+},
+{
+"path": "src/ch03-05-control-flow.md",
+"bytes": 34342,
+"sha256": "ebcbc89ba1d239ecf9cf4bdaba9fbf34bdabecdbcafcc5b56719a5598ef6f86d"
+},
+{
+"path": "src/ch04-00-understanding-ownership.md",
+"bytes": 995,
+"sha256": "03334e4202ef8474fd417f5d96c620531264c83e1d7b68d03c288b8b87996e7f"
+},
+{
+"path": "src/ch04-01-what-is-ownership.md",
+"bytes": 55023,
+"sha256": "1c66de044a5aa3a9d724140d958fd535b9b62a8aaae95229fb550db16251381b"
+},
+{
+"path": "src/ch04-02-references-and-borrowing.md",
+"bytes": 22207,
+"sha256": "79f04fb6c3f8d9eae764912898471a41f8f8000fb497d3f820c851d05c1016e7"
+},
+{
+"path": "src/ch04-03-slices.md",
+"bytes": 27678,
+"sha256": "4eb266b3c305c61c0e5a05e3788bd61e06a3b35f8acc1b8f64977912850a8b07"
+},
+{
+"path": "src/ch05-00-structs.md",
+"bytes": 1967,
+"sha256": "2808ba37efbaa152a257e858e351f1e0bcf22951cf38b90e9b5c4acdc046210f"
+},
+{
+"path": "src/ch05-01-defining-structs.md",
+"bytes": 28302,
+"sha256": "9b79fb5344fa70b3739dd1fc52fca9f78a507c89b0b0d1126767234e7bfc6962"
+},
+{
+"path": "src/ch05-02-example-structs.md",
+"bytes": 24354,
+"sha256": "a4fdfc4370c8bd4008a7829cfd1d63d27e7de5f10bb322f48620bace9c53816f"
+},
+{
+"path": "src/ch05-03-method-syntax.md",
+"bytes": 26864,
+"sha256": "f7030d58e527aa58058f6c38620d1bb0827638ed19c20e63b6774275069cb53e"
+},
+{
+"path": "src/ch06-00-enums.md",
+"bytes": 1711,
+"sha256": "06759744935729a60a512ca23b640a90910c0419a8399620be07ad25b9522300"
+},
+{
+"path": "src/ch06-01-defining-an-enum.md",
+"bytes": 34263,
+"sha256": "efc848da1bf960ea5d77bbf53ea638f7185162750115c2ced083492be951947c"
+},
+{
+"path": "src/ch06-02-match.md",
+"bytes": 26784,
+"sha256": "3e045bbe340b55095fb5e6ad1eeb5b5e364c6f39e89d2c7b80457c59e1eef64a"
+},
+{
+"path": "src/ch06-03-if-let.md",
+"bytes": 8276,
+"sha256": "006167c13e0617a2311e992cd20b7087bba1594c217ab757f2b4ed5ca048732f"
+},
+{
+"path": "src/ch07-00-managing-growing-projects-with-packages-crates-and-modules.md",
+"bytes": 7273,
+"sha256": "7902f6d84b429afcbf5518ff883b426d0918257f9561eb20b294cd3f49ea534d"
+},
+{
+"path": "src/ch07-01-packages-and-crates.md",
+"bytes": 9301,
+"sha256": "18c6004a2629d8a30d5075540274981156c84fee349f57efd7b915c28ff8d130"
+},
+{
+"path": "src/ch07-02-defining-modules-to-control-scope-and-privacy.md",
+"bytes": 18161,
+"sha256": "d8cc64ceeda2db5b3db206298fe28904227cc089d4fd0489e5bbf3098192d78e"
+},
+{
+"path": "src/ch07-03-paths-for-referring-to-an-item-in-the-module-tree.md",
+"bytes": 34679,
+"sha256": "7f9463fef97c8fc18be2c9a0289cb8d3f70db6c3e67041e8cc2344e1d2417c85"
+},
+{
+"path": "src/ch07-04-bringing-paths-into-scope-with-the-use-keyword.md",
+"bytes": 29061,
+"sha256": "b2af7d9f80ec5f248be7ee4f7c1c57185c8007a3cf1dbf04ce106ec2fb9af929"
+},
+{
+"path": "src/ch07-05-separating-modules-into-different-files.md",
+"bytes": 14119,
+"sha256": "2fdb8f7a410e7ffcc560e6c5cbc073b9c4512062d84645f99f286a706a228601"
+},
+{
+"path": "src/ch08-00-common-collections.md",
+"bytes": 3055,
+"sha256": "869ce290ff82183580f235fe191088949b535da55bc152c9a5957a5884e9a833"
+},
+{
+"path": "src/ch08-01-vectors.md",
+"bytes": 25606,
+"sha256": "5a0e214ebb9ed53e745a789ef11107b18c58782afe09214a138294ba61870ed5"
+},
+{
+"path": "src/ch08-02-strings.md",
+"bytes": 37251,
+"sha256": "817d0fd2d6f02835f9fd46e2b0e628b554ded024273e6c4497928ab9136039e9"
+},
+{
+"path": "src/ch08-03-hash-maps.md",
+"bytes": 25691,
+"sha256": "593c735859ffdcb33e8b2380e12b3dbc9ee379ae15d0d01453e7901b82928b11"
+},
+{
+"path": "src/ch09-00-error-handling.md",
+"bytes": 3234,
+"sha256": "3656aa2d04b605fdbccaccfd309e8138125e17c6505a4eb309231e558e8bbf3a"
+},
+{
+"path": "src/ch09-01-unrecoverable-errors-with-panic.md",
+"bytes": 17163,
+"sha256": "6787cc3d5f688344526a34d10e762487e8ee3f9fd2f4a0d75788da1281fbab7a"
+},
+{
+"path": "src/ch09-02-recoverable-errors-with-result.md",
+"bytes": 55489,
+"sha256": "d10974390ca26cb01ee1fc96bd34ba3d12964ae6361801c2e9ba0557a1d31c44"
+},
+{
+"path": "src/ch09-03-to-panic-or-not-to-panic.md",
+"bytes": 29852,
+"sha256": "947384d67a27af781b2a23ddcaa7454ccd064973d770a4844e3bad41f1221b80"
+},
+{
+"path": "src/ch10-00-generics.md",
+"bytes": 12847,
+"sha256": "24264c97e4d021ddd088ce574e1c961b793470a1edd20186fa56f47c06268573"
+},
+{
+"path": "src/ch10-01-syntax.md",
+"bytes": 31854,
+"sha256": "1c34bc3bc3f6662efd89da3c5f1c90ac52bdec4dafb15a006b10ba30608476ea"
+},
+{
+"path": "src/ch10-02-traits.md",
+"bytes": 39680,
+"sha256": "3480f1f537c3fd9cc55e1368aaf5d8e5d427c9619f71c98d8ae0caf0d9caf242"
+},
+{
+"path": "src/ch10-03-lifetime-syntax.md",
+"bytes": 66181,
+"sha256": "9367f64f59c1d453da5eb12e4d35f35167bdabf5da902a69b7999794ef69c104"
+},
+{
+"path": "src/ch12-00-an-io-project.md",
+"bytes": 5412,
+"sha256": "1bde2fcf203b1fa8423b76b26e65fff1178ead6f1f7b062be1cdb5cc0578d3ba"
+},
+{
+"path": "src/ch12-01-accepting-command-line-arguments.md",
+"bytes": 13779,
+"sha256": "5d3f1147c1566fcfdafd40a2911598f18eef6260ccdeec243af9c5aed1f47219"
+},
+{
+"path": "src/ch12-02-reading-a-file.md",
+"bytes": 5586,
+"sha256": "a9cec11b25f196f28f298d4911c59304bea05ddc960c094d90b0d1460636fd5e"
+},
+{
+"path": "src/ch12-03-improving-error-handling-and-modularity.md",
+"bytes": 54050,
+"sha256": "7ab077af20944f82e14e4c4124e0c3e2001493768e11fe20dc3cde703c13b3fd"
+},
+{
+"path": "src/ch12-05-working-with-environment-variables.md",
+"bytes": 20164,
+"sha256": "f87809d80f3062e75e42c6a31cfe5a1c8f07d609e4b6539ee98c71f9d15bdb40"
+},
+{
+"path": "src/ch12-06-writing-to-stderr-instead-of-stdout.md",
+"bytes": 9594,
+"sha256": "c9f24c20dca61d3ea1aadcf0e70af8b628ca61944ecb9c4211e037a6b448bc09"
+},
+{
+"path": "src/ch13-00-functional-features.md",
+"bytes": 2860,
+"sha256": "6ee7293e5b6a8df90ecb9e0e1a501a38756e4540a95967465069bb4ba590b070"
+},
+{
+"path": "src/ch13-01-closures.md",
+"bytes": 45239,
+"sha256": "66a8be2a067ce0bbd490dfd7963dfda5f21ac0cf6c85d9b7710d5463d7b76958"
+},
+{
+"path": "src/ch13-02-iterators.md",
+"bytes": 22710,
+"sha256": "726856964cf2134d96672789129acf82fbc29b2614ca3e8db38eb15281215fff"
+},
+{
+"path": "src/ch13-03-improving-our-io-project.md",
+"bytes": 17874,
+"sha256": "f0a9b64d7f7ecf4065e48321ea3328a4a39ff525572075f0ea2df78d603ab02e"
+},
+{
+"path": "src/ch13-04-performance.md",
+"bytes": 10691,
+"sha256": "515fd4848d2c7de5ee70169bf8a2b475c99cec390d43fbe1196deffd7f7fbba6"
+},
+{
+"path": "src/ch14-00-more-about-cargo.md",
+"bytes": 1665,
+"sha256": "511dad2b28488f6a633e9fe150deb2de499a3ca528a34664d65db2dbbb9b975f"
+},
+{
+"path": "src/ch14-01-release-profiles.md",
+"bytes": 6706,
+"sha256": "41bb01471642819349e046cab3268e1b817b91527c14abc7e0670489d9af1e50"
+},
+{
+"path": "src/ch14-02-publishing-to-crates-io.md",
+"bytes": 45891,
+"sha256": "cc2b863b07dd9df431ab2d3074437d11839fb6a4f9e711135699eb6f97b4e9fd"
+},
+{
+"path": "src/ch14-03-cargo-workspaces.md",
+"bytes": 24371,
+"sha256": "e5d32c37bc9be5e750a4538647fd3fee32e730f5feffcaf013e8b97766392283"
+},
+{
+"path": "src/ch14-04-installing-binaries.md",
+"bytes": 4508,
+"sha256": "40d8f554ee1795d54277f0c781211373a36f51949f10cb8147da2c26a367a2aa"
+},
+{
+"path": "src/ch14-05-extending-cargo.md",
+"bytes": 2203,
+"sha256": "fddaba7104715098f570934861ab0148b3bdb8668d1bb9340c793dff7ae67a24"
+},
+{
+"path": "src/ch15-00-smart-pointers.md",
+"bytes": 7519,
+"sha256": "9f740fa74c6b968f47eb7223c0b703a8b94ab050af3c70a7138718b78b3117dc"
+},
+{
+"path": "src/ch15-01-box.md",
+"bytes": 27724,
+"sha256": "1357c07f912c2f3686c931d3ff39d50ea5a9f04f3508d14ee69da8012aedc968"
+},
+{
+"path": "src/ch15-02-deref.md",
+"bytes": 30543,
+"sha256": "9f4c22b740bb6439d55b91f1a26c89f46c37409e15600cd9349b29bc728d95b5"
+},
+{
+"path": "src/ch15-03-drop.md",
+"bytes": 16275,
+"sha256": "50b5a9a8f7acdbbd07330b6fd8e24fc515880a728060afd12a08045517106898"
+},
+{
+"path": "src/ch15-04-rc.md",
+"bytes": 18122,
+"sha256": "039fb50d6bd3bcbd93c58457fb3f15091fc6c71b02cebd577cfe52fe9e3d6941"
+},
+{
+"path": "src/ch15-05-interior-mutability.md",
+"bytes": 39727,
+"sha256": "ef9fa2843ea568dfe07308e294d8cc7e59c006c8cc946e566448927157650b81"
+},
+{
+"path": "src/ch15-06-reference-cycles.md",
+"bytes": 34187,
+"sha256": "f0aeaf06d25304888c637a2b4ea50d23f73a75aa298f3f212b23b765d1e06a1b"
+},
+{
+"path": "src/ch16-00-concurrency.md",
+"bytes": 6758,
+"sha256": "8737348d161ca7c22f954f1e107a366de2811f17acdec6182f4faf9edd278872"
+},
+{
+"path": "src/ch16-01-threads.md",
+"bytes": 25071,
+"sha256": "9ecda4d767416fc12daf65cb8aedac4a70046089144f597187b7cca94d0b5b51"
+},
+{
+"path": "src/ch16-02-message-passing.md",
+"bytes": 25018,
+"sha256": "5cede13260dd06d786f9f83c1499b2c1dbe217b3cbb66b30d151aa97eac57853"
+},
+{
+"path": "src/ch16-03-shared-state.md",
+"bytes": 28785,
+"sha256": "171eaf30c0bdc2a5f62f088b1993c42b657a4c57a24d101525a8a9c80a864cde"
+},
+{
+"path": "src/ch16-04-extensible-concurrency-sync-and-send.md",
+"bytes": 11662,
+"sha256": "63d11110c411466b322efc997bc754e0fac0c9e6a0866bc11d2e1fefc4e180c7"
+},
+{
+"path": "src/ch17-00-oop.md",
+"bytes": 2190,
+"sha256": "7c750270c1b04d3e54b5b7881c65071f886643162bb13bc8d739f12f044c033c"
+},
+{
+"path": "src/ch17-01-what-is-oo.md",
+"bytes": 19035,
+"sha256": "058a676599d1081849632d9f976b2ec45f027953703d68f46db9c34c04dc5b15"
+},
+{
+"path": "src/ch17-02-trait-objects.md",
+"bytes": 30252,
+"sha256": "14186764dae35a34def52f191e7f6c45304841a1d4ed854d5128edbe94cde9d5"
+},
+{
+"path": "src/ch17-03-oo-design-patterns.md",
+"bytes": 59747,
+"sha256": "b5acb3d5dc83cf7b921bcdab6f7abbcc151cda398addf45616e8c42b84a16a79"
+},
+{
+"path": "src/ch18-00-patterns.md",
+"bytes": 3078,
+"sha256": "705917ac27005066b59bea5fcea24859ed0c9c10b7aa16cb23bfac17df0db322"
+},
+{
+"path": "src/ch18-01-all-the-places-for-patterns.md",
+"bytes": 22338,
+"sha256": "9cf55a7b96de4fa220863a8dc51898e3c0f199acdc60903ce3c5fdbba63d5b08"
+},
+{
+"path": "src/ch18-02-refutability.md",
+"bytes": 9437,
+"sha256": "436e6060893c3300d387bf935dbd2f74f90b33ad4aa7d1c854c991efb53110b2"
+},
+{
+"path": "src/ch18-03-pattern-syntax.md",
+"bytes": 68957,
+"sha256": "1c88a1321118e26278eebd88721f8262d8c0878571e7f4f4ffe17afc3e05af24"
+},
+{
+"path": "src/ch19-00-advanced-features.md",
+"bytes": 2660,
+"sha256": "4f58016b4c52f936df1766fdd5b7bb0d9843e8f5d265b765f992dc78c8fed235"
+},
+{
+"path": "src/ch19-01-unsafe-rust.md",
+"bytes": 48790,
+"sha256": "b29fdc1cb24ebe659f2a340a8592f5d2edb9cc04581a0e6450094ad6eb9aa888"
+},
+{
+"path": "src/ch19-03-advanced-traits.md",
+"bytes": 46277,
+"sha256": "1cde6b40ef998e6214896f3ba3656f594026ebf88e84c3a866ec13c586fe10b2"
+},
+{
+"path": "src/ch19-04-advanced-types.md",
+"bytes": 28604,
+"sha256": "28f62f473988cc280ed8399ec72081a0c83eac756635463c87f9549ffb1cb058"
+},
+{
+"path": "src/ch19-05-advanced-functions-and-closures.md",
+"bytes": 10177,
+"sha256": "a8212a7ca7ed624e27649f3f976f232e2284f9b936526d6acf0faed97c90c42e"
+},
+{
+"path": "src/ch19-06-macros.md",
+"bytes": 54672,
+"sha256": "a5c2104487b31d863842948748e26c5d2e75a0327cb8b4fda5e72b60b246e7f4"
+},
+{
+"path": "src/ch20-00-final-project-a-web-server.md",
+"bytes": 3521,
+"sha256": "7f64460dcb12d1ecaf9b6452a7d24d6f6317c825ea21ec3364b85c79120b74c6"
+},
+{
+"path": "src/ch20-01-single-threaded.md",
+"bytes": 50714,
+"sha256": "a901ca1f320a9cc5d37b9bb85d819ea482d93678d4fa28e6242fd877ecc6d2d3"
+},
+{
+"path": "src/ch20-02-multithreaded.md",
+"bytes": 85768,
+"sha256": "a84d2e8091a7074f5c4abab90e4872b0914be49b32a63324af58323683d9505e"
+},
+{
+"path": "src/ch20-03-graceful-shutdown-and-cleanup.md",
+"bytes": 33094,
+"sha256": "be8de36413662d525604090009dba5f81847f02b7038935d829755d693b3dbfe"
+},
+{
+"path": "src/foreword.md",
+"bytes": 5637,
+"sha256": "e877807eded87e460cac7b1a59fa4e02fe350a2b2b221f0036a5eab77926534c"
+},
+{
+"path": "src/title-page.md",
+"bytes": 1962,
+"sha256": "c538d311cdeaad9856a22bf7da280bd84a3982b8f4dd48e36d3ac5ef4b298455"
+}
+]
+}
+]
