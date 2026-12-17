@@ -2,21 +2,23 @@
 # DG-2 (spec 6): the routed experts of every layer and of the MTP block in edition 3 (GT1_XS gate and up,
 # GT2_XS down; Lite: GT1_XS down, except blk.0 and blk.1), from the upstream BF16 weights, with Grams tapped
 # from the stock model on the card over the 524,288 calibration ids; then the two one-file models, the
-# GT1_E128 n-gram table, and the logits of the check prompt in steps, in a pass and with MTP drafts, on the
+# n-gram table, and the logits of the check prompt in steps, in a pass and with MTP drafts, on the
 # CPU and on the card (G2's runs).
 # usage: sh tools/dg2.sh MODEL.gguf TABLE.gguf_file WORK
 # Environment: THREADS, CC, PY (python3 with numpy), REV (upstream revision, default main), GROUP (layers per
 #   tap pass, default 1; each takes about 9 GB of RAM), BATCH (positions per card pass, default 64), POLISH
 #   (sweeps, default 2), SEQ (ids per calibration sequence, default 2048), LAYERS (comma list, default every layer of MODEL with the MTP block), CPU=1 (taps on
-#   the CPU, token by token: days for 40 layers), PROMPT (ids of the check prompt, default fixtures/model.ids), UPSTREAM (a local copy of the checkpoint instead of the Hub).
+#   the CPU, token by token: days for 40 layers), PROMPT (ids of the check prompt, default fixtures/model.ids), UPSTREAM (a local copy of the checkpoint instead of the Hub),
+#   ENGRAM (the n-gram table the models ship with: gt1 GT1_E128, the default; gt2 GT2_E128; stock keeps TABLE as it is).
 #   STOP=layers ends the run after the overlays of LAYERS (a shard: tools/dg2_box.sh); collect every shard's
 #   WORK/dg2/layers/blk.L.* into one WORK/dg2/layers and run this again there to pack and check.
-# WORK may be G0's: the calibration ids, the source hash and the GT1 table are reused. A step whose output
+# WORK may be G0's: the calibration ids, the source hash and G0's GT1 or GT2 table are reused. A step whose output
 # exists is skipped, so a stopped run resumes. Writes WORK/dg2/receipt.json.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 [ $# -eq 3 ] || { echo "usage: sh tools/dg2.sh MODEL.gguf TABLE.gguf_file WORK" >&2; exit 2; }
 model=$1; table=$2; work=$3
+case ${ENGRAM:=gt1} in gt1) tt=1003 ;; gt2) tt=1004 ;; stock) tt= ;; *) echo "ENGRAM is gt1, gt2 or stock" >&2; exit 2 ;; esac
 PY=${PY:-python3}; rev=${REV:-main}; seq=${SEQ:-2048}; prompt=${PROMPT:-$here/fixtures/model.ids}; group=${GROUP:-1}; batch=${BATCH:-64}; polish=${POLISH:-2}
 mkdir -p "$work/build" "$work/dg2/layers"
 [ -f "$work/dg2/started" ] || date +%s > "$work/dg2/started"
@@ -59,12 +61,17 @@ $PY "$here/tools/quant_gt.py" layers --layers "$layers" --ids "$work/corpus/cali
     --group "$group" --lite --polish "$polish" "$@"
 [ "${STOP:-}" != layers ] || { stamp "overlays of $layers done (STOP=layers)"; exit 0; }
 # ---- the one-file models and the table ----
-gt=$work/dg2/Qwen4-35B-A3B-Datum-GT.gguf; lite=$work/dg2/Qwen4-35B-A3B-Datum-GT-Lite.gguf; tgt=$work/dg2/Qwen4-35B-A3B-engram-GT1.gguf_file
+e=$work/dg2/engram    # the runs below are kept and reused, so one WORK/dg2 holds one table choice
+[ ! -f "$e" ] || [ "$(cat "$e")" = "$ENGRAM" ] || { echo "refused: WORK/dg2 has runs with ENGRAM=$(cat "$e"); move WORK/dg2/*.txt and $e away first" >&2; exit 2; }
+echo "$ENGRAM" > "$e"
+gt=$work/dg2/Qwen4-35B-A3B-Datum-GT.gguf; lite=$work/dg2/Qwen4-35B-A3B-Datum-GT-Lite.gguf
+if [ -z "$tt" ]; then tgt=$table; else tgt=$work/dg2/Qwen4-35B-A3B-engram-$(echo "$ENGRAM" | tr a-z A-Z).gguf_file; fi
 [ -f "$gt" ] || { stamp "pack $gt"; $PY "$here/tools/quant_gt.py" pack --model "$model" --overlays "$work/dg2/layers" --out "$gt.part" --source-sha256 "$src" && mv "$gt.part" "$gt"; }
 [ -f "$lite" ] || { stamp "pack $lite"; $PY "$here/tools/quant_gt.py" pack --model "$model" --overlays "$work/dg2/layers" --lite --out "$lite.part" --source-sha256 "$src" && mv "$lite.part" "$lite"; }
 if [ ! -f "$tgt" ]; then
-    if [ -f "$work/g0/table.gt1.gguf" ]; then ln "$work/g0/table.gt1.gguf" "$tgt" 2>/dev/null || cp "$work/g0/table.gt1.gguf" "$tgt"
-    else stamp "table: convert"; $PY "$here/tools/quant_gt.py" table --model "$model" --table "$table" --out "$tgt.part" --source-sha256 "$src" && mv "$tgt.part" "$tgt"; fi
+    g=$work/g0/table.$ENGRAM.gguf
+    if [ -f "$g" ]; then ln "$g" "$tgt" 2>/dev/null || cp "$g" "$tgt"
+    else stamp "table: convert ($ENGRAM)"; $PY "$here/tools/quant_gt.py" table --type "$tt" --model "$model" --table "$table" --out "$tgt.part" --source-sha256 "$src" && mv "$tgt.part" "$tgt"; fi
 fi
 # ---- the check prompt (5 ids, 27 greedy tokens), G2's runs: steps and MTP drafts (D 3) on the CPU, a pass of 33 and MTP on the card ----
 run() {     # name, then the command; its output is WORK/dg2/NAME.txt once it succeeds
@@ -80,19 +87,19 @@ for f in "$gt" "$lite"; do
     run "$n.card-mtp3" "$out/m3" --ptx "$ptx" --ids "$prompt" --greedy 27 --mtp 3 "$f" "$tgt"
 done
 # ---- receipt ----
-for f in "$gt" "$lite" "$tgt"; do [ -f "$f.sha256" ] || sha256sum "$f" | awk '{print $1}' > "$f.sha256"; done
-$PY - "$work" "$here" "$layers" "$(( $(date +%s) - $(cat "$work/dg2/started") ))" "$(basename "$prompt")" <<'EOF'
+for f in "$gt" "$lite" "$tgt"; do h=$work/dg2/$(basename "$f").sha256; [ -f "$h" ] || sha256sum "$f" | awk '{print $1}' > "$h"; done
+$PY - "$work" "$here" "$layers" "$(( $(date +%s) - $(cat "$work/dg2/started") ))" "$(basename "$prompt")" "$tgt" "$ENGRAM" <<'EOF'
 import json, os, subprocess, sys
-work, here, layers, wall, prompt = sys.argv[1], sys.argv[2], [int(x) for x in sys.argv[3].split(",")], int(sys.argv[4]), sys.argv[5]
+work, here, layers, wall, prompt, tgt, engram = sys.argv[1], sys.argv[2], [int(x) for x in sys.argv[3].split(",")], int(sys.argv[4]), sys.argv[5], sys.argv[6], sys.argv[7]
 d = os.path.join(work, "dg2")
 def digest(p):
     if not os.path.exists(p): return None
     return next((l.split()[2] for l in open(p) if l.startswith("logits digest")), None)
 files = {}
-for n in ("Qwen4-35B-A3B-Datum-GT.gguf", "Qwen4-35B-A3B-Datum-GT-Lite.gguf", "Qwen4-35B-A3B-engram-GT1.gguf_file"):
-    p = os.path.join(d, n)
-    files[n] = dict(bytes=os.path.getsize(p), sha256=open(p + ".sha256").read().strip())
-    if n.endswith(".gguf"):
+for p in (os.path.join(d, "Qwen4-35B-A3B-Datum-GT.gguf"), os.path.join(d, "Qwen4-35B-A3B-Datum-GT-Lite.gguf"), tgt):
+    n = os.path.basename(p)
+    files[n] = dict(bytes=os.path.getsize(p), sha256=open(os.path.join(d, n + ".sha256")).read().strip())
+    if p != tgt:
         runs = {r: digest(os.path.join(d, f"{n[:-5]}.{r}.txt")) for r in ("cpu", "cpu-mtp3", "card", "card-mtp3")}
         got = {v for v in runs.values() if v}
         files[n].update(logits=runs, runs_equal=len(got) == 1)
@@ -104,7 +111,7 @@ corpus_sha = json.load(open(os.path.join(work, "corpus", "corpus.json")))["calib
 same = {(r["calibration"]["ids_sha256"], r["source_sha256"], r["upstream"], r["calibration"]["seq"], r["polish_sweeps"]) for r in L.values()}
 rep = dict(unit="DG-2", commit=subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip(),
            source_sha256=open(os.path.join(work, "source.sha256")).read().strip(),
-           corpus=corpus_sha, seconds_since_first_start=wall, files=files,
+           corpus=corpus_sha, seconds_since_first_start=wall, engram=engram, files=files,
            check_prompt=f"{prompt}, 27 greedy tokens", upstream=sorted({r["upstream"] for r in L.values()}),
            linalg=sorted({r.get("linalg", "not named") for r in L.values()}), taps=sorted({r["calibration"]["taps"] for r in L.values()}),
            layers_consistent=len(same) == 1 and next(iter(same))[0] == corpus_sha,
