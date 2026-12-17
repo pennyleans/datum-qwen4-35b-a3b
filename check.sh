@@ -164,15 +164,15 @@ if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ]; then
         # L-8b: every case of fixtures/tiny_gt.refuse is a byte patch of tiny_gt.gguf that the loader must refuse, with its reason
         n_case=0
         { sed "s#^#tiny_gt.gguf #" "$here/fixtures/tiny_gt.refuse"; sed "s#^#tiny_gt_e4.gguf #" "$here/fixtures/tiny_gt_e4.refuse"; } > "$out/refuse.cases"
-        while read -r base name off bytes want; do
+        while read -r rfile name off bytes want; do
             n_case=$((n_case + 1))
-            cp "$here/fixtures/$base" "$out/refuse.gguf"
+            cp "$here/fixtures/$rfile" "$out/refuse.gguf"
             i=0
             for v in $(echo "$bytes" | tr ',' ' '); do
                 printf "\\$(printf '%03o' "$v")" | dd of="$out/refuse.gguf" bs=1 seek=$((off + i)) conv=notrunc 2>/dev/null
                 i=$((i + 1))
             done
-            rest=$tiny; [ "$base" = tiny_gt.gguf ] || rest="$gtf $tiny"      # a table file goes in front of the experts
+            rest=$tiny; [ "$rfile" = tiny_gt.gguf ] || rest="$gtf $tiny"      # a table file goes in front of the experts
             if "$out/m2" --backend ref --threads 1 --ids "$here/fixtures/tiny.ids" "$out/refuse.gguf" $rest > /dev/null 2> "$out/refuse.err"; then
                 note FAIL "edition 3 refusal $name: the loader accepted the file"
             elif grep -Fq "$want" "$out/refuse.err"; then gt_refused=$((gt_refused + 1))
