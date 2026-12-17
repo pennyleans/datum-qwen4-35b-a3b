@@ -65,9 +65,9 @@ for l in $layers; do
     $PY "$here/tools/quant_gt.py" layers --layers "$l" --ids "$work/corpus/calib-first.ids" --model "$model" --table "$table" \
         --gtcal "$out/gtcal" --out "$work/g0" --threads "$threads" --rev "$rev" --source-sha256 "$src"
 done
-[ -f "$work/g0/table.gt1.gguf" ] || { stamp "table: convert"; $PY "$here/tools/quant_gt.py" table --model "$model" --table "$table" --out "$work/g0/table.gt1.gguf" --source-sha256 "$src"; }
+[ -f "$work/g0/table.gt1.gguf" ] || { stamp "table: convert"; $PY "$here/tools/quant_gt.py" table --model "$model" --table "$table" --out "$work/g0/table.gt1.gguf.part" --source-sha256 "$src"; mv "$work/g0/table.gt1.gguf.part" "$work/g0/table.gt1.gguf"; }
 [ "${GT2_TABLE:-0}" != 1 ] || [ -f "$work/g0/table.gt2.gguf" ] || { stamp "table as GT2_E128: convert"
-    $PY "$here/tools/quant_gt.py" table --type 1004 --model "$model" --table "$table" --out "$work/g0/table.gt2.gguf" --source-sha256 "$src"; }
+    $PY "$here/tools/quant_gt.py" table --type 1004 --model "$model" --table "$table" --out "$work/g0/table.gt2.gguf.part" --source-sha256 "$src"; mv "$work/g0/table.gt2.gguf.part" "$work/g0/table.gt2.gguf"; }
 
 # ---- scoring: logits through a pipe, never on disk ----
 vocab=$($PY -c "import sys; sys.path.insert(0, '$here/tools'); import gguf_lite as G

@@ -18,7 +18,7 @@ machines; the files it writes are pinned by SHA-256 afterwards. numpy only.
   quant_gt.py pack --model PART1.gguf --overlays DIR --out FILE [--lite] [--keep-gt2 0,1]
       One file from the stock file and the overlays: every routed expert tensor from DIR, the rest copied
       byte for byte. --lite takes down from blk.L.down1.gguf, except on the --keep-gt2 layers.
-  quant_gt.py table --model PART1.gguf --table TABLE.gguf_file --out FILE [--type 1003|1004]
+  quant_gt.py table --model PART1.gguf --table TABLE.gguf_file --out FILE [--type 1003|1004] [--threads N] [--rows N]
       The n-gram table from its Q8_0 rows: rotate each run of 64 by H_64 and round to GT1_E128 (or GT2_E128).
 
 Every overlay carries datum.gt.law_edition 3, hadamard_block 64, routed_hadamard and engram_hadamard true,
@@ -529,6 +529,15 @@ def table_blocks(tt, x):
     return C.encode(tt, d, ls.astype(np.int8), q.reshape(n, 128).astype(np.int32))
 
 
+def table_rows(job):
+    """one slice of the Q8_0 table -> its GT*_E128 bytes; rows are independent, so slices may run anywhere"""
+    path, offset, rows, r0, r1, tt = job
+    blk = np.asarray(np.memmap(path, np.uint8, "r", offset=offset, shape=(rows, 136))[r0:r1]).reshape(-1, 4, 34)
+    d = blk[:, :, :2].copy().view(np.float16).astype(np.float32)
+    q = blk[:, :, 2:].view(np.int8).astype(np.float32)
+    return table_blocks(tt, rot((q * d).reshape(-1, 128))).tobytes()
+
+
 def cmd_table(a):
     kv, ts = header(a.table)
     _, _, ds = G.read(a.table)
@@ -538,16 +547,13 @@ def cmd_table(a):
     if n != 128: raise SystemExit("refused: table rows are not 128 wide")
     tt = int(a.type)
     src = a.source_sha256 or sha256_file(a.model)
-    mm = np.memmap(a.table, np.uint8, "r", offset=t["offset"], shape=(rows, 136))
-    step = 1 << 20
+    step = a.rows
+    jobs = [(a.table, t["offset"], rows, r0, min(r0 + step, rows), tt) for r0 in range(0, rows, step)]
     def stream(f):
-        for r0 in range(0, rows, step):
-            blk = np.asarray(mm[r0:r0 + step]).reshape(-1, 4, 34)
-            d = blk[:, :, :2].copy().view(np.float16).astype(np.float32)
-            q = blk[:, :, 2:].view(np.int8).astype(np.float32)
-            x = rot((q * d).reshape(-1, 128))
-            f.write(table_blocks(tt, x).tobytes())
-            if (r0 // step) % 8 == 0: log(f"table: {min(r0 + step, rows)} of {rows} rows")
+        with concurrent.futures.ProcessPoolExecutor(a.threads) as ex:
+            for i, b in enumerate(ex.map(table_rows, jobs)):
+                f.write(b)
+                if i % 64 == 0: log(f"table: {jobs[i][4]} of {rows} rows")
     wr = G.Writer(a.out, 64); gt_keys(wr, src)
     wr.tensor("per_layer_token_embd.weight", [n, rows], tt, stream, G.nbytes(tt, [n, rows]))
     wr.close()
@@ -566,6 +572,7 @@ def main():
     t = sp.add_parser("table")
     for k in ("--model", "--table", "--out"): t.add_argument(k, required=True)
     t.add_argument("--type", default="1003", choices=["1003", "1004"]); t.add_argument("--source-sha256")
+    t.add_argument("--threads", type=int, default=os.cpu_count() or 1); t.add_argument("--rows", type=int, default=1 << 16)
     k = sp.add_parser("pack")
     for x in ("--model", "--overlays", "--out"): k.add_argument(x, required=True)
     k.add_argument("--lite", action="store_true"); k.add_argument("--keep-gt2", default="0,1"); k.add_argument("--partial", action="store_true")
