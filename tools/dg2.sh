@@ -62,6 +62,7 @@ $PY "$here/tools/quant_gt.py" layers --layers "$layers" --ids "$work/corpus/cali
 [ "${STOP:-}" != layers ] || { stamp "overlays of $layers done (STOP=layers)"; exit 0; }
 # ---- the one-file models and the table ----
 e=$work/dg2/engram    # the runs below are kept and reused, so one WORK/dg2 holds one table choice
+[ -f "$e" ] || ! ls "$work/dg2/"*.txt > /dev/null 2>&1 || echo gt1 > "$e"    # runs from before ENGRAM used GT1_E128
 [ ! -f "$e" ] || [ "$(cat "$e")" = "$ENGRAM" ] || { echo "refused: WORK/dg2 has runs with ENGRAM=$(cat "$e"); move WORK/dg2/*.txt and $e away first" >&2; exit 2; }
 echo "$ENGRAM" > "$e"
 gt=$work/dg2/Qwen4-35B-A3B-Datum-GT.gguf; lite=$work/dg2/Qwen4-35B-A3B-Datum-GT-Lite.gguf
