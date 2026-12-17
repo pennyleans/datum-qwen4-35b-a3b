@@ -283,6 +283,38 @@ DEV const u8 *iq4_run(const u8 *row, int pl, int b, int j) { return pl ? row + 8
 /* The weights of one run as eight words of signed bytes (A[c] holds elements 4c .. 4c + 3, B[c]
    elements 16 + 4c ..), the integer scales of its two halves, its offset code and its two binary32
    scales. j is the run's place in its 256 block. */
+/* Edition 3 (L-2b): the 32 trits of run j of a PT5 plane q (52 bytes, five trits a byte, weight i
+   in trit i mod 5 of byte i / 5) as base-4 digits t + 1, two bits each, element e at bits 2e. The
+   run starts at trit o = 32 j mod 5 of byte 32 j / 5 and reaches at most 7 bytes on: byte 51 is the
+   plane's last for j = 7. */
+DEV u32 pt5_b4(u32 b) {
+    u32 u = (u32)((int)(i8)(u8)b + 121), r = 0;
+    UNROLL_ALL for (int i = 0; i < 5; i++) { const u32 v = u / 3; r |= (u - 3 * v) << (2 * i); u = v; }
+    return r;
+}
+DEV u64 gt_run(const u8 *q, int j) {
+    const int p0 = 32 * j / 5, o = 32 * j - 5 * p0;
+    u64 lo = 0, hi = 0;
+    UNROLL_ALL for (int i = 0; i < 8; i++) {
+        const u64 d = pt5_b4(q[p0 + i]);
+        lo |= i < 6 ? d << (10 * i) : i == 6 ? d << 60 : 0;
+        hi |= i == 6 ? d >> 4 : i == 7 ? d << 6 : 0;
+    }
+    return o ? lo >> (2 * o) | hi << (64 - 2 * o) : lo;
+}
+/* Signed bytes v - k from bytes v >= 0 of at most 8, k = 1 or 4: no borrow crosses a byte. */
+DEV u32 minus_k(u32 x, u32 k) { return ((x | 0x80808080u) - k * 0x01010101u) ^ 0x80808080u; }
+/* The words of run j of a GT1_XS or GT2_XS block: w = t, or 3 t_hi + t_lo; the sub-block scale ls. */
+DEV void gt_words(int type, const u8 *blk, int j, u32 *A, u32 *B) {
+    const u64 lo = gt_run(blk + 12, j), hi = type == 1002 ? gt_run(blk + 64, j) : 0;
+    UNROLL_ALL for (int c = 0; c < 4; c++) {
+        u32 a = spread2((u32)(lo >> (8 * c)) & 255), b = spread2((u32)(lo >> (32 + 8 * c)) & 255);
+        if (type == 1002) {
+            a += 3 * spread2((u32)(hi >> (8 * c)) & 255); b += 3 * spread2((u32)(hi >> (32 + 8 * c)) & 255);
+            A[c] = minus_k(a, 4); B[c] = minus_k(b, 4);
+        } else { A[c] = minus_k(a, 1); B[c] = minus_k(b, 1); }
+    }
+}
 typedef float w_t;
 #define W_HALF(h) half_f(h)
 typedef struct { u32 A[4], B[4]; int sa, sb, mn; w_t dw, dmin; } run_t;
@@ -319,6 +351,11 @@ DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j
         }
         R->sa = R->sb = q4k_sc(pa, pc, j); R->mn = q4k_mn(pb, pc, j);
         R->dw = W_HALF(h & 65535); R->dmin = W_HALF(h >> 16);
+    } else if (type == 1001 || type == 1002) {          /* edition 3: s = ls * sum(w * q), the same integer as df_int_block */
+        const u8 *blk = row + (type == 1002 ? 116 : 64) * b;
+        gt_words(type, blk, j, R->A, R->B);
+        R->sa = R->sb = (int)(i8)blk[4 + j];
+        R->dw = W_HALF(rd16(blk));
     } else {                                            /* 14 */
         const u8 *blk = row + 224 * b;                  /* blocks start at multiples of 16 bytes */
         const v4u cw = *(const v4u *)(blk + 16 * j);
@@ -429,6 +466,28 @@ DEV void act32_body(int t, const df_job *jobs, int njobs, const u8 *qa, u8 *pz, 
 KERNEL k_act32(const df_job *jobs, int njobs) { act32_body(tid(), jobs, njobs, 0, 0, 0); }
 KERNEL k_act32_b(const df_job *jobs, int njobs, SLOT_ARGS) { SLOT_OPEN; act32_body(t, AT(const df_job *, jobs), njobs, 0, 0, 0); }
 
+/* Edition 3, L-5b: y = (1/8) H_64 x on each 64 elements of n, warp per 64, lane s holding elements s
+   and s + 32; the stages of df_fwht64_f32 in its order (pairs 1, 2, 4, 8, 16 apart through the warp,
+   then 32 apart in the lane), each a + b and a - b with a the lower element. y may be x: a lane
+   writes its two elements after every read of the warp. */
+DEV void fwht64_body(int t, const float *x, float *y, int n) {
+    const int w = t >> 5, s = t & 31;
+    if (64 * w >= n) return;
+    const float *xb = x + 64 * w;
+    float v0 = xb[s], v1 = xb[s + 32];
+    UNROLL_ALL for (int h = 1; h < 32; h <<= 1) {
+        WALL(a0, v0); WALL(a1, v1);
+        const float o0 = WAT(a0, v0, s ^ h), o1 = WAT(a1, v1, s ^ h);
+        v0 = s & h ? o0 - v0 : v0 + o0;
+        v1 = s & h ? o1 - v1 : v1 + o1;
+    }
+    float *yb = y + 64 * w;
+    yb[s] = (v0 + v1) * 0.125f;
+    yb[s + 32] = (v0 - v1) * 0.125f;
+}
+KERNEL k_fwht64(const float *x, float *y, int n) { fwht64_body(tid(), x, y, n); }
+KERNEL k_fwht64_b(const float *x, float *y, int n, SLOT_ARGS) { SLOT_OPEN; fwht64_body(t, AT(const float *, x), AT(float *, y), n); }
+
 /* The decoded Q8_0 scales of a row: one binary32 per 32 weights. */
 DEV const float *scale_row(const df_job *b, dptr ws, u64 row) {
     if (!ws) return (const float *)0;
@@ -438,7 +497,7 @@ DEV const float *scale_row(const df_job *b, dptr ws, u64 row) {
    two K types of 4 and 5 bits, else the type itself. A kernel for one family holds that decoder
    alone, so it needs fewer registers per thread and a multiprocessor holds more of its warps. */
 #define TYPE_OF(b, T) ((T) < 0 ? (b)->type : (T) == 12 ? ((b)->type == 13 ? 13 : 12) : (T))
-#define CODED(ty) ((ty) == 8 || (ty) == 12 || (ty) == 13 || (ty) == 14 || (ty) == 23)
+#define CODED(ty) ((ty) == 8 || (ty) == 12 || (ty) == 13 || (ty) == 14 || (ty) == 23 || (ty) == 1001 || (ty) == 1002)
 #ifdef DF_PACKED
 /* Pull a stripe's independent Q8 loads forward. The integer dots are
    independent. The eight binary32 folds stay in stripe order. */

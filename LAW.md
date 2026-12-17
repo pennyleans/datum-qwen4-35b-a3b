@@ -233,7 +233,10 @@ expert bank (DF_GT1_XS, DF_GT2_XS) or the n-gram table (DF_GT1_E128, DF_GT2_E128
 start at a multiple of 4 bytes; or a layer's gate and up are not both edition 3 or both not.
 The scan reads every edition 3 block once at load.
 
-A backend with no kernels for the edition 3 types refuses the file (the card backends, until they gain them).
+A backend with no kernels for the edition 3 types refuses the file (Metal, until it gains them). The CUDA
+backend reads GT1_XS and GT2_XS rows as stored, a run of 32 trits at a time, and forms the same integer
+s = ls * sum(w * q) as `df_int_block`; it refuses any other edition 3 product. The n-gram table rows are
+decoded and rotated on the host, as on the CPU.
 
 ## Evidence at edition 3 (`sh check.sh`)
 
@@ -244,6 +247,9 @@ A backend with no kernels for the edition 3 types refuses the file (the card bac
 | The same file with `routed_hadamard` or `engram_hadamard` false | other digests, so both rotations are on the path |
 | 12 byte patches of `tiny_gt.gguf` (`fixtures/tiny_gt.refuse`), one per refusal | each refused with its reason |
 | NEON as AArch64 code under qemu-user, gcc 13.3 at -O2: `src/m1gt.c`, and both synthetic models at 1 and 4 threads, token by token and layer by layer | the same digests (emulated arithmetic, so a check of the code, not of a chip) |
+| CUDA device kernels compiled for the CPU with the warp operations emulated (`-DDF_EMU`), `tiny_gt.gguf` in front of `tiny.gguf`, 300 positions x 8 layers, against scalar: token by token with `--fuse 0`, `5` and `7`, and layer by layer in passes of 7 and 33 positions | equal at every position and layer; logits digest `bb215928...743a86`, grid root `15b68175...1520a9`; with the GT2_E128 table, `092b9119...5f07d8` |
+| The same emulation with the rotation of h before the routed down product left out | differs at position 0, layer 0 |
+| PTX law check on `ptx/df_fwd.ptx` with the GT decode and `k_fwht64` | every float instruction is on the list and carries `.rn` |
 | Every edition 2 digest in `DIGESTS` | unchanged |
 
 ## Evidence at M1
