@@ -23,6 +23,10 @@ typedef unsigned long long u64;
 #define SLOT_ARGS int per, int nslot, u64 slab
 #define SLOT_OPEN int t = tid(), sb = t / per; if (sb >= nslot) return; t -= sb * per; const u64 so = (u64)sb * slab; (void)so
 #define AT(T, p) ((T)((u64)(p) + so))
+/* The same, warp-interleaved: warp w of the launch serves slot w mod nslot, as that slot's warp
+   w / nslot, so the slots' warps on one row of shared weights run side by side and the rows are
+   read from memory once (L1, L2) for all slots. Only for bodies with no block-wide work. */
+#define SLOT_OPEN_W int t = tid(), sb = (t >> 5) % nslot; t = (t >> 5) / nslot * 32 + (t & 31); if (t >= per) return; const u64 so = (u64)sb * slab; (void)so
 /* Tensor-core launches (kernels named _m) serve the coded products of a prefill pass, a warp per
    (16 outputs, 32 positions): `per` threads for every 32 positions. AT_I is an address of the pass's
    first slot moved to slot i. */
@@ -658,12 +662,12 @@ DEV void mv_body(int t, const df_job *jobs, int njobs, const int *pp, int deep, 
 }
 #define K_MV(name, deep, T) \
     KERNEL name(const df_job *jobs, int njobs, const int *pp) { mv_body(tid(), jobs, njobs, pp, deep, T, 0, 0); } \
-    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { SLOT_OPEN; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), deep, T, 0, 0); }
+    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { SLOT_OPEN_W; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), deep, T, 0, 0); }
 K_MV(k_mv, 0, -1) K_MV(k_mv_q8, 0, 8) K_MV(k_mv_qk, 0, 12) K_MV(k_mv_q6, 0, 14) K_MV(k_mv_iq4, 0, 23) K_MV(k_mv_gt, 0, 1001)
 /* The same with 64 terms read ahead in the F32, BF16 and Q8_0 folds: for few long rows. */
 #define K_MVD(name, T) \
     KERNEL name(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n) { mv_body(tid(), jobs, njobs, pp, 1, T, xq, n); } \
-    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, SLOT_ARGS) { SLOT_OPEN; (void)xq; (void)n; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 1, T, 0, 0); }
+    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, SLOT_ARGS) { SLOT_OPEN_W; (void)xq; (void)n; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 1, T, 0, 0); }
 K_MVD(k_mv_deep, -1) K_MVD(k_mv_q8_deep, 8)
 
 /* The jobs of a pass whose rows are held as binary32 or BF16 (no pick): warp per (DF_FR rows, DF_FP
@@ -847,10 +851,10 @@ DEV void up_mix_body(int t, const df_dev *g, const df_job *b, int T, u8 *xq) {
 }
 #define K_GJ(name, body, ...) \
     KERNEL name(const df_dev *g, const df_job *b) { body(tid(), g, b, __VA_ARGS__); } \
-    KERNEL name##_b(const df_dev *g, const df_job *b, SLOT_ARGS) { SLOT_OPEN; body(t, AT(const df_dev *, g), AT(const df_job *, b), __VA_ARGS__); }
+    KERNEL name##_b(const df_dev *g, const df_job *b, SLOT_ARGS) { SLOT_OPEN_W; body(t, AT(const df_dev *, g), AT(const df_job *, b), __VA_ARGS__); }
 #define K_UP(name, T) \
     KERNEL name(const df_dev *g, const df_job *b, u8 *xq) { up_mix_body(tid(), g, b, T, xq); } \
-    KERNEL name##_b(const df_dev *g, const df_job *b, u8 *xq, SLOT_ARGS) { SLOT_OPEN; (void)xq; up_mix_body(t, AT(const df_dev *, g), AT(const df_job *, b), T, 0); }
+    KERNEL name##_b(const df_dev *g, const df_job *b, u8 *xq, SLOT_ARGS) { SLOT_OPEN_W; (void)xq; up_mix_body(t, AT(const df_dev *, g), AT(const df_job *, b), T, 0); }
 K_UP(k_up_mix, -1) K_UP(k_up_mix_q6, 14)
 
 /* An attention block's output product, warp per element i, straight into the residual streams. */
