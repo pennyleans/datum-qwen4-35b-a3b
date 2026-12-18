@@ -552,9 +552,10 @@ DEV const float *scale_row(const df_job *b, dptr ws, u64 row) {
     return CF(ws) + row * (u64)(b->n_in / 32);
 }
 /* T is the storage family a kernel is compiled for: -1 any (the type is read from the job), 12 the
-   two K types of 4 and 5 bits, else the type itself. A kernel for one family holds that decoder
-   alone, so it needs fewer registers per thread and a multiprocessor holds more of its warps. */
-#define TYPE_OF(b, T) ((T) < 0 ? (b)->type : (T) == 12 ? ((b)->type == 13 ? 13 : 12) : (T))
+   two K types of 4 and 5 bits, 1001 GT1_XS and GT2_XS, else the type itself. A kernel for one family
+   holds that decoder alone, so it needs fewer registers per thread and a multiprocessor holds more of
+   its warps. */
+#define TYPE_OF(b, T) ((T) < 0 ? (b)->type : (T) == 12 ? ((b)->type == 13 ? 13 : 12) : (T) == 1001 ? ((b)->type == 1002 ? 1002 : 1001) : (T))
 #define CODED(ty) ((ty) == 8 || (ty) == 12 || (ty) == 13 || (ty) == 14 || (ty) == 23 || (ty) == 1001 || (ty) == 1002)
 #ifdef DF_PACKED
 /* Pull a stripe's independent Q8 loads forward. The integer dots are
@@ -658,7 +659,7 @@ DEV void mv_body(int t, const df_job *jobs, int njobs, const int *pp, int deep, 
 #define K_MV(name, deep, T) \
     KERNEL name(const df_job *jobs, int njobs, const int *pp) { mv_body(tid(), jobs, njobs, pp, deep, T, 0, 0); } \
     KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { SLOT_OPEN; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), deep, T, 0, 0); }
-K_MV(k_mv, 0, -1) K_MV(k_mv_q8, 0, 8) K_MV(k_mv_qk, 0, 12) K_MV(k_mv_q6, 0, 14) K_MV(k_mv_iq4, 0, 23)
+K_MV(k_mv, 0, -1) K_MV(k_mv_q8, 0, 8) K_MV(k_mv_qk, 0, 12) K_MV(k_mv_q6, 0, 14) K_MV(k_mv_iq4, 0, 23) K_MV(k_mv_gt, 0, 1001)
 /* The same with 64 terms read ahead in the F32, BF16 and Q8_0 folds: for few long rows. */
 #define K_MVD(name, T) \
     KERNEL name(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n) { mv_body(tid(), jobs, njobs, pp, 1, T, xq, n); } \
@@ -1356,6 +1357,8 @@ DEV void ffn_out_body(int t, const df_dev *g, const df_job *jobs, int TE, int TS
 K_GJ(k_ffn_out, ffn_out_body, -1, -1)
 /* the picked experts in a K type of 4 or 5 bits, the shared expert in Q8_0 */
 K_GJ(k_ffn_out_qk8, ffn_out_body, 12, 8)
+/* the picked experts in GT1_XS or GT2_XS (edition 3), the shared expert in Q8_0 */
+K_GJ(k_ffn_out_gt8, ffn_out_body, 1001, 8)
 
 /* ---- sparse attention (QSA) ---- */
 

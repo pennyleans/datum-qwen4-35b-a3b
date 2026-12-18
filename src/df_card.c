@@ -76,7 +76,7 @@ typedef struct { stage_t s[5]; int n; } stages_t;       /* a stage as one launch
 typedef struct {
     stage_t down[2], up[2], attn_out, ffn_exp, ffn_down, ple_in;
     stages_t attn_in, ffn_in;
-    int down_qk8;                                  /* ffn_down: experts in a 4 or 5 bit K type, the shared expert in Q8_0 */
+    int down_qk8, down_gt8;                        /* ffn_down: experts in a 4 or 5 bit K type (in GT1_XS or GT2_XS), the shared expert in Q8_0 */
     int ffn_m;                                     /* a pass can take the experts' products on the tensor cores, pairs grouped by expert */
     int rot_in, rot_mid;                           /* edition 3, L-5b: the routed experts read H_64 cur (xr) and H_64 h (in place) */
     cu_ptr L, hc_norm[2];
@@ -139,7 +139,7 @@ struct df_card {
                                                       do not depend on each other, what the group waits for and its members */
     int n_gdep, n_gbase, n_gnew, par;
     kern k_act32, k_mv, k_mv_q8, k_mv_qk, k_mv_q6, k_mv_iq4, k_mv_deep, k_mv_q8_deep, k_rms, k_out_res, k_out_res_q8, k_up_mix, k_up_mix_q6,
-         k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route, k_ffn_out, k_ffn_out_qk8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
+         k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route, k_ffn_out, k_ffn_out_qk8, k_mv_gt, k_ffn_out_gt8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
          k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64, k_act64r;
     cu_ptr xr;                  /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
     void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b;
@@ -320,7 +320,7 @@ static cu_ptr codes_of(df_card *c, cu_ptr x, int n) {
 /* ---- job tables ---- */
 
 /* The storage family a kernel can be compiled for (TYPE_OF in df_fwd.cu), or -1. */
-static int fam(int type) { return type == 13 ? 12 : type == 8 || type == 12 || type == 14 || type == 23 ? type : -1; }
+static int fam(int type) { return type == 13 ? 12 : type == 1002 ? 1001 : type == 8 || type == 12 || type == 14 || type == 23 || type == 1001 ? type : -1; }
 static df_job JB[64];
 static int nJ, rowsJ, decode_next, place_next;   /* place_next: the next job's tensor goes up place by place if it is IQ4_XS */
 /* The inputs whose codes the launches gathered so far already write (k_act32 runs once per input and
@@ -692,6 +692,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         }
         job(c, y->down_shexp, 0, Fs, E, g->g + 4 * (cu_ptr)(U * F), 0, DF_POST_NONE);
         L->down_qk8 = fam(y->down_exps->type) == 12 && y->down_shexp->type == 8;
+        L->down_gt8 = fam(y->down_exps->type) == 1001 && y->down_shexp->type == 8;
         L->ffn_down = stage(c, "ffn_down", 0);
         L->ffn_m = U > 0;
         for (int a = 0; a < U; a++) L->ffn_m &= mcoded(jobs_of(c, L->ffn_exp) + a) && mcoded(jobs_of(c, L->ffn_down) + a);
@@ -745,7 +746,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     K(k_qsa_val, BXW);
 #endif
     K(k_ple_gate, BXW);
-    if (m->gt) { K(k_fwht64, BXW); K(k_act64r, BXW); }
+    if (m->gt) { K(k_fwht64, BXW); K(k_act64r, BXW); K(k_mv_gt, BXF); K(k_ffn_out_gt8, BXF); }
 #undef K
 #undef KM
     c->k_ple_conv = kget(c, "k_ple_conv", &BXW, 1);
@@ -968,7 +969,7 @@ static void mv_only(df_card *c, stage_t s, int at_pos) {     /* at_pos: the outp
     cu_ptr jobs = at(c, s.jobs), pp = at(c, c->step + 4 * (cu_ptr)(at_pos ? DF_ST_POS : DF_ST_ZERO)), xq = 0;
     void *a[] = {&jobs, &s.n, &pp, &xq, (void *)&j->n_out};
     kern k = s.deep ? (s.fam == 8 ? c->k_mv_q8_deep : c->k_mv_deep) : s.fam == 8 ? c->k_mv_q8 : s.fam == 12 ? c->k_mv_qk : s.fam == 14 ? c->k_mv_q6 :
-             s.fam == 23 ? c->k_mv_iq4 : c->k_mv;
+             s.fam == 23 ? c->k_mv_iq4 : s.fam == 1001 ? c->k_mv_gt : c->k_mv;
     DIAG(c->tag = s.tag);
     if (s.deep && !c->nb) {     /* a few-row launch of a step: the codes of its first job's outputs too, if the next stage reads them */
         if (k.bar && !at_pos) xq = made(c, 2, j->y, j->n_out);
@@ -1263,7 +1264,8 @@ static void ffn(df_card *c, clayer *L) {
     if (!L->rot_mid) codes(c, L->ffn_down);
     else if (!act64r(c, L->ffn_down)) { fwht(c, at(c, g->g), at(c, g->g), g->g, g->n_used * g->F); codes(c, L->ffn_down); }
     DIAG(c->tag = L->ffn_down.tag);
-    kick(c, L->down_qk8 && g->F <= 512 && g->Fs <= 512 ? c->k_ffn_out_qk8 : c->k_ffn_out, (size_t)g->E * 32, o, 2);     /* k_ffn_out_qk8 takes rows of at most 16 runs */
+    const int short_rows = g->F <= 512 && g->Fs <= 512;     /* k_ffn_out_qk8 and k_ffn_out_gt8 take rows of at most 16 runs */
+    kick(c, short_rows && L->down_qk8 ? c->k_ffn_out_qk8 : short_rows && L->down_gt8 ? c->k_ffn_out_gt8 : c->k_ffn_out, (size_t)g->E * 32, o, 2);
     mark(c, P_FFN);
 }
 
