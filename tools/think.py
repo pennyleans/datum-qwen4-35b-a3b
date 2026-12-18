@@ -10,6 +10,14 @@ grades of the answers tools/think.sh draws with the L-7 sampler. Python standard
       the answer opened with <think>) and OUT/BENCH.tasks: omni-dev (60 of 600, domain-stratified), math-dev (50 of
       500, subject-stratified), gpqa-dev (50 of 198, domain-stratified, when DATA has it). --holdout writes
       omni-holdout instead (the other 540), for a run after a Mod wins on the dev slices.
+  think.py fetch-train DATA [MB]
+      The first MB (default 48) megabytes of nvidia/OpenScience OS-Q3-235B-4.jsonl (synthetic four-choice
+      science questions, CC-BY-4.0, decontaminated by its makers against GPQA, MMLU and MMLU-Pro), whole lines
+      only, as DATA/osci.jsonl; prints its SHA-256. For training a Mod, never for grading one.
+  think.py prompts DATA TOK MODEL OUT --train N
+      OUT/osci-N.ids and .tasks: N questions of osci.jsonl in the order of SHA-256(SALT, line), in the GPQA
+      prompt's layout, each with the letter its reference solution ends on. Scrub them (tools/mod_scrub.py)
+      before a trainer sees them.
   think.py judge DATA TOK MODEL OUT
       For each BENCH with answers that needs a judge (omni-*, math-*): OUT/BENCH-judge.ids, one prompt an answer,
       reasoning off, for a greedy run: TEMPERATURE=0 MAX=8 sh tools/think.sh OUT BENCH-judge MODEL [TABLE].
@@ -74,6 +82,35 @@ def fetch(data):
         print(sha(out), name)
 
 
+OSCI = "https://huggingface.co/datasets/nvidia/OpenScience/resolve/main/OS-Q3-235B-4.jsonl"
+
+
+def fetch_train(data, mb=48):
+    """a prefix of the OpenScience four-choice file by an HTTP range, cut at its last whole line"""
+    os.makedirs(data, exist_ok=True)
+    out = os.path.join(data, "osci.jsonl")
+    if not os.path.exists(out):
+        req = urllib.request.Request(OSCI, headers={"Range": f"bytes=0-{int(mb) * (1 << 20) - 1}"})
+        if hf_token(): req.add_header("Authorization", "Bearer " + hf_token())
+        with urllib.request.urlopen(req) as r: b = r.read()
+        with open(out + ".part", "wb") as f: f.write(b[: b.rfind(b"\n") + 1])
+        os.replace(out + ".part", out)
+    print(sha(out), "osci.jsonl")
+
+
+def osci_rows(data):
+    """(id, question, [A, B, C, D], letter) of each parseable line of osci.jsonl; id = the line's SHA-256"""
+    rows = []
+    for l in open(os.path.join(data, "osci.jsonl"), encoding="utf-8"):
+        if not l.strip(): continue
+        r = json.loads(l)
+        m = re.match(r"(.*?)\s*A:\s*(.*?)\s*B:\s*(.*?)\s*C:\s*(.*?)\s*D:\s*(.*?)\s*$", r.get("input", ""), re.S)
+        a = re.findall(r"\\boxed\{\s*\(?([ABCD])\)?\s*\}|[Aa]nswer(?: is)?\s*:?\s*\**\(?([ABCD])\b", r.get("output", "").split("</think>")[-1])
+        if not m or not a: continue
+        rows.append((hashlib.sha256(l.strip().encode()).hexdigest()[:16], m.group(1).strip(), [m.group(i).strip() for i in range(2, 6)], "".join(a[-1])))
+    return rows
+
+
 def readme_block(data, name):
     """the text of NAME = \"\"\" ... \"\"\" in the Omniscience README (the prompts AA publishes)"""
     text = open(os.path.join(data, "omni-README.md"), encoding="utf-8").read()
@@ -115,6 +152,9 @@ def omni_rows(data):
 def tasks(data, bench):
     """[(task line, prompt text)] of a slice; [] when its data is absent"""
     name, part = bench.split("-")
+    if name == "osci":
+        rows = sorted(osci_rows(data), key=lambda r: key(r[0]))[: int(part)]
+        return [(f"{i}\t{c}", GPQA.format(q=q, a=o[0], b=o[1], c=o[2], d=o[3])) for i, q, o, c in rows]
     if name == "omni":
         rows = omni_rows(data)
         dev, rest = cut(rows, lambda r: r["question_id"], lambda r: r["domain"], lambda r: r["topic"], SLICE["omni"])
@@ -166,11 +206,11 @@ def layout(tool, model, effort):
     return head.decode().split(), tail.decode().split()
 
 
-def prompts(data, tool, model, out, effort="high", holdout=False):
+def prompts(data, tool, model, out, effort="high", holdout=False, train=0):
     if effort not in ("xhigh", "high", "low"): raise SystemExit("refused: --effort is xhigh, high or low (thinking on)")
     os.makedirs(out, exist_ok=True)
     head, tail = layout(tool, model, effort)
-    for bench in (["omni-holdout"] if holdout else ["omni-dev", "math-dev", "gpqa-dev"]):
+    for bench in ([f"osci-{train}"] if train else ["omni-holdout"] if holdout else ["omni-dev", "math-dev", "gpqa-dev"]):
         ts = tasks(data, bench)
         if ts: write_prompts(tool, model, out, bench, ts, head, tail)
         else: print(f"{bench}: no data (fetch it first; GPQA is gated)")
@@ -200,7 +240,7 @@ class Answers:
 
 def benches(out, suffix=".answers"):
     return sorted(f[: -len(suffix)] for f in os.listdir(out) if f.endswith(suffix) and not f[: -len(suffix)].endswith("-judge")
-                  and f[: -len(suffix)].split("-")[0] in ("omni", "math", "gpqa"))
+                  and f[: -len(suffix)].split("-")[0] in ("omni", "math", "gpqa", "osci"))
 
 
 def final(text):
@@ -225,7 +265,7 @@ def judge(data, tool, model, out):
     A = Answers(tool, model)
     head, tail = layout(tool, model, "off")
     for bench in benches(out):
-        if bench.startswith("gpqa"): continue
+        if bench.startswith(("gpqa", "osci")): continue
         with open(os.path.join(out, bench + ".tasks")) as f: ts = [l.rstrip("\n") for l in f if l.strip()]
         rows, g = A.read(out, bench, len(ts)), gold(data, bench)
         if bench.startswith("omni"):
@@ -242,7 +282,7 @@ def grade(data, tool, model, out):
         with open(os.path.join(out, bench + ".tasks")) as f: ts = [l.rstrip("\n") for l in f if l.strip()]
         rows = A.read(out, bench, len(ts))
         tot = {}
-        if bench.startswith("gpqa"):
+        if bench.startswith(("gpqa", "osci")):
             for t, r in zip(ts, rows):
                 m = re.findall(r"Answer\s*:\s*\$?\(?([ABCD])\b", r["answer"])
                 r.update(task=t.split("\t")[0], grade="correct" if m and m[-1] == t.split("\t")[1] else "incorrect")
@@ -281,9 +321,11 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     flags = {x for x in a if x == "--holdout"}
     eff = a[a.index("--effort") + 1] if "--effort" in a else "high"
-    pos = [x for i, x in enumerate(a) if not x.startswith("--") and (i == 0 or a[i - 1] != "--effort")]
+    train = int(a[a.index("--train") + 1]) if "--train" in a else 0
+    pos = [x for i, x in enumerate(a) if not x.startswith("--") and (i == 0 or a[i - 1] not in ("--effort", "--train"))]
     if pos[:1] == ["fetch"] and len(pos) == 2: fetch(pos[1])
-    elif pos[:1] == ["prompts"] and len(pos) == 5: prompts(*pos[1:], effort=eff, holdout="--holdout" in flags)
+    elif pos[:1] == ["fetch-train"] and len(pos) in (2, 3): fetch_train(*pos[1:])
+    elif pos[:1] == ["prompts"] and len(pos) == 5: prompts(*pos[1:], effort=eff, holdout="--holdout" in flags, train=train)
     elif pos[:1] == ["judge"] and len(pos) == 5: judge(*pos[1:])
     elif pos[:1] == ["grade"] and len(pos) == 5: grade(*pos[1:])
     else: raise SystemExit(__doc__)

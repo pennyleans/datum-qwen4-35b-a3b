@@ -16,6 +16,14 @@ and the output matrix (GRAPH.md "Trunk").
       Compares those logits with Datum's (m2 or m3 --logits over the same positions, R the row of each
       record in it, default all): largest difference, mean difference, top-1 agreement.
 
+  train_think.py plan --tok BUILD/tok --model MODEL --out DIR [--random R] OUT BENCH...
+      The points to train at, from thinking-on answers of training slices (think.py prompts --train, never an
+      evaluation's slice): DIR/plan.ids (prompt and answer, one a line), plan.at (the positions to tap) and
+      plan.kinds. A paragraph break inside the thinking (a piece of two or more newlines) of a correct
+      answer, after the thinking has named the answer it ends on, and followed by a doubt (Wait, But, Hmm,
+      Let me double-check ...) is a close point; a break before the thinking names its answer is a keep
+      point, as are R random thinking positions an answer (default 24). DIR/plan.json counts them and the
+      think ids a close at the first close point would have saved.
   train_think.py train --gtcal BUILD/gtcal --taps FILE --kinds FILE --close ID --out DIR [--experts K]
                       [--steps N] [--lr X] [--alpha A] [--close-weight W] [--name NAME] [--base-sha HEX] SET...
       KINDS gives, per line of the tap file, one kind a record: 0 keep the base's next-token distribution
@@ -29,7 +37,7 @@ and the output matrix (GRAPH.md "Trunk").
 SET: the model's files in Datum's order (GT1 then its n-gram table; the tiny fixtures: tiny_gt.gguf tiny.gguf).
 Weights come through gtcal decode (any type Datum reads) and, for the routed banks, their GT fields as stored
 (rotated by H_64 when the base has datum.gt.routed_hadamard)."""
-import argparse, os, subprocess, sys, time
+import argparse, json, os, re, subprocess, sys, time
 import numpy as np
 import torch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -232,6 +240,61 @@ def kinds(path, recs):
     return K
 
 
+DOUBT = re.compile(r"\s*(Wait|But\b|Hmm|Actually|Alternatively|However|Hold on|Let me (double|re|check|verify|make sure|confirm|think again)|To be (sure|thorough|safe)|Double-check|Just to)")
+
+
+def named(text, L):
+    """the thinking has named letter L as its answer"""
+    L = re.escape(L)
+    return bool(re.search(r"answer\s*(is|would be|should be|must be|:)\s*(option\s*)?\**\(?" + L + r"\)?\b", text, re.I) or
+                re.search(r"\b(option|choice)\s*\(?" + L + r"\)?\s*(is|seems|looks)\s*(the\s*)?(correct|right|best)", text, re.I) or
+                re.search(r"\bso\s*(it'?s\s*|the\s*answer\s*is\s*)?\(?" + L + r"\)\s*[.\n]", text, re.I))
+
+
+def cmd_plan(a):
+    import random
+    import think as TH
+    A = TH.Answers(a.tok, a.model)
+    brk = {i for i, p in enumerate(A.pieces) if p.strip(b"\n") == b"" and p.count(b"\n") >= 2}
+    os.makedirs(a.out, exist_ok=True)
+    rng = random.Random(0)
+    lines, ats, kds, st = [], [], [], dict(answers=0, correct=0, with_close=0, close=0, keep=0, saved_ids=0, think_ids=0)
+    for bench in a.benches:
+        if not bench.startswith("osci-"): raise SystemExit(f"refused: {bench}: plan takes training slices (osci-N) only")
+        P = [l.split() for l in open(os.path.join(a.dir, bench + ".ids")) if l.strip()]
+        T = [l.rstrip("\n").split("\t") for l in open(os.path.join(a.dir, bench + ".tasks")) if l.strip()]
+        R = A.read(a.dir, bench, len(P))
+        Aid = [[int(x) for x in l.split()] for l in open(os.path.join(a.dir, bench + ".answers")) if l.strip()]
+        for p, (_, gold), r, ans in zip(P, T, R, Aid):
+            st["answers"] += 1
+            if not r["closed"]: continue
+            k = r["think_ids"]
+            m = re.findall(r"Answer\s*:\s*\$?\(?([ABCD])\b", r["answer"])
+            ok = bool(m) and m[-1] == gold
+            mine = gold if ok else (m[-1] if m else None)
+            st["correct"] += ok; st["think_ids"] += k
+            at, kd, first = [], [], None
+            for j in range(k):
+                if ans[j] not in brk: continue
+                before = A.text(ans[:j + 1]); nxt = A.text(ans[j + 1:j + 24])
+                if mine is None or not named(before, mine): at.append(j); kd.append(0)
+                elif ok and DOUBT.match(nxt):
+                    at.append(j); kd.append(1); first = j if first is None else first
+            for j in rng.sample(range(k), min(a.random, k)):
+                if j not in at: at.append(j); kd.append(0)
+            if not at: continue
+            o = sorted(range(len(at)), key=lambda i: at[i])
+            lines.append(" ".join(p) + " " + " ".join(map(str, ans)))
+            ats.append(" ".join(str(len(p) + at[i]) for i in o)); kds.append(" ".join(str(kd[i]) for i in o))
+            st["close"] += sum(kd); st["keep"] += len(kd) - sum(kd)
+            if first is not None: st["with_close"] += 1; st["saved_ids"] += k - first
+    for nm, rows in (("plan.ids", lines), ("plan.at", ats), ("plan.kinds", kds)):
+        with open(os.path.join(a.out, nm), "w") as f: f.write("\n".join(rows) + "\n")
+    st["saved_fraction"] = st["saved_ids"] / max(st["think_ids"], 1)
+    with open(os.path.join(a.out, "plan.json"), "w") as f: json.dump(st, f, indent=1)
+    log(json.dumps(st))
+
+
 def sha256_file(path):
     import hashlib
     h = hashlib.sha256()
@@ -352,6 +415,9 @@ def main():
         if nm == "logits": q.add_argument("--out", required=True)
         else: q.add_argument("--ref", required=True); q.add_argument("--rows")
         q.add_argument("set", nargs="+")
+    q = sub.add_parser("plan")
+    q.add_argument("--tok", required=True); q.add_argument("--model", required=True); q.add_argument("--out", required=True)
+    q.add_argument("--random", type=int, default=24); q.add_argument("dir"); q.add_argument("benches", nargs="+")
     q = sub.add_parser("train")
     q.add_argument("--gtcal", required=True); q.add_argument("--taps", required=True); q.add_argument("--kinds", required=True)
     q.add_argument("--close", type=int, required=True); q.add_argument("--out", required=True)
@@ -365,6 +431,7 @@ def main():
     if a.cmd == "logits": cmd_logits(a)
     elif a.cmd == "check": cmd_logits(a, check=True)
     elif a.cmd == "train": cmd_train(a)
+    elif a.cmd == "plan": cmd_plan(a)
 
 
 if __name__ == "__main__":
