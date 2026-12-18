@@ -82,6 +82,7 @@ static uint8_t chain[64];
 static int n_tok, *stops, n_stops, bad_pos = -1, picked;
 static int32_t *oracle; static int n_oracle;
 static double cb_s;     /* --mtp: time inside pick and draft (digests, argmax and printing on the host), which the generation's time holds */
+#ifndef DF_METAL
 /* --pick-card with --mtp: the card's pick at each fed position */
 static int pick_id(void *user, int pos, int32_t id) {
     (void)user;
@@ -92,6 +93,7 @@ static int pick_id(void *user, int pos, int32_t id) {
     for (int j = 0; j < n_stops; j++) if (id == stops[j]) return 1;
     return 0;
 }
+#endif
 static void on_logits(void *user, int pos, const float *lg);
 static int pick_body(int pos, const float *lg);
 static int pick(void *user, int pos, const float *lg) {
@@ -142,7 +144,12 @@ static void on_logits(void *user, int pos, const float *lg) {
 int main(int argc, char **argv) {
     const char *ptx = NULL, *ids = NULL, *lout = NULL, *check = NULL, *dry = NULL, *paths[8];
     int threads = 1, n_ctx = 0, last = 0, greedy = 0, np = 0, grid = 0, profile = 0, kernels = 0;
-    int graph = DF_CARD_GRAPH, block = DF_CARD_BLOCK, block_wide = DF_CARD_WIDE, block_deep = DF_CARD_DEEP;
+#ifdef DF_EMU
+    int graph = 0;      /* host emulation records launches only with --graph */
+#else
+    int graph = DF_CARD_GRAPH;
+#endif
+    int block = DF_CARD_BLOCK, block_wide = DF_CARD_WIDE, block_deep = DF_CARD_DEEP;
     int f32_down = DF_CARD_F32_DOWN, par = DF_CARD_PAR, fuse = DF_CARD_FUSE;
     int place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1, seqs = 0, pickc = 0;
     for (int i = 1; i < argc; i++) {

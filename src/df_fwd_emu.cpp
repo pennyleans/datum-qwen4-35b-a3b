@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <tuple>
 #include <utility>
 
 enum { EMU_STACK = 1 << 18, EMU_BW = 32 };     /* EMU_BW: the most warps of a block */
@@ -143,6 +144,15 @@ extern "C" void df_fwd_emu_launch(void *fn, unsigned threads, unsigned bx, void 
 
 template <class... A, size_t... I> static void call(void (*f)(A...), void **p, std::index_sequence<I...>) { f(*(A *)p[I]...); }
 template <class... A> static void call(void (*f)(A...), void **p) { call(f, p, std::index_sequence_for<A...>{}); }
+/* A recorded launch keeps its parameters' values as they were when it was added (cuGraphAddKernelNode
+   copies them): a copy of each, and pointers to the copies. Never freed (a graph lives as long as its card). */
+template <class... A, size_t... I> static void **snap(void (*)(A...), void **p, std::index_sequence<I...>) {
+    auto *v = new std::tuple<A...>(*(A *)p[I]...);
+    void **q = new void *[sizeof...(A) + 1];
+    ((q[I] = (void *)&std::get<I>(*v)), ...);
+    return q;
+}
+template <class... A> static void **snap(void (*f)(A...), void **p) { return snap(f, p, std::index_sequence_for<A...>{}); }
 /* Every kernel has a prefill twin (name_b); k_gdn_hist_b, k_ple_hist_b, k_mvf_b, k_in_b and k_mtp_pair_b serve the prefill pass
    alone (a step runs k_mtp_pair_b as a pass of one), k_copy, k_am_part and k_am_pick both. */
 #ifdef DF_PACKED_QSA
@@ -160,7 +170,7 @@ template <class... A> static void call(void (*f)(A...), void **p) { call(f, p, s
 #define TWINNED(X) X(k_mv) X(k_mv_q8) X(k_mv_qk) X(k_mv_q6) X(k_mv_iq4) X(k_mv_deep) X(k_mv_q8_deep) X(k_rms) X(k_out_res) X(k_out_res_q8) X(k_up_mix) X(k_up_mix_q6) X(k_ffn_out_qk8) X(k_finite) X(k_gdn_conv) X(k_gdn_ab) NORM(X) \
     X(k_softmax) ROUTE(X) X(k_ffn_out) X(k_qsa_norm) X(k_qsa_pool) X(k_qsa_dot) X(k_qsa_score) X(k_qsa_rank) X(k_qsa_cells) \
     X(k_qsa_logit) QSA_VALUE(X) X(k_ple_gate) X(k_ple_conv) X(k_act32) X(k_fwht64) X(k_act64r) X(k_mv_gt) X(k_ffn_out_gt8)
-#define T(name) static void t_##name(void **p) { call(name, p); }
+#define T(name) static void t_##name(void **p) { call(name, p); } static void **s_##name(void **p) { return snap(name, p); }
 #define T2(name) T(name) T(name##_b)
 /* The tensor-core kernels of a prefill pass (name_m). */
 #ifdef DF_PACKED_EXPERT
@@ -174,13 +184,20 @@ template <class... A> static void call(void (*f)(A...), void **p) { call(f, p, s
     X(k_up_mix) X(k_up_mix_q6) X(k_ffn_cnt) X(k_ffn_grp) X(k_ffx) X(k_ffd) EXPERTS(X) X(k_ffn_mix) X(k_ffn_mix_q8)
 #define TM(name) T(name##_m)
 TWINNED(T2) TENSOR(TM) T(k_gdn_hist_b) T(k_ple_hist_b) T(k_mvf_b) T(k_in_b) T(k_copy) T(k_mtp_pair_b) T(k_am_part) T(k_am_pick)
-#define E(name) {#name, t_##name},
+#define E(name) {#name, t_##name, s_##name},
 #define E2(name) E(name) E(name##_b)
 #define EM(name) E(name##_m)
-static const struct { const char *name; void (*fn)(void **); } table[] = {TWINNED(E2) TENSOR(EM) E(k_gdn_hist_b) E(k_ple_hist_b) E(k_mvf_b) E(k_in_b) E(k_copy) E(k_mtp_pair_b) E(k_am_part) E(k_am_pick)};
+static const struct { const char *name; void (*fn)(void **); void **(*snap)(void **); } table[] = {TWINNED(E2) TENSOR(EM) E(k_gdn_hist_b) E(k_ple_hist_b) E(k_mvf_b) E(k_in_b) E(k_copy) E(k_mtp_pair_b) E(k_am_part) E(k_am_pick)};
 
 extern "C" void *df_fwd_emu_lookup(const char *name) {
     for (unsigned i = 0; i < sizeof table / sizeof table[0]; i++)
         if (!strcmp(name, table[i].name)) return (void *)table[i].fn;
     return 0;
+}
+/* The parameters of a launch of fn, copied for a recorded graph (df_card.c graph_add). */
+extern "C" void **df_fwd_emu_snap(void *fn, void **params) {
+    for (unsigned i = 0; i < sizeof table / sizeof table[0]; i++)
+        if ((void *)table[i].fn == fn) return table[i].snap(params);
+    fprintf(stderr, "df_fwd_emu: no kernel at %p\n", fn);
+    exit(3);
 }
