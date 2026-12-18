@@ -1,0 +1,28 @@
+{
+ "format": "datum-speed-gt-1",
+ "source_commit": "5ea9f93785ec46a00a17ae7c697e6c2e51623c6dcd3a4781b3121f393b1c671c",
+ "card": "NVIDIA GeForce RTX 3090 Ti",
+ "m3_sha256": "cf82801cf61661f1ca9c09551558cbfaa159d76a285c6ec050e2cb8fc83f076a",
+ "module_sha256": "1ae964068e628ccf0885e7b108fa68153038581329f65d9d35b2d5d89271faec",
+ "tensor_module": "47788b4eaef90bf733a54a91e09984a9303e51bde9e9eb2255366b873b897f93",
+ "stock_sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832",
+ "gt_sha256": "72538268a5d9b13be002a9d7c25c37a2205b2e194055f430ca95c203d9ea5f36",
+ "table_sha256": "c7810a7696496ec26a029b2dd9b430cbaf38fc37647292a7e55474f2a3354c34",
+ "stock_command": "/tmp/x/bin/m3 --ptx ptx/df_fwd.ptx --ids /tmp/x/datum/fixtures/p1.ids --prefill --batch 1536 --last --greedy 255 /tmp/y/models/Qwen4-35B-A3B/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf /tmp/y/models/Qwen4-35B-A3B/engram/Qwen4-35B-A3B-engram-GT4.gguf_file",
+ "gt_command": "/tmp/x/bin/m3 --ptx ptx/df_fwd.ptx --ids /tmp/x/datum/fixtures/p1.ids --prefill --batch 1536 --last --greedy 255 /tmp/y/models/Qwen4-35B-A3B/Datum-GT/Qwen4-35B-A3B-Datum-GT.gguf /tmp/y/models/Qwen4-35B-A3B/engram/Qwen4-35B-A3B-engram-GT4.gguf_file",
+ "prompt_tokens": 4566,
+ "new_tokens": 256,
+ "gt_pinned": false,
+ "gt_prompt_digest": "508a5df9339fc035a2d33283f865fcf87107894001d78a5f987477319755ebe5",
+ "gt_logits": "a5315362cafd1dc19e073518c443542e69571ea620d73e0e1e6a6362543f8d88",
+ "stock": {"mean_prefill": 2615.32333333, "slowest_prefill": 1601.78, "fastest_prefill": 3788.54, "mean_decode": 128.773333333, "slowest_decode": 118.49, "fastest_decode": 135.82, "mean_wall_seconds": 70.9687313333, "mean_gpu_busy_seconds": 10.3220169333},
+ "gt": {"mean_prefill": 3131.23333333, "slowest_prefill": 3040.01, "fastest_prefill": 3181.71, "mean_decode": 133.38, "slowest_decode": 128.45, "fastest_decode": 135.87, "mean_wall_seconds": 24.1170693333, "mean_gpu_busy_seconds": 4.6013499},
+ "runs": [
+  {"side": "stock", "round": 1, "prefill": 3788.54, "decode": 135.82, "prompt_tokens": 4566, "steps": 255, "log_sha256": "9e1686f1911c8149ed0f3969cedc8b5c9714d6cf6386492c346ea5f1c7c1e7d3", "logits": "7a98d3bac2d38a87f6f06d6d1b8a8f56274bb3b96a58eb85e8ec3d01c8ce93bb", "batch": 1536, "prompt_digest": "bc2f3798fceb8d8d7724d633ad26e2ed700328efb3dce0be32cad50d5bd4ef25", "wall_seconds": 70.532837, "gpu_busy_seconds": 10.4795987, "gpu_busy_source": "nvidia-smi", "card_gib": 21.11, "spilled_layers": null},
+  {"side": "gt", "round": 1, "prefill": 3040.01, "decode": 128.45, "prompt_tokens": 4566, "steps": 255, "log_sha256": "822047385c8f96f7719032f031053b3669aae297cd1ab62bf60482d241d13f18", "logits": "a5315362cafd1dc19e073518c443542e69571ea620d73e0e1e6a6362543f8d88", "batch": 1536, "prompt_digest": "508a5df9339fc035a2d33283f865fcf87107894001d78a5f987477319755ebe5", "wall_seconds": 23.907039, "gpu_busy_seconds": 4.8786567, "gpu_busy_source": "nvidia-smi", "card_gib": 16.65, "spilled_layers": null},
+  {"side": "stock", "round": 2, "prefill": 1601.78, "decode": 132.01, "prompt_tokens": 4566, "steps": 255, "log_sha256": "8473cfd2afdc4924b5f3c7d30ca98438505552e4a396f9c98db41368d698e7e8", "logits": "7a98d3bac2d38a87f6f06d6d1b8a8f56274bb3b96a58eb85e8ec3d01c8ce93bb", "batch": 1536, "prompt_digest": "bc2f3798fceb8d8d7724d633ad26e2ed700328efb3dce0be32cad50d5bd4ef25", "wall_seconds": 70.896521, "gpu_busy_seconds": 10.3593875, "gpu_busy_source": "nvidia-smi", "card_gib": 21.11, "spilled_layers": null},
+  {"side": "gt", "round": 2, "prefill": 3181.71, "decode": 135.87, "prompt_tokens": 4566, "steps": 255, "log_sha256": "89ec969b849e91a25da486aa95a84850befce0c72c83cbef01d63d8330c74502", "logits": "a5315362cafd1dc19e073518c443542e69571ea620d73e0e1e6a6362543f8d88", "batch": 1536, "prompt_digest": "508a5df9339fc035a2d33283f865fcf87107894001d78a5f987477319755ebe5", "wall_seconds": 23.198088, "gpu_busy_seconds": 4.3174783, "gpu_busy_source": "nvidia-smi", "card_gib": 16.65, "spilled_layers": null},
+  {"side": "stock", "round": 3, "prefill": 2455.65, "decode": 118.49, "prompt_tokens": 4566, "steps": 255, "log_sha256": "35044fd7abc88e980f48633a81ee5ca6606e670974d80f682ed9078320e58e09", "logits": "7a98d3bac2d38a87f6f06d6d1b8a8f56274bb3b96a58eb85e8ec3d01c8ce93bb", "batch": 1536, "prompt_digest": "bc2f3798fceb8d8d7724d633ad26e2ed700328efb3dce0be32cad50d5bd4ef25", "wall_seconds": 71.476836, "gpu_busy_seconds": 10.1270646, "gpu_busy_source": "nvidia-smi", "card_gib": 21.11, "spilled_layers": null},
+  {"side": "gt", "round": 3, "prefill": 3171.98, "decode": 135.82, "prompt_tokens": 4566, "steps": 255, "log_sha256": "a4c1faa173bb93c6e589f456cb06bd901d254ff1637435288374dec90201b785", "logits": "a5315362cafd1dc19e073518c443542e69571ea620d73e0e1e6a6362543f8d88", "batch": 1536, "prompt_digest": "508a5df9339fc035a2d33283f865fcf87107894001d78a5f987477319755ebe5", "wall_seconds": 25.246081, "gpu_busy_seconds": 4.6079147, "gpu_busy_source": "nvidia-smi", "card_gib": 16.65, "spilled_layers": null}
+ ]
+}

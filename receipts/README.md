@@ -12,4 +12,8 @@ One file per run, as `check.sh`, `speed.sh`, `g0.sh` and `dg2.sh` wrote it (exac
 | `speed-3090ti.json` | speed, side by side with stock | | | NVIDIA GeForce RTX 3090 Ti |
 | `g0-p1.json` | G0 on the calibration text, 4,565 positions | | cpu | |
 | `g0-heldout.json` | G0 on the held-out text, 49,128 positions: layers 0 and 1, the n-gram table as GT1, GT2 and GT4_E128, two probes | | card | NVIDIA GeForce RTX 3090 Ti |
-| `dg2.json` | DG-2 and G2: Datum-GT and Datum-GT-Lite packed from all 41 layers with the GT4_E128 n-gram table; the check prompt in steps, with MTP drafts (D 3), on the CPU and the card, all four digests equal per model | | cpu + card | NVIDIA GeForce RTX 3090 Ti |
+| `dg2.json` | DG-2 and G2, first build: Datum-GT (13.0 GB, since rebuilt) and Datum-GT-Lite packed from all 41 layers with the GT4_E128 n-gram table; the check prompt in steps, with MTP drafts (D 3), on the CPU and the card, all four digests equal per model | | cpu + card | NVIDIA GeForce RTX 3090 Ti |
+| `r3/pack-dg2-eff9508.json` | DG-2 and G2, the rebuilt Datum-GT (15,730,581,824 B): GT2_XS gate and up in layers 10 to 34, GT1_XS in the rest; the check prompt on the CPU and the card, with and without MTP drafts (D 3), one digest | | cpu + card | |
+| `r3/heldout-nll.npz` · `r3/heldout-nll-stock.npz` | G3: NLL at each of the 49,128 held-out positions of `g0-heldout.json`, rebuilt Datum-GT (GT4_E128 table) and stock (stock table) | | card | |
+| `r3/grade-r3.json` · `r3/grade-stock-he-mbpp.json` · `r3/grade-stock-lcb.json` | G3: HumanEval+, MBPP+ and LiveCodeBench grades per task, rebuilt Datum-GT and stock, from `tools/g3_modal.py` | | | |
+| `speed-gt-3090ti.json` | speed, `speed_gt.sh`: the rebuilt Datum-GT against stock, this runtime on both, with the GT4_E128 table (WSL; stock loads over a Windows drive, so its runs vary) | | | NVIDIA GeForce RTX 3090 Ti |
