@@ -28,6 +28,8 @@
  * --tensor   1 (unless given): a prefill pass runs its coded products on the integer tensor cores
  *            when the card has them (sm_80 on; ptx/df_fwd80.ptx beside the --ptx file); 0: never.
  *            The same bytes either way.
+ * --mma-min N a pass of fewer than N positions (an MTP trunk pass, a short prefill) runs each
+ *            position's step bodies instead (1 unless given; same bytes)
  * --grid     one SHA-256 per (position, layer) of the residual streams (a cell), chained into
  *            "state digest"; "grid root" is the RFC 6962 Merkle tree hash over the cell digests,
  *            position by position and layer by layer within a position
@@ -86,6 +88,7 @@ static int32_t *oracle; static int n_oracle;
 static df_sampler smp = DF_SAMPLER_INIT;
 static const df_sampler *sp;     /* NULL: the argmax */
 static double cb_s;     /* --mtp: time inside pick and draft (digests, argmax and printing on the host), which the generation's time holds */
+#ifndef DF_METAL
 /* --pick-card with --mtp: the card's pick at each fed position */
 static int pick_id(void *user, int pos, int32_t id) {
     (void)user;
@@ -96,6 +99,7 @@ static int pick_id(void *user, int pos, int32_t id) {
     for (int j = 0; j < n_stops; j++) if (id == stops[j]) return 1;
     return 0;
 }
+#endif
 static void on_logits(void *user, int pos, const float *lg);
 static int pick_body(int pos, const float *lg);
 static int pick(void *user, int pos, const float *lg) {
@@ -145,7 +149,12 @@ static void on_logits(void *user, int pos, const float *lg) {
 int main(int argc, char **argv) {
     const char *ptx = NULL, *ids = NULL, *lout = NULL, *check = NULL, *dry = NULL, *paths[DF_MAX_MOD + 2];
     int threads = 1, n_ctx = 0, last = 0, greedy = 0, np = 0, grid = 0, profile = 0, kernels = 0, lflags = 0;
-    int graph = DF_CARD_GRAPH, block = DF_CARD_BLOCK, block_wide = DF_CARD_WIDE, block_deep = DF_CARD_DEEP;
+#ifdef DF_EMU
+    int graph = 0;      /* host emulation records launches only with --graph */
+#else
+    int graph = DF_CARD_GRAPH;
+#endif
+    int block = DF_CARD_BLOCK, block_wide = DF_CARD_WIDE, block_deep = DF_CARD_DEEP;
     int f32_down = DF_CARD_F32_DOWN, par = DF_CARD_PAR, fuse = DF_CARD_FUSE;
     int place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1, seqs = 0, r, pickc = 0;
     for (int i = 1; i < argc; i++) {
@@ -184,6 +193,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--step-first") && i + 1 < argc) first = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--mtp") && i + 1 < argc) mtp = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--pick-card")) pickc = 1;
+        else if (!strcmp(argv[i], "--mma-min") && i + 1 < argc) {
+#ifndef DF_METAL
+            if (df_card_mma_min(atoi(argv[++i]))) { fprintf(stderr, "refused: --mma-min takes 1 to 4096\n"); return 2; }
+#else
+            ++i;
+#endif
+        }
         else if (!strcmp(argv[i], "--oracle") && i + 1 < argc) {
             FILE *of = fopen(argv[++i], "r");
             long ov;
