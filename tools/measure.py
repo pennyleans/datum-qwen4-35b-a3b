@@ -1,8 +1,12 @@
-"""Run one command and record process wall seconds, GPU busy seconds and sample count."""
+"""Run one command and record process wall seconds, GPU busy seconds, sample count and the busy source.
+
+Busy sources: engine (Windows per-process engine counters), nvidia-smi (the first card's utilization
+every 100 ms, any process, times wall time), none."""
 
 import os
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -52,12 +56,33 @@ def gpu_counter():
     return sample, lambda: pdh.PdhCloseQuery(query)
 
 
+def smi():
+    """Start nvidia-smi sampling the first card; return a function that stops it and gives the samples."""
+    p = subprocess.Popen(["nvidia-smi", "-i", "0", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits",
+                          "-lms", "100"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    got = []
+    t = threading.Thread(target=lambda: got.extend(int(x) for x in p.stdout if x.strip().isdigit()), daemon=True)
+    t.start()
+
+    def stop():
+        p.terminate()
+        p.wait()
+        t.join()
+        return got
+    return stop
+
+
 def measure(command):
-    sample = close = None
+    sample = close = stop = None
     if os.name == "nt":
         try:
             sample, close = gpu_counter()
         except (AttributeError, ImportError, OSError):
+            pass
+    if not sample:
+        try:
+            stop = smi()
+        except OSError:
             pass
     peaks = {}
     samples = 0
@@ -83,9 +108,13 @@ def measure(command):
     finally:
         if close:
             close()
+        util = stop() if stop else []
     # PDH ticks are 100 ns. Engines may overlap and the last sample may miss work.
-    busy = "%.7f" % (sum(peaks.values()) / 1e7) if peaks else "null"
-    return rc, "%.6f %s %d\n" % (wall, busy, samples)
+    if peaks:
+        return rc, "%.6f %.7f %d engine\n" % (wall, sum(peaks.values()) / 1e7, samples)
+    if util:
+        return rc, "%.6f %.7f %d nvidia-smi\n" % (wall, wall * sum(util) / (100.0 * len(util)), len(util))
+    return rc, "%.6f null %d none\n" % (wall, samples)
 
 
 if __name__ == "__main__":

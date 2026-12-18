@@ -6,12 +6,13 @@
 #   MODULE  ptx/df_fwd.ptx (CUDA, with df_fwd80.ptx beside it) or src/df_metal.metal (Metal)
 #   ROUNDS  timed rounds (default 3), after one untimed warm-up of each file
 # MODULE, STOCK, GT and TABLE must match ptx_fwd or metal_fwd, model_file, gt_model_file and
-# gt_table_file in DIGESTS. Each file's prompt and decode digests must match its pins (p1_last and
-# p1_last_greedy_255; gt_p1_last and gt_p1_last_greedy_255); a file with no pins must repeat its
-# warm-up's digests. It sets no speed bar. Writes OUT/speed-gt.json (format datum-speed-gt-1) with both
+# gt_table_file in DIGESTS. Each file's prompt and decode digests must match its pins with this table
+# (stock_gt4_p1_last and stock_gt4_p1_last_greedy_255; gt_p1_last and gt_p1_last_greedy_255); a file
+# with no pins must repeat its warm-up's digests. It sets no speed bar. Writes OUT/speed-gt.json (format datum-speed-gt-1) with both
 # commands, every run's numbers and its log's digest; the logs stay in OUT.
-# Wall time includes load. GPU busy seconds: on Metal the card's own command-buffer times; with
-# Python 3 on Windows the per-process engine counters (tools/measure.py); null elsewhere.
+# Wall time includes load. GPU busy seconds, with their source in each run: with Python 3, the
+# per-process engine counters on Windows or nvidia-smi's utilization of the first card (tools/measure.py);
+# else on Metal the card's own command-buffer times; else null.
 set -efu
 export LC_ALL=C
 here=$(cd "$(dirname "$0")" && pwd)
@@ -38,7 +39,7 @@ for f in "model_file $stock" "gt_model_file $gt" "gt_table_file $table"; do
 done
 n_ids=$(wc -w < "$here/fixtures/p1.ids" | tr -d ' ')
 cmd() { echo "$m3 $flag $module --ids $here/fixtures/p1.ids --prefill --batch 1536 --last --greedy 255 $1 $table"; }
-stock_cmd=$(cmd "$stock"); stock_prompt=$(pin p1_last); stock_chain=$(pin p1_last_greedy_255)
+stock_cmd=$(cmd "$stock"); stock_prompt=$(pin stock_gt4_p1_last); stock_chain=$(pin stock_gt4_p1_last_greedy_255)
 gt_cmd=$(cmd "$gt"); gt_prompt=$(pin gt_p1_last); gt_chain=$(pin gt_p1_last_greedy_255)
 gt_pinned=$([ -n "$gt_prompt" ] && [ -n "$gt_chain" ] && echo true || echo false)
 python=""
@@ -47,7 +48,7 @@ for py in python python3; do
 done
 measure() {
     if [ -n "$python" ]; then "$python" -B "$here/tools/measure.py" "$log.time" "$@"
-    else start=$(date +%s); "$@" || return $?; echo "$(($(date +%s) - start)) null 0" > "$log.time"; fi
+    else start=$(date +%s); "$@" || return $?; echo "$(($(date +%s) - start)) null 0 none" > "$log.time"; fi
 }
 run() {   # SIDE ROUND
     log=$out/$1-$2.log
@@ -66,9 +67,9 @@ run() {   # SIDE ROUND
         /^gpu busy: prefill / {b = sprintf("%.3f", $4 + $7 + $10)}
         END {print (m == "" ? "null" : m), (s == "" ? "null" : s), (b == "" ? "null" : b)}' "$log")
     set -- "$1" "$2" $fields $(cat "$log.time") $extra
-    # the GPU busy source: the engine counters if measure.py read them, else the card's report
-    if [ "${13}" != null ]; then src=engine; busy=${13}; elif [ "${17}" != null ]; then src=card; busy=${17}; else src=null; busy=null; fi
-    row="$1 $2 $3 $4 $5 $6 $7 $8 $9 ${10} ${11} ${12} $busy $src ${15} ${16}"
+    # GPU busy: measure.py's if it has one, else the card's own report
+    if [ "${13}" != null ]; then src=${15}; busy=${13}; elif [ "${18}" != null ]; then src=card; busy=${18}; else src=none; busy=null; fi
+    row="$1 $2 $3 $4 $5 $6 $7 $8 $9 ${10} ${11} ${12} $busy $src ${16} ${17}"
     [ "$2" = 0 ] || { echo "$row" >> "$out/runs.txt"; echo "$row"; }
 }
 : > "$out/runs.txt"
@@ -96,7 +97,7 @@ commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/
     awk '{
         printf "%s  {\"side\": \"%s\", \"round\": %s, \"prefill\": %s, \"decode\": %s, \"prompt_tokens\": %s, \"steps\": %s,", (NR > 1 ? ",\n" : ""), $1, $2, $3, $4, $5, $6
         printf " \"log_sha256\": \"%s\", \"logits\": \"%s\", \"batch\": %s, \"prompt_digest\": \"%s\",", $7, $8, $9, $10
-        printf " \"wall_seconds\": %s, \"gpu_busy_seconds\": %s, \"gpu_busy_source\": %s, \"card_gib\": %s, \"spilled_layers\": %s}", $12, $13, ($14 == "null" ? "null" : "\"" $14 "\""), $15, $16
+        printf " \"wall_seconds\": %s, \"gpu_busy_seconds\": %s, \"gpu_busy_source\": \"%s\", \"card_gib\": %s, \"spilled_layers\": %s}", $12, $13, $14, $15, $16
     }' "$out/runs.txt"
     printf '\n ]\n}\n'
 } > "$out/speed-gt.json.tmp"

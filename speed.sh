@@ -17,8 +17,9 @@
 # Then stock once more with the settings public llama-bench reports use (the n-gram table held in RAM,
 # an f16 KV cache), so the receipt shows how those settings do on this card. They run last: a stock run
 # right after one that held the table in RAM decodes slower.
-# Wall time includes load. With Python 3 on Windows, GPU busy seconds sum per-process engine
-# counters sampled every 100 ms. Engines may overlap. Unavailable measurements are null.
+# Wall time includes load. With Python 3, GPU busy seconds sum per-process engine counters on Windows
+# (engines may overlap), or else take nvidia-smi's utilization of the first card (any process) every
+# 100 ms times wall time. Unavailable measurements are null.
 # Every prompt must match p1_last. Decode must repeat and match its pin where available.
 # Gates: this runtime's mean prefill >= GATE_PREFILL; decode is faster only when this runtime's slowest
 # run beats stock's fastest. Means, slowest and fastest of each side go in the receipt.
@@ -118,7 +119,7 @@ measure() {
     else
         start=$(date +%s)
         "$@" || return $?
-        echo "$(($(date +%s) - start)) null 0" > "$log.time"
+        echo "$(($(date +%s) - start)) null 0 none" > "$log.time"
     fi
 }
 run() {
@@ -173,7 +174,7 @@ commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/
     awk '{
         printf "%s  {\"side\": \"%s\", \"round\": %s, \"prefill\": %s, \"decode\": %s, \"prompt_tokens\": %s, \"steps\": %s,", (NR > 1 ? ",\n" : ""), $1, $2, $3, $4, $5, $6
         printf " \"log_sha256\": \"%s\", \"logits\": \"%s\", \"batch\": %s, \"prompt_digest\": \"%s\", \"tensor_module\": \"%s\",", $7, $8, $9, $10, $11
-        printf " \"wall_seconds\": %s, \"gpu_busy_seconds\": %s, \"gpu_samples\": %s}", $12, $13, $14
+        printf " \"wall_seconds\": %s, \"gpu_busy_seconds\": %s, \"gpu_samples\": %s, \"gpu_busy_source\": \"%s\"}", $12, $13, $14, $15
     }' "$out/runs.txt"
     printf '\n ]\n}\n'
 } > "$out/speed.json.tmp"
