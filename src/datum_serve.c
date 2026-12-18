@@ -637,6 +637,79 @@ int datum_render(df_chat *c, const datum_cfg *cfg, const char *body, size_t n, i
     return 0;
 }
 
+/* ---- replay ---- */
+
+static int api_of(const char *path) {
+    if (!strcmp(path, "/v1/chat/completions") || !strcmp(path, "/chat/completions")) return API_OPENAI_CHAT;
+    if (!strcmp(path, "/v1/completions") || !strcmp(path, "/completions")) return API_OPENAI_TEXT;
+    if (!strcmp(path, "/api/chat")) return API_OLLAMA_CHAT;
+    if (!strcmp(path, "/api/generate")) return API_OLLAMA_GEN;
+    return -1;
+}
+static int32_t *ids_of(const dj *a, int *n) {
+    *n = dj_count(a);
+    int32_t *v = (int32_t *)malloc(((size_t)*n + 1) * sizeof *v);
+    int i = 0;
+    for (const dj *x = a && a->t == DJ_ARR ? a->kid : NULL; v && x; x = x->next) {
+        if (x->t != DJ_NUM) { free(v); return NULL; }
+        v[i++] = (int32_t)dj_num(x, -1);
+    }
+    return v;
+}
+static int replay_id(void *u, int32_t id) { if (u) df_grammar_push((df_grammar *)u, id); return 0; }
+static void replay_allow(void *u, const int32_t *cand, int n, uint8_t *ok) { df_grammar_allow((df_grammar *)u, cand, n, ok); }
+
+int datum_replay(df_run *r, df_chat *c, datum_cfg *cfg, const char *text, size_t len) {
+    char err[256];
+    dj *f = dj_parse(text, len, err, sizeof err);
+    if (!f) { fprintf(stderr, "refused: the receipt is not JSON: %s\n", err); return 3; }
+    const dj *rc = dj_get(f, "receipt"), *req = dj_get(f, "request"), *sm = dj_get(rc, "sampler");
+    const char *path = dj_str(dj_get(f, "path"));
+    int api = path ? api_of(path) : -1, np = 0, na = 0, rcode = 3;
+    int32_t *prompt = ids_of(dj_get(f, "prompt"), &np), *ans = ids_of(dj_get(f, "answer"), &na);
+    df_gvocab *gv = NULL; df_grammar *g = NULL;
+    params p;
+    if (!rc || !req || !sm || api < 0 || !prompt || !ans || np < 1) { fprintf(stderr, "refused: not a receipt file of datum serve --receipts\n"); goto out; }
+    if (read_params(api, req, cfg, &p)) { fprintf(stderr, "refused: %s\n", p.err); goto out; }
+    /* the sampler the answer was drawn with, as the receipt states it */
+    df_sampler s0 = DF_SAMPLER_INIT;
+    p.s = s0;
+    static const char *const flag[4] = {"--temp", "--top-k", "--top-p", "--seed"}, *const key[4] = {"temp", "top_k", "top_p", "seed"};
+    for (int i = 0; i < 4; i++) {
+        const dj *v = dj_get(sm, key[i]);
+        if (!v || v->t != DJ_NUM || df_sampler_flag(&p.s, flag[i], v->s) != 1) { fprintf(stderr, "refused: the receipt's sampler %s\n", key[i]); goto out; }
+    }
+    char sha[65];
+    df_ids_sha(prompt, np, ' ', sha);
+    const char *want = dj_str(dj_get(rc, "prompt_sha256"));
+    if (!want || strcmp(sha, want)) { fprintf(stderr, "refused: the prompt ids do not give the receipt's prompt digest\n"); goto out; }
+    int thinking = api != API_OPENAI_TEXT && !p.raw && strcmp(p.effort, "off");
+    if (p.json && (!(gv = df_gvocab_new(c)) || !(g = df_grammar_new(gv, p.format, thinking, err, sizeof err)))) { fprintf(stderr, "refused: %s\n", gv ? err : "host memory"); goto out; }
+    printf("receipt: %d prompt ids, %d answer ids, %s, temp %g top-k %d top-p %g seed %llu%s\n", np, na,
+           dj_str(dj_get(rc, "device")) ? dj_str(dj_get(rc, "device")) : "?", (double)p.s.temp, p.s.top_k, p.s.top_p / 1e6,
+           (unsigned long long)p.s.seed, g ? ", JSON mode" : "");
+    for (const dj *fl = dj_get(rc, "files") ? dj_get(rc, "files")->kid : NULL; fl; fl = fl->next) {
+        const char *nm = dj_str(dj_get(fl, "name"));
+        int found = 0;
+        for (int i = 0; i < cfg->n_paths && nm; i++) { const char *b = strrchr(cfg->paths[i], '/'); if (!strcmp(b ? b + 1 : cfg->paths[i], nm)) found = 1; }
+        if (!found) printf("note: the receipt names the file %s, not loaded here\n", nm ? nm : "?");
+    }
+    df_gen_opts o = {p.s, na, replay_id, g, g ? replay_allow : NULL, g, NULL};
+    df_gen_out out;
+    if (df_gen(r, prompt, np, NULL, 0, &o, &out)) { fprintf(stderr, "refused: the forward pass refused\n"); goto out; }
+    int same = 0;
+    while (same < out.n && same < na && out.ids[same] == ans[same]) same++;
+    const char *wa = dj_str(dj_get(rc, "answer_sha256"));
+    printf("replay on %s: %d of %d answer ids equal, answer digest %s %s\n", df_run_device(r), same, na, out.answer_sha,
+           same == na && out.n == na && wa && !strcmp(wa, out.answer_sha) ? "MATCH" : "DIFFERS");
+    if (same < na) printf("first difference at answer id %d: %d here, %d in the receipt\n", same, same < out.n ? out.ids[same] : -1, ans[same]);
+    rcode = same == na && out.n == na ? 0 : 1;
+    df_gen_free(&out);
+out:
+    df_grammar_free(g); df_gvocab_free(gv); free(prompt); free(ans); dj_free(f);
+    return rcode;
+}
+
 int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
     signal(SIGPIPE, SIG_IGN);
     server s;

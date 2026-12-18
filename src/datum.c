@@ -1,10 +1,13 @@
 /* datum: the model loaded once, for a conversation (chat) or for other programs (serve).
  * usage: datum chat|serve|ids|feed [FLAGS] TARGET MODEL [TABLE]
+ *        datum replay [FLAGS] TARGET RECEIPT MODEL [TABLE]
+ *   (--target T in FLAGS stands for the TARGET argument)
  *   TARGET  the PTX file (CUDA build), the Metal source (Metal build) or the CPU thread count
  *   chat    a conversation in this terminal, each token shown as it comes
  *   serve   a local server with the OpenAI and Ollama APIs (datum_serve)
  *   ids     the prompt ids of one question (stdin), as ask.sh -p prints them; of a chat request when stdin
  *           is JSON ({"messages": ...} as the server takes it), or with --segments its protocol segments
+ *   replay  an answer again from its receipt file (serve --receipts), id by id; exit 0 when all match
  *   feed    test: prompts of ids on stdin, one a line, answered on one context in turn, the answer ids of
  *           each on one line (ask's PROMPT_COUNT 0 output); the context keeps what the next prompt shares
  * FLAGS: --ctx N (positions), --keep N (checkpoints), --max N (answer ids), --effort xhigh|high|low|off,
@@ -54,7 +57,7 @@ void datum_receipt(db *b, const datum_cfg *cfg, const char *device, const df_sam
         db_printf(b, ",\"bytes\":%lld}", file_bytes(cfg->paths[i]));
     }
     db_s(b, "],\"device\":"); db_str(b, device, strlen(device));
-    db_printf(b, ",\"sampler\":{\"temp\":%.9g,\"top_k\":%d,\"top_p\":%.6f,\"seed\":%llu}", (double)s->temp, s->top_k,
+    db_printf(b, ",\"sampler\":{\"temp\":%.6f,\"top_k\":%d,\"top_p\":%.6f,\"seed\":%llu}", (double)s->temp, s->top_k,
               (double)s->top_p / 1e6, (unsigned long long)s->seed);
     db_printf(b, ",\"prompt_ids\":%d,\"prompt_sha256\":\"%s\",\"reused_ids\":%d,\"answer_ids\":%d,\"answer_sha256\":\"%s\",\"finish\":\"%s\"}",
               g->n_prompt, g->prompt_sha, g->n_prompt - g->fed, g->n, g->answer_sha, datum_finish(g->finish));
@@ -131,7 +134,13 @@ static int number(const char *s, long lo, long hi, long *v) {
 }
 
 int main(int argc, char **argv) {
-    static const char usage[] = "usage: datum chat|serve|ids|feed [FLAGS] TARGET MODEL [TABLE]\n";
+    static const char usage[] =
+        "usage: datum chat|serve|ids|feed [FLAGS] TARGET MODEL [TABLE]\n"
+        "       datum replay [FLAGS] TARGET RECEIPT MODEL [TABLE]\n"
+        "  TARGET: the PTX file (CUDA), the Metal source (Metal) or the CPU thread count; --target T also gives it\n"
+        "  FLAGS: --ctx N --keep N --max N --effort xhigh|high|low|off --temp T --top-k K --top-p P --seed S\n"
+        "         --hide-think (chat) --segments (ids) --name NAME --host H --port P --api-key KEY --receipts DIR\n"
+        "         --stash-mb N --think-inline --cors-all (serve)\n";
     if (argc < 2) { fputs(usage, stderr); return 2; }
     const char *cmd = argv[1];
     datum_cfg cfg;
@@ -163,13 +172,16 @@ int main(int argc, char **argv) {
             cfg.effort = x;
         }
         else if (!strcmp(f, "--host")) cfg.host = x;
+        else if (!strcmp(f, "--target")) cfg.target = x;
         else if (!strcmp(f, "--name")) cfg.name = x;
         else if (!strcmp(f, "--receipts")) cfg.receipts = x;
         else if (!strcmp(f, "--api-key")) cfg.api_key = x;
         else { fprintf(stderr, "refused: unknown flag %s\n%s", f, usage); return 2; }
     }
-    if (argc - i < 2 || argc - i > 1 + 8) { fputs(usage, stderr); return 2; }
-    cfg.target = argv[i++];
+    const char *receipt = NULL;
+    if (!cfg.target && i < argc) cfg.target = argv[i++];
+    if (!strcmp(cmd, "replay") && i < argc) receipt = argv[i++];
+    if (!cfg.target || argc - i < 1 || argc - i > 8 || (!strcmp(cmd, "replay") && !receipt)) { fputs(usage, stderr); return 2; }
     for (; i < argc; i++) cfg.paths[cfg.n_paths++] = argv[i];
     for (int k = 0; k < cfg.n_paths && !cfg.model; k++) {
         size_t L = strlen(cfg.paths[k]);
@@ -195,7 +207,14 @@ int main(int argc, char **argv) {
     int32_t stop1 = -1, stop2 = -1;
     if (!strcmp(cmd, "feed")) { stop1 = 999999; stop2 = 999998; }   /* the test model has no chat tokens */
     else if (!c) { fprintf(stderr, "refused: %s\n", err); return 3; }
-    else if (strcmp(cmd, "chat") && strcmp(cmd, "serve")) { fputs(usage, stderr); df_chat_close(c); return 2; }
+    else if (strcmp(cmd, "chat") && strcmp(cmd, "serve") && strcmp(cmd, "replay")) { fputs(usage, stderr); df_chat_close(c); return 2; }
+    char *rtext = NULL; size_t rlen = 0;
+    if (receipt) {
+        FILE *rf = fopen(receipt, "rb");
+        rtext = rf ? slurp(rf, &rlen) : NULL;
+        if (rf) fclose(rf);
+        if (!rtext) { fprintf(stderr, "refused: cannot read %s\n", receipt); df_chat_close(c); return 3; }
+    }
     if (c && !strcmp(cmd, "feed")) { stop1 = df_chat_id(c, DF_IM_END); stop2 = df_chat_id(c, DF_EOT); }
     if (!strcmp(cmd, "feed") && cfg.max == 0) cfg.max = 256;
 
@@ -204,8 +223,10 @@ int main(int argc, char **argv) {
     int rc;
     if (!strcmp(cmd, "feed")) rc = cmd_feed(run, &cfg, stop1, stop2);
     else if (!strcmp(cmd, "chat")) rc = datum_chat(run, c, &cfg);
+    else if (!strcmp(cmd, "replay")) rc = datum_replay(run, c, &cfg, rtext, rlen);
     else rc = datum_serve(run, c, &cfg);
     df_run_close(run);
     df_chat_close(c);
+    free(rtext);
     return rc;
 }
