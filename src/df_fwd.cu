@@ -283,23 +283,38 @@ DEV const u8 *iq4_run(const u8 *row, int pl, int b, int j) { return pl ? row + 8
 /* The weights of one run as eight words of signed bytes (A[c] holds elements 4c .. 4c + 3, B[c]
    elements 16 + 4c ..), the integer scales of its two halves, its offset code and its two binary32
    scales. j is the run's place in its 256 block. */
+/* The base-4 forms of two values u in 0 .. 242 held at bits 0 and 16: digit i of u in base 3 at
+   bits 2i of each half. With q_i = u / 3^i the form is u + q1 + 4 q2 + 16 q3 + 64 q4 (digit i is
+   q_i - 3 q_(i+1)). Each quotient is a multiply and a shift, exact for u <= 242, and no half's product
+   reaches the other half. */
+DEV u32 pt5_pair(u32 x) {
+    const u32 q1 = (x * 171u >> 9) & 0x007F007Fu, q2 = (x * 57u >> 9) & 0x001F001Fu;
+    const u32 q3 = (x * 19u >> 9) & 0x000F000Fu, q4 = (q2 * 57u >> 9) & 0x00030003u;
+    return x + q1 + 4 * q2 + 16 * q3 + 64 * q4;
+}
+/* The base-4 forms of the four PT5 bytes of w: bytes 0 and 2 in *e, 1 and 3 in *o, 16 bits apart.
+   A canonical byte (df_gt_check) is -121 .. +121, so byte ^ 0x80 is 7 .. 249 and taking 7 off it
+   borrows from no other byte. */
+DEV void pt5_four(u32 w, u32 *e, u32 *o) {
+    const u32 u = (w ^ 0x80808080u) - 0x07070707u;
+    *e = pt5_pair(u & 0x00FF00FFu); *o = pt5_pair(u >> 8 & 0x00FF00FFu);
+}
+/* Bytes p .. p + 3 of the words a, b at p mod 4 = s (bytes 0..3 of a, then of b). */
+DEV u32 bytes_at(u32 a, u32 b, int s) { return (u32)(((u64)b << 32 | a) >> (8 * s)); }
 /* Edition 3 (L-2b): the 32 trits of run j of a PT5 plane q (52 bytes, five trits a byte, weight i
    in trit i mod 5 of byte i / 5) as base-4 digits t + 1, two bits each, element e at bits 2e. The
    run starts at trit o = 32 j mod 5 of byte 32 j / 5 and reaches at most 7 bytes on: byte 51 is the
    plane's last for j = 7. */
-DEV u32 pt5_b4(u32 b) {
-    u32 u = (u32)((int)(i8)(u8)b + 121), r = 0;
-    UNROLL_ALL for (int i = 0; i < 5; i++) { const u32 v = u / 3; r |= (u - 3 * v) << (2 * i); u = v; }
-    return r;
-}
 DEV u64 gt_run(const u8 *q, int j) {
-    const int p0 = 32 * j / 5, o = 32 * j - 5 * p0;
-    u64 lo = 0, hi = 0;
-    UNROLL_ALL for (int i = 0; i < 8; i++) {
-        const u64 d = pt5_b4(q[p0 + i]);
-        lo |= i < 6 ? d << (10 * i) : i == 6 ? d << 60 : 0;
-        hi |= i == 6 ? d >> 4 : i == 7 ? d << 6 : 0;
-    }
+    const int p0 = 32 * j / 5, o = 32 * j - 5 * p0, s = p0 & 3;
+    const u32 *w = (const u32 *)(q + p0 - s);           /* planes start at multiples of 4 bytes */
+    const u32 w0 = w[0], w1 = w[1], w2 = s ? w[2] : 0;  /* byte p0 + 7 <= 51 (j = 7: p0 44, s 0) */
+    u32 e0, o0, e1, o1;
+    pt5_four(bytes_at(w0, w1, s), &e0, &o0);
+    pt5_four(bytes_at(w1, w2, s), &e1, &o1);
+    const u64 lo = (u64)(e0 & 1023) | (u64)(o0 & 1023) << 10 | (u64)(e0 >> 16) << 20 | (u64)(o0 >> 16) << 30
+                 | (u64)(e1 & 1023) << 40 | (u64)(o1 & 1023) << 50 | (u64)(e1 >> 16) << 60;
+    const u64 hi = (e1 >> 16) >> 4 | (u64)(o1 >> 16) << 6;
     return o ? lo >> (2 * o) | hi << (64 - 2 * o) : lo;
 }
 /* Signed bytes v - k from bytes v >= 0 of at most 8, k = 1 or 4: no borrow crosses a byte. */
@@ -319,9 +334,14 @@ DEV void gt_words(int type, const u8 *blk, int j, u32 *A, u32 *B) {
    A word's four trits start at trit o of its first byte and end in that byte or the next; the next
    byte is still in the plane (the last word's trits 252..255 start in byte 50 of 52). */
 DEV u32 gt_bytes(const u8 *pl, int p, int q) { return (u32)pl[p] | (u32)pl[p + 1] << 8 | (u32)pl[q] << 16 | (u32)pl[q + 1] << 24; }
-/* The base-4 digits t + 1 of trits o .. o + 3 of two plane bytes (bits 0..7 the first) as bytes 0..3:
-   the same digits gt_run lays out, four at a time. */
-DEV u32 gt_four(u32 two, int o) { return spread2(((pt5_b4(two & 255) | pt5_b4(two >> 8) << 10) >> (2 * o)) & 255); }
+/* The base-4 digits t + 1 of the word's trits, oa .. oa + 3 of bytes p, p + 1 (*a) and ob .. ob + 3
+   of q, q + 1 (*b), as bytes 0..3: the same digits gt_run lays out, four at a time. */
+DEV void gt_four(u32 w, int oa, int ob, u32 *a, u32 *b) {
+    u32 e, o;
+    pt5_four(w, &e, &o);
+    *a = spread2(((e & 1023) | (o & 1023) << 10) >> (2 * oa) & 255);
+    *b = spread2(((e >> 16) | (o >> 16) << 10) >> (2 * ob) & 255);
+}
 typedef float w_t;
 #define W_HALF(h) half_f(h)
 typedef struct { u32 A[4], B[4]; int sa, sb, mn; w_t dw, dmin; } run_t;
@@ -2149,10 +2169,12 @@ DEV void word_make(int type, const wraw_t *W, int j, int c, word_t *R) {
         R->dw = W->f;
     } else if (type == 1001 || type == 1002) {    /* the words gt_words gives, four trits at a time */
         const int oa = (32 * j + 4 * c) % 5, ob = (32 * j + 16 + 4 * c) % 5;
-        u32 a = gt_four(W->w & 65535, oa), b = gt_four(W->w >> 16, ob);
+        u32 a, b;
+        gt_four(W->w, oa, ob, &a, &b);
         if (type == 1002) {
-            a += 3 * gt_four(W->x & 65535, oa); b += 3 * gt_four(W->x >> 16, ob);
-            R->A = minus_k(a, 4); R->B = minus_k(b, 4);
+            u32 ha, hb;
+            gt_four(W->x, oa, ob, &ha, &hb);
+            R->A = minus_k(a + 3 * ha, 4); R->B = minus_k(b + 3 * hb, 4);
         } else { R->A = minus_k(a, 1); R->B = minus_k(b, 1); }
         R->sa = R->sb = (int)(i8)(u8)(W->q >> 16);
         R->dw = W_HALF((u32)W->q & 65535);
