@@ -2057,6 +2057,48 @@ KERNEL k_copy(float *y, const float *x, int n) {
     const int t = tid();
     if (t < n) y[t] = x[t];
 }
+/* ---- L-7 on the card: the greedy token of each slot's logits ----
+   (value, id) a before (bv, bj): the larger value, the lower id between equal values. Two zeros of
+   different sign are equal here, as in the host's argmax (df_model.c), which keeps the first. */
+DEV int am_before(float v, float j, float bv, float bj) { return v > bv || (v == bv && j < bj); }
+/* The 32 candidates of a warp, lane by lane: every lane leaves with the same pick. */
+#define AM_WARP(bv, bj) do { \
+    float cv_ = -__builtin_inff(), cj_ = 0x1p24f; \
+    WALL(amv, bv); WALL(amj, bj); \
+    for (int l_ = 0; l_ < 32; l_++) { const float v_ = WAT(amv, bv, l_), j_ = WAT(amj, bj, l_); if (am_before(v_, j_, cv_, cj_)) { cv_ = v_; cj_ = j_; } } \
+    bv = cv_; bj = cj_; \
+} while (0)
+/* DF_AM_W warps a slot (slot b's logits at lg + b lstride): warp w scans ids w chunk .. (w + 1) chunk - 1,
+   lane s every 32nd from w chunk + s, in order; out: its (value, id) at am[2 (b DF_AM_W + w)]. Ids are
+   below 2^24, exact as binary32. A value that is not finite sets the flag (L-1) and takes no part. */
+KERNEL k_am_part(const float *lg, int V, u64 lstride, float *am, int *flag, int nslot) {
+    const int t = tid(), s = t & 31, sb = (t >> 5) / DF_AM_W, w = (t >> 5) - sb * DF_AM_W;
+    if (sb >= nslot) return;
+    const float *x = (const float *)((u64)lg + (u64)sb * lstride);
+    const int chunk = (V + DF_AM_W - 1) / DF_AM_W, j1 = w * chunk + chunk < V ? w * chunk + chunk : V;
+    float bv = -__builtin_inff(), bj = 0x1p24f;
+    int bad = 0;
+    for (int j = w * chunk + s; j < j1; j += 32) {
+        const float v = x[j];
+        if (!(v - v == 0.0f)) { bad = 1; continue; }
+        if (v > bv) { bv = v; bj = (float)j; }
+    }
+    if (bad) flag[0] = 1;
+    AM_WARP(bv, bj);
+    if (s == 0) { am[2 * (sb * DF_AM_W + w)] = bv; am[2 * (sb * DF_AM_W + w) + 1] = bj; }
+}
+/* A warp a slot: the DF_AM_W candidates of k_am_part, lane s every 32nd from s; out: the slot's id at tok[b]. */
+KERNEL k_am_pick(const float *am, int nslot, int *tok) {
+    const int t = tid(), s = t & 31, sb = t >> 5;
+    if (sb >= nslot) return;
+    float bv = -__builtin_inff(), bj = 0x1p24f;
+    for (int w = s; w < DF_AM_W; w += 32) {
+        const float v = am[2 * (sb * DF_AM_W + w)], j = am[2 * (sb * DF_AM_W + w) + 1];
+        if (am_before(v, j, bv, bj)) { bv = v; bj = j; }
+    }
+    AM_WARP(bv, bj);
+    if (s == 0) tok[sb] = (int)bj;
+}
 /* The MTP block's pair (GRAPH.md "MTP block"), W warps per position of a launch: h_norm = rms_norm(h
    over all hc E elements) * hnorm and e_norm = rms_norm(e) * enorm, where e is the token row in the
    slot's n-gram input and h the residual streams `back` slots before (mh for a slot before the
