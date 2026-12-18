@@ -1846,6 +1846,9 @@ int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *
         const df_model *m = c->m; const df_dev *g = &c->g;
         int E = m->n_embd, hcd = m->hc * E, V = m->n_vocab, nw = hcd + E + 128 + DF_ST_N, done = 0;
         const double g0 = g_gpu_s; (void)g0;
+#ifndef DF_INFERENCE
+        const double s0 = c->gpu_step;     /* a pass with no drafts is a df_card_step: its time is the generation's */
+#endif
         if (c->bad || n < 0 || D < 0 || D > DF_MTP_MAX || y0 < 0 || y0 >= V || c->pos + n > c->n_ctx) return c->bad = 1;
         if (D > 0 && (!c->mtp_on || c->last_only || c->n_slot < D + 1)) return c->bad = 1;
         float *lg = (float *)xalloc((size_t)(D + 1) * (size_t)V, sizeof(float));
@@ -1909,7 +1912,7 @@ int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *
         c->nb = 0; c->snap_on = 0;
         if (next) *next = y;
         free(lg);
-        DIAG(c->gpu_gen += g_gpu_s - g0);
+        DIAG(c->gpu_gen += g_gpu_s - g0; c->gpu_step = s0);
         return c->bad;
     }
 }
