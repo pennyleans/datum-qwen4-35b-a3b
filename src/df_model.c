@@ -104,9 +104,12 @@ static size_t gt_first_bad(const df_tensor *t, int bb, int *rule) {
 static void gt_load(ld_t *l, df_model *m) {
     char msg[192];
     const df_gguf *g = m->g;
+    /* The n-gram table first, then the rest: the check reads every block once, and the routed experts,
+       read last, are then still in the page cache when the card maps them (a file set larger than RAM). */
+    for (int pass = 0; pass < 2; pass++)
     for (int i = 0; i < df_gguf_n_tensors(g) && !l->bad; i++) {
         const df_tensor *t = df_gguf_tensor_at(g, i);
-        if (!DF_IS_GT(t->type)) continue;
+        if (!DF_IS_GT(t->type) || !strcmp(t->name, "per_layer_token_embd.weight") == pass) continue;
         m->gt = 1;
         int xs = t->type == DF_GT1_XS || t->type == DF_GT2_XS;
         int routed = !strncmp(t->name, "blk.", 4) && (ends(t->name, ".ffn_gate_exps.weight") || ends(t->name, ".ffn_up_exps.weight")
