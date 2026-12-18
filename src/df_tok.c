@@ -435,9 +435,9 @@ int df_tok_encode(const df_tok *t, const char *text, size_t n, int add_special, 
     ids_t out = {0};
     work_t k = {0};
     if (n) fpush(&a, (frag_t){-1, 0, n});
-    for (int si = 0; si < t->n_special && n && !a.bad && !b.bad; si++) {
+    for (int si = 0; si < t->n_special && n && !a.bad && !b.bad && parse_special != DF_TOK_DATA; si++) {
         int32_t id = t->special[si];
-        if (!parse_special && (t->attr[id] & (A_CONTROL | A_UNKNOWN))) continue;
+        if (parse_special != DF_TOK_SPECIAL && (t->attr[id] & (A_CONTROL | A_UNKNOWN))) continue;
         const str *sp = &t->text[id];
         if (!find(text, n, sp->s, sp->n)) continue;
         b.n = 0;

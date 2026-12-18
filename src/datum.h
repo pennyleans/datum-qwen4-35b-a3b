@@ -1,0 +1,39 @@
+/* What datum's commands share: the settings of one run and the receipt of an answer. */
+#ifndef DATUM_H
+#define DATUM_H
+#include "df_chat.h"
+#include "df_gen.h"
+
+#define DATUM_VERSION "0.3.0"
+
+typedef struct {
+    const char *target;                 /* PTX, Metal source, or CPU threads */
+    const char *paths[8]; int n_paths;  /* the model's files, as df_model_load takes them */
+    const char *model;                  /* the model file (its tokenizer and chat protocol) */
+    const char *name;                   /* the model's name in the API */
+    int ctx, keep, max;                 /* positions, checkpoints, most answer ids (0: the context's room) */
+    df_sampler s;
+    const char *effort;                 /* xhigh, high, low, off */
+    int think;                          /* chat: 1 show reasoning, 0 hide it */
+    int think_max;                      /* > 0: reasoning ends after this many ids (</think> takes the last place) */
+    const char *host; int port;         /* serve */
+    const char *receipts;               /* serve: a directory for one receipt per answer, or NULL */
+    int stash_mb;                       /* serve: host memory for conversations set aside (multi-chat cache) */
+    int think_inline;                   /* serve: reasoning inside the content as <think>...</think> (else reasoning_content) */
+    int cors_all;                       /* serve: any web page may call (else this machine's own pages only) */
+    const char *api_key;                /* serve: a key every request must carry, or NULL */
+} datum_cfg;
+
+/* The receipt of one answer as a JSON object: what replays it (files, sampler, prompt and answer digests). */
+void datum_receipt(db *b, const datum_cfg *cfg, const char *device, const df_sampler *s, const char *effort, const df_gen_out *g);
+const char *datum_finish(int finish);   /* the OpenAI finish reason: stop, length, ... */
+
+int datum_chat(df_run *r, df_chat *c, datum_cfg *cfg);
+int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg);
+/* The prompt of a request (an OpenAI chat or text completion body) as the server makes it: its ids on one
+ * line, or with segments its segments, one JSON [special, text] a line. */
+/* An answer again from its receipt file (serve --receipts): the same prompt ids, sampler and JSON constraint,
+ * id by id. 0 when every id matches. */
+int datum_replay(df_run *r, df_chat *c, datum_cfg *cfg, const char *text, size_t n);
+int datum_render(df_chat *c, const datum_cfg *cfg, const char *body, size_t n, int segments);
+#endif

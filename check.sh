@@ -2,14 +2,16 @@
 # One command: build with the local C compiler, run, and compare with the pinned digests (DIGESTS).
 #   1. the 11 kernels on the fixtures, and the 4 of edition 3          (seconds, any machine)
 #   2. the forward pass on the small synthetic model                   (needs tiny.gguf, see below),
-#      the same with edition 3 experts and n-gram table (fixtures/tiny_gt*.gguf), and the L-8b refusals
+#      the same with edition 3 experts and n-gram table (fixtures/tiny_gt*.gguf), and the L-8b refusals;
+#      datum (chat and serve): one context across prompts, JSON mode, the server's APIs (python3)
 #   3. the same on this machine's NVIDIA card, from the committed PTX  (when the driver library is present)
 #   4. the real model, when its two files are given: the tokenizer, the CPU, then the card; the stock pair
 #      (model_file, table_file) or the GT1 pair (gt_model_file, gt_table_file), each with its own logits pin
 # usage: sh check.sh [MODEL.gguf TABLE.gguf_file]
 # Environment: CC (compiler), OUT (work directory, default a temporary one), THREADS (default: all),
 #   TINY (another path for the small model fixtures/tiny.gguf; when neither exists tools/make_tiny.py writes it,
-#   which needs python3 with numpy and gguf), CARD=0 skips the card, CARD=1 requires it.
+#   which needs python3 with numpy and gguf), CARD=0 skips the card, CARD=1 requires it,
+#   ENCODER (encoding_qwen4.py of Qwen/Qwen4-35B-A3B: datum's chat prompts are checked against it).
 # Prints PASS, SKIP or FAIL per step and writes OUT/receipt.json. Exit status 0 only when no step failed.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -371,6 +373,47 @@ elif [ -z "$gt_logits" ]; then
     note SKIP "mods: the edition 3 synthetic model did not run"
 fi
 
+# ---- 2f. datum (chat and serve): one context across prompts, JSON mode, the server's APIs ----
+$cc -std=c17 -O2 -Wall -Wextra -I"$here/src" "$here/src/json_test.c" "$here/src/df_grammar.c" "$here/src/df_chat.c" "$here/src/df_json.c" \
+    "$here/src/df_tok.c" "$here/src/df_gguf.c" -lm -o "$out/json_test"
+r=$("$out/json_test" | tail -1) && note PASS "JSON mode: $r" || note FAIL "JSON mode: $r"
+# Prompts of the synthetic model's ids on one context: a prompt, its extension, a branch from its middle,
+# the prompt again, another, the extension extended; then two long ones by turns (the stash). Each answer
+# must equal the one generate gives the line alone.
+check_feed() {
+    "$1" feed --max 8 --keep "$3" --stash-mb "$4" "$2" "$tiny" < "$out/feed.ids" > "$out/feed.got" 2> /dev/null &&
+    cmp -s "$out/feed.got" "$out/feed.want"
+}
+if [ -n "$tiny_logits" ]; then
+    awk '{for (i = 1; i <= NF; i++) a[n++] = $i} END {
+        line(0, 40); line2(0, 40, 40, 20); line2(0, 25, 60, 31); line(0, 40); line(100, 51); line2(0, 40, 40, 31)
+        line(0, 200); line2(100, 200, 0, 30); line(0, 200); line2(100, 200, 0, 30); line(0, 200) }
+        function line(f, k,  i) { for (i = 0; i < k; i++) printf "%s%s", a[(f + i) % n], (i + 1 < k ? " " : "\n") }
+        function line2(f, k, g, m,  i) { for (i = 0; i < k; i++) printf "%s ", a[(f + i) % n]; line(g, m) }' "$here/fixtures/tiny.ids" > "$out/feed.ids"
+    "$out/generate" 1 0 8 999 998 "$tiny" < "$out/feed.ids" > "$out/feed.want" 2> /dev/null
+    save_be=$card_be; card_be=""; build_datum; datum_cpu=$bin; card_be=$save_be
+    check_feed "$datum_cpu" 1 8 64 && check_feed "$datum_cpu" "$threads" 1 0 &&
+        note PASS "datum: $(wc -l < "$out/feed.ids" | tr -d ' ') prompts on one context (checkpoints, rewinds, the stash), each answered as if alone ($be)" ||
+        note FAIL "datum: prompts on one context differ from each alone ($be; $out/feed.got)"
+    if python3 -c "import json" 2>/dev/null && python3 "$here/tools/make_tiny_chat.py" "$tiny" "$here/README.md" "$out/tiny_chat.gguf"; then
+        if python3 "$here/tools/check_serve.py" "$datum_cpu" "$threads" "$out/tiny_chat.gguf" > "$out/serve-cpu.log" 2>&1; then
+            note PASS "datum serve on the synthetic chat model ($be): $(grep -c '^PASS' "$out/serve-cpu.log") checks of the OpenAI and Ollama APIs"
+        else
+            grep '^FAIL' "$out/serve-cpu.log"; note FAIL "datum serve ($be; log: $out/serve-cpu.log)"
+        fi
+        if [ -n "${ENCODER:-}" ]; then
+            python3 "$here/tools/check_chat.py" "$ENCODER" "$datum_cpu" "$out/tiny_chat.gguf" > "$out/chat.log" 2>&1 &&
+                note PASS "datum: $(tail -1 "$out/chat.log" | sed 's/^PASS //')" || { grep '^FAIL' "$out/chat.log"; note FAIL "datum: chat rendering (log: $out/chat.log)"; }
+        else
+            note SKIP "datum: chat rendering vs the upstream encoder (set ENCODER to encoding_qwen4.py of Qwen/Qwen4-35B-A3B)"
+        fi
+    else
+        note SKIP "datum serve: no python3"
+    fi
+else
+    note SKIP "datum: needs the synthetic model"
+fi
+
 # ---- 3. card ----
 ptx=$here/ptx/df_fwd.ptx; metal=$here/src/df_metal.metal
 ptx_sha=$(sum "$ptx"); ptx80_sha=$(sum "$here/ptx/df_fwd80.ptx"); metal_sha=$(sum "$metal")
@@ -448,6 +491,14 @@ elif [ "$card" = 1 ]; then
     fi
     if [ -n "$tiny_logits" ]; then
         check_ask "$kern_file" card
+        build_datum
+        check_feed "$bin" "$target" 8 64 && note PASS "datum on the card: prompts on one context (checkpoints, rewinds, the stash), each answered as if alone" ||
+            note FAIL "datum on the card: prompts on one context differ from each alone ($out/feed.got)"
+        if [ -f "$out/tiny_chat.gguf" ]; then
+            python3 "$here/tools/check_serve.py" "$bin" "$target" "$out/tiny_chat.gguf" > "$out/serve-card.log" 2>&1 &&
+                note PASS "datum serve on the card: $(grep -c '^PASS' "$out/serve-card.log") checks of the OpenAI and Ollama APIs" ||
+                { grep '^FAIL' "$out/serve-card.log"; note FAIL "datum serve on the card (log: $out/serve-card.log)"; }
+        fi
         if check_card "$out/card-tiny.log"; then
             note PASS "card: synthetic steps match the CPU at every layer and in the logits"
         else

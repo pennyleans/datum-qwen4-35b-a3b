@@ -58,7 +58,7 @@ fi
 # unless the question starts with white space or spells a control token.
 [ $effort = off ] && think='<think></think>' || think='<think>'
 printf '<|im_start|>system\nReasoning effort is set to %s.<|im_end|>\n<|im_start|>user\n' "$effort" | "$out/tok" "$model" encode --special > "$out/p1.ids"
-printf '%s' "$q" | "$out/tok" "$model" encode > "$out/p2.ids"
+printf '%s' "$q" | "$out/tok" "$model" encode --data > "$out/p2.ids"
 printf '<|im_end|>\n<|im_start|>assistant\n%s' "$think" | "$out/tok" "$model" encode --special > "$out/p3.ids"
 cat "$out/p1.ids" "$out/p2.ids" "$out/p3.ids" | tr '\n' ' ' | sed 's/  */ /g; s/ $//' > "$out/prompt.ids"; echo >> "$out/prompt.ids"
 [ $only = 1 ] && { cat "$out/prompt.ids"; exit 0; }

@@ -81,6 +81,20 @@ void df_card_draft(df_card *c, df_draft_fn fn, void *user);    /* a test: fn may
 /* A fresh context on the same weights: position 0, the recurrent state zero (the caches hold nothing a
    later position reads before writing it). */
 void df_card_reset(df_card *c);
+/* Checkpoints, as df_ctx_keep, df_ctx_save and df_ctx_back (df_model.h): the recurrent region and the
+   trunk's last residual streams, copied on the card. */
+int df_card_keep(df_card *c, int n);
+int df_card_save(df_card *c, int slot);
+int df_card_back(df_card *c, int slot);
+/* Before a thread other than the one that made the card drives it (CUDA keeps a context per thread). */
+void df_card_bind(df_card *c);
+/* The stash: a checkpoint and the caches of the positions before it, in host memory (df_card_stash_bytes
+ * for a checkpoint at pos). out writes checkpoint slot's; in makes the card hold them again, the caches from
+ * position from on (the card holds the same before from), at pos, with ids[from .. pos) as those positions'
+ * tokens (the n-gram rows read them). Nonzero on refusal. */
+size_t df_card_stash_bytes(const df_card *c, int pos);
+int df_card_stash_out(df_card *c, int slot, void *host);
+int df_card_stash_in(df_card *c, const void *host, const int32_t *ids, int from, int pos);
 #ifndef DF_INFERENCE
 /* Converter taps (src/gtcal.c, tools/quant_gt.py; not a law run): after the routed experts' products
    of each layer il with want[il] (n_layer: the MTP block), fn gets per position the record df_ctx_tap's
