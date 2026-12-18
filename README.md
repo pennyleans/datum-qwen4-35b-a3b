@@ -57,7 +57,7 @@ Datum answers one question per run with greedy decoding. Pass the stock `UD-IQ4_
 ### Chat and a local server (OpenAI and Ollama APIs)
 
 ```sh
-gt="models/Qwen4-35B-A3B-GT1.gguf models/Qwen4-35B-A3B-GT1-engram.gguf_file"
+gt="models/Qwen4-35B-A3B-GT1.dpf models/Qwen4-35B-A3B-GT1-engram.dpf"
 sh datum.sh chat $gt     # a conversation in this terminal
 sh datum.sh serve $gt    # OpenAI and Ollama APIs on http://127.0.0.1:11434
 ```

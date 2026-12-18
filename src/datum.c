@@ -29,7 +29,7 @@
 #endif
 
 const char *datum_finish(int f) {
-    return f == DF_FIN_STOP ? "stop" : f == DF_FIN_LENGTH ? "length" : f == DF_FIN_CANCEL ? "cancelled" : "refused";
+    return f == DF_FIN_STOP ? "stop" : f == DF_FIN_LENGTH ? "length" : f == DF_FIN_CANCEL ? "cancelled" : f == DF_FIN_DEAD ? "no token fits the schema" : "refused";
 }
 
 static long long file_bytes(const char *p) {
@@ -50,7 +50,7 @@ static const char *base(const char *p) {
     return b;
 }
 
-void datum_receipt(db *b, const datum_cfg *cfg, const char *device, const df_sampler *s, const df_gen_out *g) {
+void datum_receipt(db *b, const datum_cfg *cfg, const char *device, const df_sampler *s, const char *effort, const df_gen_out *g) {
     db_s(b, "{\"datum\":\"" DATUM_VERSION "\",\"files\":[");
     for (int i = 0; i < cfg->n_paths; i++) {
         db_s(b, i ? ",{\"name\":" : "{\"name\":");
@@ -58,6 +58,7 @@ void datum_receipt(db *b, const datum_cfg *cfg, const char *device, const df_sam
         db_printf(b, ",\"bytes\":%lld}", file_bytes(cfg->paths[i]));
     }
     db_s(b, "],\"device\":"); db_str(b, device, strlen(device));
+    db_s(b, ",\"effort\":"); db_str(b, effort, strlen(effort));
     db_printf(b, ",\"sampler\":{\"temp\":%.6f,\"top_k\":%d,\"top_p\":%.6f,\"seed\":%llu}", (double)s->temp, s->top_k,
               (double)s->top_p / 1e6, (unsigned long long)s->seed);
     db_printf(b, ",\"prompt_ids\":%d,\"prompt_sha256\":\"%s\",\"reused_ids\":%d,\"answer_ids\":%d,\"answer_sha256\":\"%s\",\"finish\":\"%s\"}",
@@ -184,6 +185,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(f, "--api-key")) cfg.api_key = x;
         else { fprintf(stderr, "refused: unknown flag %s\n%s", f, usage); return 2; }
     }
+    if (!cfg.api_key && getenv("DATUM_API_KEY") && *getenv("DATUM_API_KEY")) cfg.api_key = getenv("DATUM_API_KEY");    /* off the command line */
     const char *receipt = NULL;
     if (!cfg.target && i < argc) cfg.target = argv[i++];
     if (!strcmp(cmd, "replay") && i < argc) receipt = argv[i++];
@@ -199,6 +201,7 @@ int main(int argc, char **argv) {
         snprintf(nm, sizeof nm, "%s", base(cfg.model));
         size_t L = strlen(nm);
         if (L > 5 && !strcmp(nm + L - 5, ".gguf")) nm[L - 5] = 0;
+        else if (L > 4 && !strcmp(nm + L - 4, ".dpf")) nm[L - 4] = 0;
         cfg.name = nm;
     }
 

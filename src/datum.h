@@ -24,7 +24,7 @@ typedef struct {
 } datum_cfg;
 
 /* The receipt of one answer as a JSON object: what replays it (files, sampler, prompt and answer digests). */
-void datum_receipt(db *b, const datum_cfg *cfg, const char *device, const df_sampler *s, const df_gen_out *g);
+void datum_receipt(db *b, const datum_cfg *cfg, const char *device, const df_sampler *s, const char *effort, const df_gen_out *g);
 const char *datum_finish(int finish);   /* the OpenAI finish reason: stop, length, ... */
 
 int datum_chat(df_run *r, df_chat *c, datum_cfg *cfg);

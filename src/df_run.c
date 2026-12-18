@@ -37,6 +37,7 @@ struct df_run {
 #define B_STASH_BYTES(r, p) df_card_stash_bytes((r)->c, p)
 #define B_STASH_OUT(r, s, h) df_card_stash_out((r)->c, s, h)
 #define B_STASH_IN(r, h, i, f, p) df_card_stash_in((r)->c, h, i, f, p)
+#define B_BIND(r) df_card_bind((r)->c)
 #else
 #define B_PREFILL(r, t, n, from, fn, u) df_prefill((r)->c, t, n, from, fn, u)
 #define B_STEP(r, id) df_step((r)->c, id, (r)->lg)
@@ -46,6 +47,7 @@ struct df_run {
 #define B_STASH_BYTES(r, p) df_ctx_stash_bytes((r)->c, p)
 #define B_STASH_OUT(r, s, h) df_ctx_stash_out((r)->c, s, h)
 #define B_STASH_IN(r, h, i, f, p) df_ctx_stash_in((r)->c, h, i, f, p)
+#define B_BIND(r) ((void)(r))
 #endif
 
 df_run *df_run_open(const char *target, const char **paths, int n_paths, int n_ctx, int n_keep, char *err, int cap) {
@@ -111,6 +113,7 @@ const int32_t *df_run_ids(const df_run *r) { return r->ids; }
 const float *df_run_logits(const df_run *r) { return r->lg; }
 
 void df_run_reset(df_run *r) {
+    B_BIND(r);
     B_RESET(r);
     r->pos = 0;
     for (int i = 0; i < r->n_keep; i++) r->ck_pos[i] = -1;
@@ -215,6 +218,7 @@ static void restore(df_run *r, const int32_t *ids, int n, int *same) {
 int df_run_feed(df_run *r, const int32_t *ids, int n, const int *marks, int n_marks, int *fed) {
     if (fed) *fed = 0;
     if (n < 1 || n > r->n_ctx) return 1;
+    B_BIND(r);                                  /* the server drives the model from more than one thread */
     for (int i = 0; i < n; i++) if (ids[i] < 0 || ids[i] >= r->m->n_vocab) return 1;
     int same = lcp(r->ids, r->pos, ids, n);
     r->restored = 0;
@@ -244,6 +248,7 @@ int df_run_feed(df_run *r, const int32_t *ids, int n, const int *marks, int n_ma
 
 int df_run_step(df_run *r, int32_t id) {
     if (r->pos >= r->n_ctx || id < 0 || id >= r->m->n_vocab) return 1;
+    B_BIND(r);
     r->ids[r->pos] = id;
     if (B_STEP(r, id)) { df_run_reset(r); return 1; }
     r->pos++;

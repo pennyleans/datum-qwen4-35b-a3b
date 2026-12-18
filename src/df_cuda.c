@@ -35,6 +35,7 @@ static void *function(const char *name) { void *f = df_emu_lookup(name); if (!f)
 static void launch(void *fn, unsigned gx, unsigned bx, void **params) { df_emu_launch(fn, gx * bx, params); }
 #endif
 static void open_driver(const char *ptx, size_t n, char *name, int cap) { (void)ptx; (void)n; snprintf(name, (size_t)cap, "host emulation"); }
+static inline void cu_bind(void) {}
 #else
 #if defined(_WIN32)
 #include <windows.h>
@@ -109,7 +110,8 @@ static void *load_module(const char *ptx) {
     if ((r = cu.module_load(&mod, ptx, jit_regs ? 3 : 2, opt, val))) { fprintf(stderr, "%s\n", log); refuse("cuModuleLoadDataEx", r); }
     return mod;
 }
-static void *cu_lib;
+static void *cu_lib, *cu_ctx;
+static int (CU_API *cu_set)(void *);
 /* Registers per thread the driver's compiler gave a kernel (CU_FUNC_ATTRIBUTE_NUM_REGS), or -1. It bounds
    how many warps a multiprocessor holds at once. */
 static inline int func_regs(void *fn) {
@@ -154,8 +156,12 @@ static void open_driver(const char *ptx, size_t n, char *name, int cap) {
     if ((r = cu.device_name(name, cap, dev))) refuse("cuDeviceGetName", r);
     if ((r = cu.ctx_retain(&ctx, dev))) refuse("cuDevicePrimaryCtxRetain", r);
     if ((r = cu.ctx_push(ctx))) refuse("cuCtxPushCurrent", r);
+    cu_ctx = ctx;
+    if (!(cu_set = (int (CU_API *)(void *))lib_sym(lib, "cuCtxSetCurrent"))) refuse("cuCtxSetCurrent", 0);
     if (ptx) module = load_module(ptx);
 }
+/* The driver keeps a current context per thread: another thread that drives the card makes it current first. */
+static inline void cu_bind(void) { int r = cu_set(cu_ctx); if (r) refuse("cuCtxSetCurrent", r); }
 
 #ifdef DF_GRAPH     /* a fixed chain of launches recorded once and replayed with one call */
 typedef struct { void *func; unsigned gx, gy, gz, bx, by, bz, shared; void **params, **extra; void *kern, *ctx; } cu_knode;

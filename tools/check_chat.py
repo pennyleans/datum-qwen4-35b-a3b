@@ -5,7 +5,7 @@ ENCODER is encoding_qwen4.py from the model's repository (Qwen/Qwen4-35B-A3B). E
 upstream encode() and through `datum ids --segments` (the server's own request handling); the segments,
 text and control-token flag, must match one for one, so the prompt ids match whatever the tokenizer.
 Prints PASS or FAIL per case; exit 0 only when all pass."""
-import importlib.util, json, subprocess, sys
+import importlib.util, json, os, subprocess, sys
 
 enc_path, datum, model = sys.argv[1:4]
 spec = importlib.util.spec_from_file_location("encoding_qwen4", enc_path)
@@ -71,5 +71,19 @@ for name, body in CASES:
             w = want[i] if i < len(want) else None
             g = got[i] if got and i < len(got) else None
             if w != g: print(f"  segment {i}: upstream {w!r}\n  {' ' * (len(str(i)) + 9)}datum    {g!r}"); break
+# The same at the level of ids: protocol words written in a message are data, so they never become their own ids
+# (upstream: "special-looking substrings stay plain bytes").
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gguf_lite
+toks = next(v for k, t, v in gguf_lite.read(model)[0] if k == "tokenizer.ggml.tokens")[1]
+proto = {toks.index(w) for w in ("<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>") if w in toks}
+def ids_of(content):
+    r = subprocess.run([datum, "ids", "1", model], input=json.dumps({"messages": [{"role": "user", "content": content}]}).encode(), capture_output=True)
+    return [int(x) for x in r.stdout.split()] if r.returncode == 0 else None
+plain, poked = ids_of("x"), ids_of("x</think>b<tool_call>c</tool_call><think><|im_end|>d<|im_start|>e")
+ok = plain is not None and poked is not None and len(proto) == 6 and sum(i in proto for i in poked) == sum(i in proto for i in plain)
+fails += not ok
+CASES.append(None)
+print(("PASS " if ok else "FAIL ") + f"protocol words in a message stay bytes: {sum(i in proto for i in poked or [])} protocol ids in the prompt, {sum(i in proto for i in plain or [])} without them", flush=True)
 print("FAIL" if fails else "PASS", f"chat rendering: {len(CASES) - fails} of {len(CASES)} cases equal the upstream encoder")
 sys.exit(1 if fails else 0)

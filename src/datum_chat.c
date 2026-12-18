@@ -39,9 +39,9 @@ static void emit(void *u, int part, const char *s, size_t n) {
     } else {
         if (t->shown_think && t->part == DF_PART_THINK) fputs(t->tty ? "\033[0m\n\n" : "\n</think>\n\n", stdout);
         if (part == DF_PART_CALL) {
-            if (t->calls.n) db_s(&t->calls, ",");
             db name = {0}, args = {0};
             if (!df_chat_call(s, n, &name, &args)) {
+                if (t->calls.n) db_s(&t->calls, ",");
                 db_s(&t->calls, "{\"type\":\"function\",\"function\":{\"name\":"); db_str(&t->calls, name.p ? name.p : "", name.n);
                 db_s(&t->calls, ",\"arguments\":"); db_str(&t->calls, args.p, args.n); db_s(&t->calls, "}}");
                 printf("%s[tool call] %s %s%s\n", t->tty ? "\033[36m" : "", name.p ? name.p : "", args.p, t->tty ? "\033[0m" : "");
@@ -102,7 +102,7 @@ static void help(void) {
 int datum_chat(df_run *r, df_chat *c, datum_cfg *cfg) {
     int tty = isatty(fileno(stdout)), in_tty = isatty(fileno(stdin));
     db hist = {0}, sys = {0}, receipt = {0};      /* hist: the messages after the system one, comma-separated */
-    size_t last_user_at = 0;                     /* hist bytes before the last user message (for /retry) */
+    size_t user_end = 0;                         /* hist bytes through the last user message (for /retry) */
     char err[256];
     signal(SIGINT, on_int);
     if (in_tty) {
@@ -126,9 +126,9 @@ int datum_chat(df_run *r, df_chat *c, datum_cfg *cfg) {
             else if (!strcmp(in, "/system")) { sys.n = 0; if (arg && *arg) db_str(&sys, arg, strlen(arg)); }
             else if (!strcmp(in, "/temp") && arg && df_sampler_flag(&cfg->s, "--temp", arg) == 1) printf("temp %g\n", (double)cfg->s.temp);
             else if (!strcmp(in, "/seed") && arg && df_sampler_flag(&cfg->s, "--seed", arg) == 1) printf("seed %llu\n", (unsigned long long)cfg->s.seed);
-            else if (!strcmp(in, "/reset")) { hist.n = 0; if (hist.p) hist.p[0] = 0; puts("a new conversation"); }
+            else if (!strcmp(in, "/reset")) { hist.n = 0; user_end = 0; if (hist.p) hist.p[0] = 0; puts("a new conversation"); }
             else if (!strcmp(in, "/receipt")) puts(receipt.n ? receipt.p : "no answer yet");
-            else if (!strcmp(in, "/retry") && last_user_at < hist.n) { hist.n = last_user_at; hist.p[hist.n] = 0; retry = 1; cfg->s.seed++; }
+            else if (!strcmp(in, "/retry") && user_end && user_end < hist.n) { hist.n = user_end; hist.p[hist.n] = 0; retry = 1; cfg->s.seed++; }
             else if (!strcmp(in, "/save") && arg) {
                 FILE *f = fopen(arg, "wb");
                 if (!f) printf("cannot write %s\n", arg);
@@ -142,17 +142,19 @@ int datum_chat(df_run *r, df_chat *c, datum_cfg *cfg) {
             else if (!strcmp(in, "/load") && arg) {
                 FILE *f = fopen(arg, "rb");
                 size_t n = 0; char *t = NULL;
-                if (f) { fseek(f, 0, SEEK_END); n = (size_t)ftell(f); fseek(f, 0, SEEK_SET); t = (char *)malloc(n + 1); if (t && fread(t, 1, n, f) != n) n = 0; fclose(f); }
+                long L = f && !fseek(f, 0, SEEK_END) ? ftell(f) : -1;           /* a regular file */
+                if (f && L >= 0 && !fseek(f, 0, SEEK_SET)) { n = (size_t)L; t = (char *)malloc(n + 1); if (t && fread(t, 1, n, f) != n) n = 0; }
+                if (f) fclose(f);
                 dj *m = t ? dj_parse(t, n, err, sizeof err) : NULL;
-                if (!m || m->t != DJ_ARR) printf("cannot read %s: %s\n", arg, m ? "expected an array" : t ? err : "no file");
+                if (!m || m->t != DJ_ARR) printf("cannot read %s: %s\n", arg, m ? "expected an array" : t ? err : "not a readable file");
                 else {
-                    hist.n = 0; sys.n = 0; db_put(&hist, "", 0);
+                    hist.n = 0; sys.n = 0; user_end = 0; db_put(&hist, "", 0);
                     for (dj *x = m->kid; x; x = x->next) {
                         const char *role = dj_str(dj_get(x, "role"));
                         if (role && !strcmp(role, "system") && !sys.n && x == m->kid) { const dj *ct = dj_get(x, "content"); if (ct && ct->t == DJ_STR) db_str(&sys, ct->s, ct->n); continue; }
                         if (hist.n) db_s(&hist, ",");
-                        if (role && !strcmp(role, "user")) last_user_at = hist.n ? hist.n - 1 : 0;
                         db_json(&hist, x);
+                        if (role && !strcmp(role, "user")) user_end = hist.n;
                     }
                     printf("loaded %d messages\n", dj_count(m));
                 }
@@ -163,9 +165,9 @@ int datum_chat(df_run *r, df_chat *c, datum_cfg *cfg) {
         }
         if (!retry) {
             if (!in[0]) { free(in); continue; }
-            last_user_at = hist.n;
             if (hist.n) db_s(&hist, ",");
             db_s(&hist, "{\"role\":\"user\",\"content\":"); db_str(&hist, in, strlen(in)); db_s(&hist, "}");
+            user_end = hist.n;                  /* /retry cuts the history back to here */
         }
         free(in);
         /* the whole conversation, rendered */
@@ -194,7 +196,7 @@ int datum_chat(df_run *r, df_chat *c, datum_cfg *cfg) {
         df_stream_end(t.st);
         if (t.shown_think && t.part == DF_PART_THINK) fputs(tty ? "\033[0m\n" : "\n</think>\n", stdout);
         if (!t.think && tty && t.n_think) printf("\r\033[K");
-        receipt.n = 0; datum_receipt(&receipt, cfg, df_run_device(r), &cfg->s, &g);
+        receipt.n = 0; datum_receipt(&receipt, cfg, df_run_device(r), &cfg->s, cfg->effort, &g);
         if (in_tty)
             printf("\n%s[%d ids, %.1f ids/s; prompt %d ids, %d reused, %.1f s%s%s]%s\n", tty ? "\033[2m" : "", g.n,
                    g.t_gen > 0 ? (double)g.n / g.t_gen : 0.0, g.n_prompt, g.n_prompt - g.fed, g.t_feed,

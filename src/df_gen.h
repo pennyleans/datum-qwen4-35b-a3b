@@ -6,7 +6,7 @@
 #define DF_GEN_H
 #include "df_run.h"
 
-enum { DF_FIN_STOP, DF_FIN_LENGTH, DF_FIN_CANCEL, DF_FIN_REFUSED };
+enum { DF_FIN_STOP, DF_FIN_LENGTH, DF_FIN_CANCEL, DF_FIN_REFUSED, DF_FIN_DEAD };     /* DEAD: the grammar allowed no id */
 
 /* A constraint on the next id (JSON mode): fills ok[i] for the n candidates (best first, in L-7 order)
  * with 1 for each id allowed. */

@@ -14,6 +14,8 @@ enum { G_ANY, G_OBJ, G_ARR, G_STR, G_NUM, G_INT, G_LIT, G_UNION };
 enum { N_ANY, N_ANYOBJ, N_ANYARR, N_STR, N_NUM, N_TFN, N_BUILTIN };
 #define MAX_PROPS 64
 #define MAX_LITS 64
+#define MAX_NODES 20000         /* a schema that compiles to more is refused, not built */
+#define MAX_WAYS 8              /* anyOf members (GB, the ways the parse can go at once) */
 
 typedef struct {
     int kind;
@@ -40,6 +42,7 @@ static int fail(cc *c, const char *fmt, ...) {
 }
 
 static int new_node(cc *c, int kind) {
+    if (c->n >= MAX_NODES) return fail(c, "the schema is too large (more than %d parts)", MAX_NODES);
     if (c->n == c->cap) {
         int cap = c->cap ? 2 * c->cap : 32;
         gnode *nd = (gnode *)realloc(c->nd, (size_t)cap * sizeof *nd);
@@ -68,17 +71,31 @@ static int add_lit(cc *c, int node, const char *s, size_t n) {
     x->lit[x->n_lit] = t; x->llen[x->n_lit++] = (int)n;
     return 0;
 }
-static int lits(cc *c, const dj *v, int one) {         /* const (one value) or enum (an array of them) */
+/* A const or enum value against a type keyword (a name or a list of them). */
+static int of_type(const dj *e, const dj *t) {
+    if (!t) return 1;
+    for (const dj *m = t->t == DJ_ARR ? t->kid : t; m; m = t->t == DJ_ARR ? m->next : NULL) {
+        const char *n = dj_str(m);
+        if (!n) continue;
+        if ((!strcmp(n, "null") && e->t == DJ_NULL) || (!strcmp(n, "boolean") && (e->t == DJ_TRUE || e->t == DJ_FALSE)) ||
+            (!strcmp(n, "string") && e->t == DJ_STR) || (!strcmp(n, "array") && e->t == DJ_ARR) || (!strcmp(n, "object") && e->t == DJ_OBJ) ||
+            (!strcmp(n, "number") && e->t == DJ_NUM) || (!strcmp(n, "integer") && e->t == DJ_NUM && dj_num(e, 0.5) == floor(dj_num(e, 0.5)))) return 1;
+    }
+    return 0;
+}
+static int lits(cc *c, const dj *v, int one, const dj *type) {     /* const (one value) or enum (an array of them), of type */
     if (!one && (v->t != DJ_ARR || !v->kid)) return fail(c, "enum must be a nonempty array");
     int x = new_node(c, G_LIT);
     if (x < 0) return -1;
     for (const dj *e = one ? v : v->kid; e; e = one ? NULL : e->next) {
+        if (!of_type(e, type)) continue;
         db b = {0};
         db_json(&b, e);
         int r = b.bad ? fail(c, "out of memory") : add_lit(c, x, b.p, b.n);
         db_free(&b);
         if (r) return -1;
     }
+    if (!c->nd[x].n_lit) return fail(c, "no %s value is of the schema's type", one ? "const" : "enum");
     return x;
 }
 static int lit_words(cc *c, const char *a, const char *b, const char *d) {
@@ -109,6 +126,16 @@ static int known(const char *k) {
 
 static int compile(cc *c, const dj *s, int depth);
 
+/* A keyword that decides the value alone ($ref, const, enum, anyOf ...) takes no checked keyword beside it, so
+ * that no answer is said to follow a schema it was not held to; also is the one more it allows (or NULL). */
+static int alone(cc *c, const dj *s, const char *kw, const char *also) {
+    for (const dj *k = s->kid; k; k = k->next) {
+        if (!strcmp(k->key, kw) || (also && !strcmp(k->key, also))) continue;
+        for (int i = 0; CHECKED[i]; i++) if (!strcmp(k->key, CHECKED[i])) return fail(c, "%s beside %s is not supported", k->key, kw);
+    }
+    return 0;
+}
+
 static int count_of(cc *c, const dj *s, const char *key, int dflt) {
     const dj *v = dj_get(s, key);
     if (!v) return dflt;
@@ -118,7 +145,7 @@ static int count_of(cc *c, const dj *s, const char *key, int dflt) {
 }
 
 static const dj *pointer(const dj *root, const char *ref) {
-    if (ref[0] != '#') return NULL;
+    if (ref[0] != '#' || (ref[1] && ref[1] != '/')) return NULL;
     const dj *v = root;
     for (const char *p = ref + 1; *p == '/';) {
         char key[256];
@@ -265,12 +292,14 @@ static int compile(cc *c, const dj *s, int depth) {
         if (!known(k->key)) return fail(c, "JSON schema keyword %s is not supported", k->key);
     int x;
     const dj *v;
-    if ((v = dj_get(s, "$ref"))) x = compile_ref(c, v, depth);
-    else if ((v = dj_get(s, "const"))) x = lits(c, v, 1);
-    else if ((v = dj_get(s, "enum"))) x = lits(c, v, 0);
+    if ((v = dj_get(s, "$ref"))) x = alone(c, s, "$ref", NULL) ? -1 : compile_ref(c, v, depth);
+    else if ((v = dj_get(s, "const"))) x = alone(c, s, "const", "type") ? -1 : lits(c, v, 1, dj_get(s, "type"));
+    else if ((v = dj_get(s, "enum"))) x = alone(c, s, "enum", "type") ? -1 : lits(c, v, 0, dj_get(s, "type"));
     else if ((v = dj_get(s, "anyOf")) || (v = dj_get(s, "oneOf")) || (v = dj_get(s, "allOf"))) {
+        if (alone(c, s, v->key, NULL)) return -1;
         if (v->t != DJ_ARR || !v->kid) return fail(c, "%s must be a nonempty array", v->key);
         if (!strcmp(v->key, "allOf") && v->kid->next) return fail(c, "allOf with more than one schema is not supported");
+        if (dj_count(v) > MAX_WAYS) return fail(c, "%s with more than %d schemas is not supported (enum takes up to %d values)", v->key, MAX_WAYS, MAX_LITS);
         if (!v->kid->next) x = compile(c, v->kid, depth + 1);
         else {
             x = new_node(c, G_UNION);
@@ -280,7 +309,10 @@ static int compile(cc *c, const dj *s, int depth) {
         const dj *t = dj_get(s, "type");
         if (t && t->t == DJ_STR) x = compile_type(c, s, t->s, depth);
         else if (t && t->t == DJ_ARR && t->kid) {
-            for (const dj *m = t->kid; m; m = m->next) if (m->t != DJ_STR) return fail(c, "type must name types");
+            for (const dj *m = t->kid; m; m = m->next) {
+                if (m->t != DJ_STR) return fail(c, "type must name types");
+                for (const dj *o = t->kid; o != m; o = o->next) if (!strcmp(o->s, m->s)) return fail(c, "type names %s twice", m->s);
+            }
             if (!t->kid->next) x = compile_type(c, s, t->kid->s, depth);
             else {
                 x = new_node(c, G_UNION);
@@ -384,8 +416,10 @@ static int room(const gnode *x, int neg, double a, double b) {
 }
 #define DIGITS_BOUNDED 15       /* exact in a double */
 #define DIGITS 40
+static int num_end(const gnode *x, const frame *f);
 static int num_ok(const gnode *x, const frame *f) {     /* the digits so far can still end within the bounds */
     if (!x->has_lo && !x->has_hi) return 1;
+    if ((f->st == N_INT || f->st == N_FRAC) && f->n >= DIGITS_BOUNDED) return num_end(x, f);      /* no digit more */
     switch (f->st) {
     case N_SIGN: return room(x, f->neg, 0, INFINITY);
     case N_ZERO: return room(x, f->neg, 0, 1);
@@ -478,6 +512,7 @@ static int step(const df_grammar *g, gstate *s, int bi, uint8_t c) {
             frame *o = f - 1;
             if (r < 0) return 1;
             if (!r) {
+                if (c == '\\' && x->n_prop) return 1;      /* an escaped name would pass for another */
                 uint64_t m = 0;
                 for (int i = 0; i < x->n_prop; i++) if ((f->m >> i & 1) && x->nlen[i] > f->n && (uint8_t)x->name[i][f->n] == c) m |= 1ull << i;
                 f->m = m; f->n++;
@@ -528,7 +563,7 @@ static int step(const df_grammar *g, gstate *s, int bi, uint8_t c) {
                     if (f->st == N_FRAC) f->sc *= 10;
                     return !num_ok(x, f);
                 }
-                if (c == '.' && f->st != N_FRAC && x->kind == G_NUM) { f->st = N_DOT; return 0; }
+                if (c == '.' && f->st != N_FRAC && x->kind == G_NUM) { f->st = N_DOT; return f->n >= cap || !num_ok(x, f); }   /* a digit must follow */
                 if ((c == 'e' || c == 'E') && x->kind == G_NUM && !bounded) { f->st = N_E; return 0; }
                 break;
             case N_DOT:
@@ -592,6 +627,28 @@ static int whole(const df_grammar *g, const branch *b) {
 
 /* ---- the API ---- */
 
+/* 1 when unions lead round to themselves ($ref a to b to a): such a way takes no byte and the answer could not go on. */
+static int union_cycle(const gnode *nd, int n) {
+    unsigned char *st = (unsigned char *)calloc((size_t)n, 1);           /* 1: on the path, 2: done */
+    int *node = (int *)malloc((size_t)n * sizeof(int)), *at = (int *)malloc((size_t)n * sizeof(int)), cyc = 0;
+    if (!st || !node || !at) { free(st); free(node); free(at); return 1; }
+    for (int r = 0; r < n && !cyc; r++) {
+        if (nd[r].kind != G_UNION || st[r]) continue;
+        int d = 0;
+        node[0] = r; at[0] = 0; st[r] = 1;
+        while (d >= 0 && !cyc) {
+            const gnode *x = &nd[node[d]];
+            if (at[d] == x->n_kid) { st[node[d]] = 2; d--; continue; }
+            int k = x->kid[at[d]++];
+            if (nd[k].kind != G_UNION || st[k] == 2) continue;
+            if (st[k] == 1) { cyc = 1; break; }
+            st[k] = 1; d++; node[d] = k; at[d] = 0;
+        }
+    }
+    free(st); free(node); free(at);
+    return cyc;
+}
+
 static void free_nodes(gnode *nd, int n) {
     for (int i = 0; i < n; i++) {
         for (int j = 0; j < nd[i].n_prop; j++) free(nd[i].name[j]);
@@ -613,6 +670,7 @@ df_grammar *df_grammar_new(const df_gvocab *v, const dj *schema, int thinking, c
     lit_words(&c, "true", "false", "null");
     int root = -1;
     if (!c.bad) { c.nd[N_ANYOBJ].addl = N_ANY; root = schema ? compile(&c, schema, 0) : N_ANYOBJ; }
+    if (root >= 0 && union_cycle(c.nd, c.n)) root = fail(&c, "$ref leads round to itself without a value between");
     for (int i = 0; i < c.n_ref; i++) free(c.ref[i]);
     free(c.ref); free(c.ref_node);
     df_grammar *g = root >= 0 ? (df_grammar *)calloc(1, sizeof *g) : NULL;

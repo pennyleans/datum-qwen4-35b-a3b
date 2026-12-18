@@ -1803,6 +1803,7 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
 
 void df_card_reset(df_card *c) {
     if (c->rec_n) dev_zero(c->rec, (size_t)c->rec_n);
+    dev_zero(c->g.flag, 4);                 /* a refused pass's mark goes with it */
     c->pos = 0; c->bad = 0;
 }
 
@@ -1832,6 +1833,7 @@ int df_card_save(df_card *c, int slot) {
 int df_card_back(df_card *c, int slot) {
     if (slot < 0 || slot >= c->n_ck || c->ck_pos[slot] < 0) return 1;
     ck_copy(c, slot, 0);
+    dev_zero(c->g.flag, 4);
     c->pos = c->ck_pos[slot]; c->bad = 0;
     return 0;
 }
@@ -1841,13 +1843,13 @@ int df_card_back(df_card *c, int slot) {
 static size_t stash_pools(const df_card *c, int pos) { return (size_t)(pos / c->m->kpool + 1); }
 size_t df_card_stash_bytes(const df_card *c, int pos) {
     size_t n = c->ck_stride;
-    for (int il = 0; il < DF_MAX_LAYER; il++)
+    for (int il = 0; il < c->m->n_layer; il++)        /* the trunk's: plain steps leave the MTP layer's unread */
         if (c->L[il].pc[0]) n += (size_t)pos * (c->pc_row[0] + c->pc_row[1] + c->pc_row[2]) + stash_pools(c, pos) * c->pc_row[3];
     return n;
 }
 /* The caches of positions [from, pos) (pools from from's on) between the card and h, laid out for pos. */
 static void stash_caches(df_card *c, uint8_t *h, int from, int pos, int out) {
-    for (int il = 0; il < DF_MAX_LAYER; il++) {
+    for (int il = 0; il < c->m->n_layer; il++) {
         const clayer *L = &c->L[il];
         if (!L->pc[0]) continue;
         for (int k = 0; k < 4; k++) {
@@ -1867,6 +1869,7 @@ int df_card_stash_out(df_card *c, int slot, void *host) {
     stash_caches(c, (uint8_t *)host + c->ck_stride, 0, c->ck_pos[slot], 1);
     return 0;
 }
+void df_card_bind(df_card *c) { (void)c; }
 int df_card_stash_in(df_card *c, const void *host, const int32_t *ids, int from, int pos) {
     const uint8_t *h = (const uint8_t *)host;
     if (pos < 1 || pos > c->n_ctx || from < 0 || from > pos || !c->ck_pos) return 1;
@@ -1875,6 +1878,7 @@ int df_card_stash_in(df_card *c, const void *host, const int32_t *ids, int from,
     if (c->rec_n) htod(c->rec, h, (size_t)c->rec_n);
     if (c->mh) htod(c->mh, h + c->rec_n, 4 * (size_t)c->g.hc * (size_t)c->g.E);
     stash_caches(c, (uint8_t *)h + c->ck_stride, from, pos, 0);
+    dev_zero(c->g.flag, 4);
     c->pos = pos; c->bad = 0;
     return 0;
 }

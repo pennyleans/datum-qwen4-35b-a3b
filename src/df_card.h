@@ -86,6 +86,8 @@ void df_card_reset(df_card *c);
 int df_card_keep(df_card *c, int n);
 int df_card_save(df_card *c, int slot);
 int df_card_back(df_card *c, int slot);
+/* Before a thread other than the one that made the card drives it (CUDA keeps a context per thread). */
+void df_card_bind(df_card *c);
 /* The stash: a checkpoint and the caches of the positions before it, in host memory (df_card_stash_bytes
  * for a checkpoint at pos). out writes checkpoint slot's; in makes the card hold them again, the caches from
  * position from on (the card holds the same before from), at pos, with ids[from .. pos) as those positions'

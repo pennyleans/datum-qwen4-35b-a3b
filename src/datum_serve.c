@@ -11,6 +11,7 @@
 #include "datum.h"
 #include "df_grammar.h"
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -22,7 +23,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <strings.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -37,7 +40,13 @@ typedef struct {
     unsigned long next_ticket, serving;      /* answers in order of arrival */
     unsigned long count;                     /* answers given, for ids */
     long long started;
+    int loopback, live;                      /* bound to this machine only; connections open */
 } server;
+
+#define BODY_MAX (8L << 20)                 /* bytes a request body may take */
+#define LIVE_MAX 64                         /* connections at once */
+#define IDLE_S 300                          /* seconds a connection may wait to send its next request */
+#define STALL_S 60                          /* seconds a client may leave an answer unread */
 
 typedef struct { server *s; int fd; char peer[64]; } conn;
 
@@ -46,7 +55,7 @@ typedef struct { server *s; int fd; char peer[64]; } conn;
 typedef struct {
     char method[8], path[512];
     int keep, http10;
-    char origin[256], auth[512];
+    char origin[256], auth[512], host[256];
     char *body; size_t n;
 } request;
 
@@ -91,12 +100,13 @@ static int read_request(int fd, db *buf, request *q) {
             else if (kl == 10 && !strncasecmp(h, "connection", 10)) { if (!strncasecmp(v, "close", 5)) q->keep = 0; else if (!strncasecmp(v, "keep-alive", 10)) q->keep = 1; }
             else if (kl == 17 && !strncasecmp(h, "transfer-encoding", 17) && !strncasecmp(v, "chunked", 7)) chunked = 1;
             else if (kl == 6 && !strncasecmp(h, "origin", 6) && vl < sizeof q->origin) { memcpy(q->origin, v, vl); q->origin[vl] = 0; }
+            else if (kl == 4 && !strncasecmp(h, "host", 4) && vl < sizeof q->host) { memcpy(q->host, v, vl); q->host[vl] = 0; }
             else if (kl == 13 && !strncasecmp(h, "authorization", 13) && vl < sizeof q->auth) { memcpy(q->auth, v, vl); q->auth[vl] = 0; }
         }
         h = eol + 2;
     }
     if (chunked) return 2;
-    if (len < 0 || len > (64L << 20)) return 3;
+    if (len < 0 || len > BODY_MAX) return 3;
     while (buf->n - he < (size_t)len) {
         char t[65536];
         ssize_t k = recv(fd, t, sizeof t, 0);
@@ -125,8 +135,31 @@ static int origin_ok(const char *o) {
     return 0;
 }
 
+/* A server on this machine's loopback answers only requests addressed to this machine by name or number: a web page
+ * that points its own domain at 127.0.0.1 (DNS rebinding) sends its own name. Docker's host.docker.internal passes. */
+static int host_ok(const char *h) {
+    char name[256];
+    size_t n = strlen(h);
+    if (!n) return 1;                                     /* HTTP/1.0 without Host */
+    if (h[0] == '[') return 1;                            /* an IPv6 address */
+    const char *c = strrchr(h, ':');
+    if (c) n = (size_t)(c - h);
+    if (n >= sizeof name) return 0;
+    for (size_t i = 0; i < n; i++) name[i] = (char)tolower((unsigned char)h[i]);
+    name[n] = 0;
+    int digits = 1;
+    for (size_t i = 0; i < n; i++) if (!isdigit((unsigned char)name[i]) && name[i] != '.') digits = 0;
+    if (digits) return 1;                                 /* an IPv4 address */
+    static const char *const end[] = {".localhost", ".local", ".internal"};
+    if (!strcmp(name, "localhost")) return 1;
+    for (size_t i = 0; i < sizeof end / sizeof *end; i++) { size_t L = strlen(end[i]); if (n > L && !strcmp(name + n - L, end[i])) return 1; }
+    char me[256];
+    if (!gethostname(me, sizeof me)) { me[sizeof me - 1] = 0; if (!strcasecmp(name, me)) return 1; }
+    return 0;
+}
+
 static void head(conn *k, const request *q, int code, const char *type, long long len, int keep) {
-    const char *why = code == 200 ? "OK" : code == 204 ? "No Content" : code == 400 ? "Bad Request" : code == 401 ? "Unauthorized" : code == 404 ? "Not Found" :
+    const char *why = code == 200 ? "OK" : code == 204 ? "No Content" : code == 400 ? "Bad Request" : code == 401 ? "Unauthorized" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" :
                       code == 405 ? "Method Not Allowed" : code == 413 ? "Payload Too Large" : code == 501 ? "Not Implemented" : code == 503 ? "Service Unavailable" : "Error";
     db h = {0};
     db_printf(&h, "HTTP/1.1 %d %s\r\nServer: datum/" DATUM_VERSION "\r\nContent-Type: %s\r\n", code, why, type);
@@ -142,7 +175,7 @@ static void head(conn *k, const request *q, int code, const char *type, long lon
 }
 static void reply(conn *k, const request *q, int code, const char *type, const char *body, size_t n) {
     head(k, q, code, type, (long long)n, q->keep);
-    send_all(k->fd, body, n);
+    if (strcmp(q->method, "HEAD")) send_all(k->fd, body, n);
 }
 static void reply_db(conn *k, const request *q, int code, db *b) { reply(k, q, code, "application/json", b->p ? b->p : "", b->n); }
 /* OpenAI's error object, or Ollama's {"error": text} under /api/. type context_length_exceeded is OpenAI's code
@@ -315,7 +348,8 @@ static int read_params(int api, const dj *b, const datum_cfg *cfg, params *p) {
         sampler_num(&p->s, "--top-p", dj_get(opt, "top_p"), p->err) || sampler_num(&p->s, "--seed", dj_get(opt, "seed"), p->err)) return 1;
     const dj *mx = dj_get(opt, api == API_OLLAMA_CHAT || api == API_OLLAMA_GEN ? "num_predict" : "max_completion_tokens");
     if (!mx || mx->t != DJ_NUM) mx = dj_get(opt, "max_tokens");
-    p->max = mx && mx->t == DJ_NUM && dj_num(mx, 0) > 0 ? (int)dj_num(mx, 0) : cfg->max;
+    double v = mx && mx->t == DJ_NUM ? dj_num(mx, 0) : 0;
+    p->max = v >= 1 ? (v < 1e9 ? (int)v : 1000000000) : cfg->max;            /* the context bounds it later */
     p->stop = dj_get(opt, "stop");
     p->include_usage = dj_bool(dj_get(dj_get(b, "stream_options"), "include_usage"), 0);
     /* thinking: reasoning_effort, chat_template_kwargs (enable_thinking, reasoning_effort, preserve_thinking), Ollama's think */
@@ -436,35 +470,47 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     pthread_mutex_lock(&s->mu);
     unsigned long t = s->next_ticket++;
     while (s->serving != t) pthread_cond_wait(&s->cv, &s->mu);
-    snprintf(j.id, sizeof j.id, "%s-%lx%06lx", api == API_OPENAI_CHAT ? "chatcmpl" : api == API_OPENAI_TEXT ? "cmpl" : "datum", (unsigned long)s->started, ++s->count);
+    snprintf(j.id, sizeof j.id, "%s-%lx%x%06lx", api == API_OPENAI_CHAT ? "chatcmpl" : api == API_OPENAI_TEXT ? "cmpl" : "datum", (unsigned long)s->started,
+             (unsigned)getpid() & 0xffffu, ++s->count);
     pthread_mutex_unlock(&s->mu);
-    if (j.stream) {
+    if (gone(k->fd)) j.failed = 1;              /* left while it waited: its turn passes */
+    if (j.stream && !j.failed) {
         head(k, q, 200, api == API_OPENAI_CHAT || api == API_OPENAI_TEXT ? "text/event-stream" : "application/x-ndjson", -1, 0);
         if (api == API_OPENAI_CHAT) {           /* the role first, as OpenAI sends it */
             db b = {0}; chunk_open(&j, &b); db_s(&b, "\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}"); sse(&j, &b); db_free(&b);
         }
     }
-    df_gen_opts o = {p.s, p.max > 0 ? p.max : df_run_ctx(s->r) - n, on_id, &j, j.g ? allow : NULL, &j, &j.cancel};
+    int room = df_run_ctx(s->r) - n;
+    df_gen_opts o = {p.s, p.max > 0 && p.max < room ? p.max : room, on_id, &j, j.g ? allow : NULL, &j, &j.cancel};
     df_gen_out g;
-    int bad = j.failed ? 1 : df_gen(s->r, ids, n, marks, nm, &o, &g);
-    if (j.failed) memset(&g, 0, sizeof g);
+    memset(&g, 0, sizeof g);
+    int ran = !j.failed;
+    if (ran) df_gen(s->r, ids, n, marks, nm, &o, &g);
     df_stream_end(j.st);
     db rc = {0};
-    datum_receipt(&rc, s->cfg, df_run_device(s->r), &p.s, &g);
-    write_receipt(s, &j, q, &rc, ids, n, &g);
+    datum_receipt(&rc, s->cfg, df_run_device(s->r), &p.s, p.effort, &g);
+    if (ran) write_receipt(s, &j, q, &rc, ids, n, &g);
     int n_st, restored; size_t st_bytes;
     df_run_stash_stats(s->r, &n_st, &st_bytes, &restored);
     fprintf(stderr, "datum: %s %s: prompt %d ids (%d reused%s), answer %d ids in %.2f s, %s; %d set aside (%zu MiB)\n", q->path, j.id, n, n - g.fed,
-            restored ? ", from the stash" : "", g.n, g.t_feed + g.t_gen, j.failed ? "client gone" : datum_finish(g.finish), n_st, st_bytes >> 20);
+            restored ? ", from the stash" : "", g.n, g.t_feed + g.t_gen, !ran ? "client gone before its turn" : j.failed ? "client gone" : datum_finish(g.finish), n_st, st_bytes >> 20);
     pthread_mutex_lock(&s->mu);
     s->serving++;
     pthread_cond_broadcast(&s->cv);
     pthread_mutex_unlock(&s->mu);
 
     const char *fin = g.finish == DF_FIN_LENGTH ? "length" : j.n_calls ? "tool_calls" : "stop";
+    const char *why = g.finish == DF_FIN_REFUSED ? "the forward pass refused (L-8); the context starts again" :
+                      g.finish == DF_FIN_DEAD ? "the JSON schema left no token to go on with (the answer so far is in the receipt)" : NULL;
     db b = {0};
-    if (bad && !j.stream && g.finish == DF_FIN_REFUSED) error(k, q, 500, "server_error", "the forward pass refused (L-8); the context starts again");
-    else if (api == API_OPENAI_CHAT) {
+    if (!ran) {}
+    else if (why && !j.stream) error(k, q, 500, "server_error", why);
+    else if (why) {                             /* a stream ends with the error, as OpenAI's and Ollama's do */
+        if (api == API_OPENAI_CHAT || api == API_OPENAI_TEXT) { db_s(&b, "{\"error\":{\"message\":"); db_str(&b, why, strlen(why)); db_s(&b, ",\"type\":\"server_error\",\"param\":null,\"code\":null}}"); }
+        else { db_s(&b, "{\"error\":"); db_str(&b, why, strlen(why)); db_s(&b, "}"); }
+        sse(&j, &b);
+        if (!j.failed && (api == API_OPENAI_CHAT || api == API_OPENAI_TEXT)) send_all(k->fd, "data: [DONE]\n\n", 14);
+    } else if (api == API_OPENAI_CHAT) {
         if (j.stream) {
             if (j.in_think_inline) { db t = {0}; chunk_open(&j, &t); db_s(&t, "\"content\":\"\\n</think>\\n\\n\"},\"finish_reason\":null}]}"); sse(&j, &t); db_free(&t); }
             if (j.n_calls) { chunk_open(&j, &b); db_s(&b, "\"tool_calls\":["); db_put(&b, j.calls.p, j.calls.n); db_s(&b, "]},\"finish_reason\":null}]}"); sse(&j, &b); b.n = 0; }
@@ -546,10 +592,17 @@ static void route(conn *k, request *q) {
     const char *name = s->cfg->name;
     char *qs = strchr(q->path, '?');
     if (qs) *qs = 0;
+    if (s->loopback && !host_ok(q->host)) { error(k, q, 403, "permission_error", "this server answers requests addressed to this machine (Host)"); return; }
+    if (*q->origin && !s->cfg->cors_all && !origin_ok(q->origin)) {      /* a web page elsewhere: not even a simple request */
+        error(k, q, 403, "permission_error", "this server takes requests from this machine's own pages (start it with --cors-all to allow any page)"); return;
+    }
     if (!strcmp(q->method, "OPTIONS")) { head(k, q, 204, "text/plain", 0, q->keep); return; }
     if (s->cfg->api_key) {
-        size_t L = strlen(s->cfg->api_key);
-        if (strncmp(q->auth, "Bearer ", 7) || strlen(q->auth + 7) != L || memcmp(q->auth + 7, s->cfg->api_key, L)) { error(k, q, 401, "authentication_error", "this server takes an API key (Authorization: Bearer KEY)"); return; }
+        const char *key = s->cfg->api_key, *got = !strncmp(q->auth, "Bearer ", 7) ? q->auth + 7 : "";
+        size_t L = strlen(key), G = strlen(got);
+        unsigned diff = (unsigned)(L != G);
+        for (size_t i = 0; i < L; i++) diff |= (unsigned char)(key[i] ^ (i < G ? got[i] : 0));    /* as long for any key sent */
+        if (diff) { error(k, q, 401, "authentication_error", "this server takes an API key (Authorization: Bearer KEY)"); return; }
     }
     db b = {0};
     if (!strcmp(q->method, "GET") || !strcmp(q->method, "HEAD")) {
@@ -611,6 +664,7 @@ static void *serve_conn(void *u) {
     }
     db_free(&buf);
     close(k->fd);
+    pthread_mutex_lock(&k->s->mu); k->s->live--; pthread_mutex_unlock(&k->s->mu);
     free(k);
     return NULL;
 }
@@ -685,6 +739,8 @@ int datum_replay(df_run *r, df_chat *c, datum_cfg *cfg, const char *text, size_t
     df_ids_sha(prompt, np, ' ', sha);
     const char *want = dj_str(dj_get(rc, "prompt_sha256"));
     if (!want || strcmp(sha, want)) { fprintf(stderr, "refused: the prompt ids do not give the receipt's prompt digest\n"); goto out; }
+    const char *re = effort_of(dj_str(dj_get(rc, "effort")));       /* the server's default effort, when the request named none */
+    if (re) p.effort = re;
     int thinking = api != API_OPENAI_TEXT && !p.raw && strcmp(p.effort, "off");
     if (p.json && (!(gv = df_gvocab_new(c)) || !(g = df_grammar_new(gv, p.format, thinking, err, sizeof err)))) { fprintf(stderr, "refused: %s\n", gv ? err : "host memory"); goto out; }
     printf("receipt: %d prompt ids, %d answer ids, %s, temp %g top-k %d top-p %g seed %llu%s\n", np, na,
@@ -720,6 +776,7 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
     if (!(s.gv = df_gvocab_new(c))) { fprintf(stderr, "refused: out of memory\n"); return 3; }
     df_run_stash(r, (size_t)cfg->stash_mb << 20);
     s.started = (long long)time(NULL);
+    s.loopback = !strcmp(cfg->host, "127.0.0.1") || !strcmp(cfg->host, "localhost") || !strcmp(cfg->host, "::1");
     pthread_mutex_init(&s.mu, NULL); pthread_cond_init(&s.cv, NULL);
     if (cfg->receipts) mkdir(cfg->receipts, 0755);
     struct addrinfo hints, *ai = NULL;
@@ -743,20 +800,35 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
         struct sockaddr_storage a;
         socklen_t al = sizeof a;
         int cfd = accept(fd, (struct sockaddr *)&a, &al);
-        if (cfd < 0) { if (errno == EINTR || errno == ECONNABORTED || errno == EMFILE) continue; perror("accept"); break; }
+        if (cfd < 0) {
+            if (errno == EMFILE || errno == ENFILE) { struct timespec w = {0, 100000000}; nanosleep(&w, NULL); continue; }     /* out of files: wait */
+            if (errno == EINTR || errno == ECONNABORTED) continue;
+            perror("accept"); break;
+        }
         setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        struct timeval idle = {IDLE_S, 0}, stall = {STALL_S, 0};
+        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &idle, sizeof idle);
+        setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &stall, sizeof stall);
+        pthread_mutex_lock(&s.mu);
+        int full = s.live >= LIVE_MAX;
+        if (!full) s.live++;
+        pthread_mutex_unlock(&s.mu);
+        if (full) {
+            static const char busy[] = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 22\r\nConnection: close\r\n\r\ntoo many connections\r\n";
+            send_all(cfd, busy, sizeof busy - 1); close(cfd); continue;
+        }
 #ifdef SO_NOSIGPIPE
         setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
         conn *k = (conn *)calloc(1, sizeof *k);
-        if (!k) { close(cfd); continue; }
+        if (!k) { close(cfd); pthread_mutex_lock(&s.mu); s.live--; pthread_mutex_unlock(&s.mu); continue; }
         k->s = &s; k->fd = cfd;
         pthread_t th;
         pthread_attr_t at;
         pthread_attr_init(&at);
         pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
         pthread_attr_setstacksize(&at, 1 << 20);
-        if (pthread_create(&th, &at, serve_conn, k)) { close(cfd); free(k); }
+        if (pthread_create(&th, &at, serve_conn, k)) { close(cfd); free(k); pthread_mutex_lock(&s.mu); s.live--; pthread_mutex_unlock(&s.mu); }
         pthread_attr_destroy(&at);
     }
     close(fd);

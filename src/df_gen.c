@@ -89,7 +89,7 @@ int df_gen(df_run *r, const int32_t *prompt, int n, const int *marks, int n_mark
         const float *lg = df_run_logits(r);
         int64_t pos = df_run_pos(r);
         int32_t id = o->allow ? pick_allowed(o, lg, V, pos, cand, ok) : df_sample(&o->s, lg, V, pos);
-        if (id < 0) { out->finish = DF_FIN_REFUSED; break; }
+        if (id < 0) { out->finish = o->allow ? DF_FIN_DEAD : DF_FIN_REFUSED; break; }
         out->ids[out->n++] = id;
         if (o->on_id && o->on_id(o->user, id)) { out->finish = DF_FIN_STOP; break; }
         if (out->n == cap || df_run_pos(r) == df_run_ctx(r)) break;

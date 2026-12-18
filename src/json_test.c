@@ -75,6 +75,21 @@ static const tcase CASES[] = {
     {"{\"$ref\":\"https://example.com/s.json\"}", "{}", -1}, {"{\"type\":\"integer\",\"minimum\":3,\"maximum\":2}", "3", -1},
     {"{\"type\":\"bogus\"}", "1", -1}, {"{\"allOf\":[{\"type\":\"object\"},{\"required\":[\"a\"]}]}", "{}", -1},
     {"{\"enum\":[]}", "1", -1},
+    /* review cases: repeated type names, keywords beside one that decides alone, cycles, sizes */
+    {"{\"type\":[\"object\",\"object\"]}", "{}", -1}, {"{\"type\":\"string\",\"enum\":[1,\"a\"]}", "1", 0},
+    {"{\"type\":\"string\",\"enum\":[1,\"a\"]}", "\"a\"", 2}, {"{\"type\":\"integer\",\"enum\":[\"a\"]}", "1", -1},
+    {"{\"$defs\":{\"s\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/s\",\"maxLength\":3}", "\"abcdef\"", -1},
+    {"{\"type\":\"object\",\"properties\":{\"a\":{}},\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]}", "\"x\"", -1},
+    {"{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}],\"default\":null,\"title\":\"T\"}", "null", 2},
+    {"{\"$defs\":{\"a\":{\"$ref\":\"#/$defs/b\"},\"b\":{\"$ref\":\"#/$defs/a\"}},\"$ref\":\"#/$defs/a\"}", "1", -1},
+    {"{\"$ref\":\"#anything\"}", "{}", -1},
+    {"{\"anyOf\":[{\"const\":1},{\"const\":2},{\"const\":3},{\"const\":4},{\"const\":5},{\"const\":6},{\"const\":7},{\"const\":8},{\"const\":9}]}", "9", -1},
+    {"{\"type\":\"object\",\"properties\":{\"age\":{\"type\":\"integer\"}}}", "{\"\\u0061ge\": \"x\"}", 0},
+    {"{\"type\":\"number\",\"minimum\":0}", "123456789012345.", 0}, {"{\"type\":\"number\",\"minimum\":0}", "123456789012345", 2},
+    {"{\"type\":\"number\"}", "1234567890123456789012345678901234567890.", 0},
+    {"{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":1}", "0.00000000000000", 0},
+    {"{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":1}", "0.00000000000001", 2},
+    {"{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":1}", "0.0000000000000", 1},
 };
 
 int main(void) {

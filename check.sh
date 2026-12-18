@@ -264,7 +264,7 @@ if [ -n "$tiny_logits" ]; then
     awk '{for (i = 1; i <= NF; i++) a[n++] = $i} END {
         line(0, 40); line2(0, 40, 40, 20); line2(0, 25, 60, 31); line(0, 40); line(100, 51); line2(0, 40, 40, 31)
         line(0, 200); line2(100, 200, 0, 30); line(0, 200); line2(100, 200, 0, 30); line(0, 200) }
-        function line(f, k,  i) { for (i = 0; i < k; i++) printf "%s%s", a[(f + i) % n], i + 1 < k ? " " : "\n" }
+        function line(f, k,  i) { for (i = 0; i < k; i++) printf "%s%s", a[(f + i) % n], (i + 1 < k ? " " : "\n") }
         function line2(f, k, g, m,  i) { for (i = 0; i < k; i++) printf "%s ", a[(f + i) % n]; line(g, m) }' "$here/fixtures/tiny.ids" > "$out/feed.ids"
     "$out/generate" 1 0 8 999 998 "$tiny" < "$out/feed.ids" > "$out/feed.want" 2> /dev/null
     save_be=$card_be; card_be=""; build_datum; datum_cpu=$bin; card_be=$save_be

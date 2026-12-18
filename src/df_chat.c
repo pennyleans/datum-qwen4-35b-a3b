@@ -271,7 +271,7 @@ static int encode(df_chat *c, const segs *q, int32_t **ids, int *at_seg, char *e
     for (int i = 0; i < q->n; i++) {
         if (at_seg) at_seg[i] = (int)n;
         int32_t *t = NULL;
-        int k = df_tok_encode(c->t, q->v[i].s, q->v[i].n, 0, q->v[i].sp, &t);
+        int k = df_tok_encode(c->t, q->v[i].s, q->v[i].n, 0, q->v[i].sp ? DF_TOK_SPECIAL : DF_TOK_DATA, &t);
         if (k < 0) { free(v); free(t); snprintf(err, (size_t)cap, "host memory"); return -1; }
         if (n + (size_t)k > cp) {
             while (n + (size_t)k > cp) cp *= 2;
