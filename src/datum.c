@@ -9,7 +9,8 @@
  *           is JSON ({"messages": ...} as the server takes it), or with --segments its protocol segments
  *   replay  an answer again from its receipt file (serve --receipts), id by id; exit 0 when all match
  *   feed    test: prompts of ids on stdin, one a line, answered on one context in turn, the answer ids of
- *           each on one line (ask's PROMPT_COUNT 0 output); the context keeps what the next prompt shares
+ *           each on one line (ask's PROMPT_COUNT 0 output); the context keeps what the next prompt shares,
+ *           and the stash what it set aside
  * FLAGS: --ctx N (positions), --keep N (checkpoints), --max N (answer ids), --effort xhigh|high|low|off,
  *   --temp T --top-k K --top-p P --seed S (L-7; temp 0 is greedy), --hide-think, --name NAME, --segments (ids),
  *   --host H --port P --receipts DIR --stash-mb N --api-key KEY --think-inline --cors-all (serve). */
@@ -147,7 +148,12 @@ int main(int argc, char **argv) {
     memset(&cfg, 0, sizeof cfg);
     df_sampler s0 = DF_SAMPLER_INIT;
     cfg.s = s0; cfg.ctx = 16384; cfg.keep = 8; cfg.effort = "high"; cfg.think = 1;
-    cfg.host = "127.0.0.1"; cfg.port = 11434; cfg.stash_mb = 4096;
+    cfg.host = "127.0.0.1"; cfg.port = 11434;
+#ifdef DF_METAL
+    cfg.stash_mb = 512;         /* the model shares this memory */
+#else
+    cfg.stash_mb = 2048;
+#endif
     int i = 2, r, segments = 0;
     long v;
     for (; i < argc && argv[i][0] == '-' && argv[i][1] == '-'; i++) {
@@ -220,6 +226,7 @@ int main(int argc, char **argv) {
 
     df_run *run = df_run_open(cfg.target, cfg.paths, cfg.n_paths, cfg.ctx, cfg.keep, err, sizeof err);
     if (!run) { fprintf(stderr, "refused: %s\n", err); df_chat_close(c); return 3; }
+    if (!strcmp(cmd, "feed")) df_run_stash(run, (size_t)cfg.stash_mb << 20);
     int rc;
     if (!strcmp(cmd, "feed")) rc = cmd_feed(run, &cfg, stop1, stop2);
     else if (!strcmp(cmd, "chat")) rc = datum_chat(run, c, &cfg);

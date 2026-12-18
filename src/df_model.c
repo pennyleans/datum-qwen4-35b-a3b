@@ -471,6 +471,43 @@ int df_ctx_back(df_ctx *c, int slot) {
     c->pos = c->keep_pos[slot]; c->bad = 0;
     return 0;
 }
+
+/* The stash: a checkpoint, then for each attention layer kc, vc, ir of positions [0, pos) and ip of the pools
+   up to pos's, each laid out for pos. */
+static size_t pools_of(const df_model *m, int pos) { return (size_t)(pos / m->kpool + 1); }
+size_t df_ctx_stash_bytes(const df_ctx *c, int pos) {
+    const df_model *m = c->m;
+    size_t kv = (size_t)m->n_head_kv * (size_t)m->head_dim, id = (size_t)m->idx_dim, n = c->keep_n;
+    for (int il = 0; il < m->n_layer; il++) if (!m->recr[il]) n += (size_t)pos * (2 * kv + id) + pools_of(m, pos) * id;
+    return sizeof(float) * n;
+}
+static void stash_caches(df_ctx *c, float *h, int from, int pos, int out) {
+    const df_model *m = c->m;
+    size_t kv = (size_t)m->n_head_kv * (size_t)m->head_dim, id = (size_t)m->idx_dim;
+    for (int il = 0; il < m->n_layer; il++) {
+        if (m->recr[il]) continue;
+        float *arr[4] = {c->kc[il], c->vc[il], c->ir[il], c->ip[il]};
+        for (int k = 0; k < 4; k++) {
+            size_t row = k < 2 ? kv : id, a = k < 3 ? (size_t)from : (size_t)(from / m->kpool), b = k < 3 ? (size_t)pos : pools_of(m, pos);
+            if (b > a) { if (out) memcpy(h + a * row, arr[k] + a * row, sizeof(float) * (b - a) * row); else memcpy(arr[k] + a * row, h + a * row, sizeof(float) * (b - a) * row); }
+            h += b * row;
+        }
+    }
+}
+int df_ctx_stash_out(df_ctx *c, int slot, void *host) {
+    if (slot < 0 || slot >= c->n_keep || c->keep_pos[slot] < 0) return 1;
+    memcpy(host, c->keep + (size_t)slot * c->keep_n, sizeof(float) * c->keep_n);
+    stash_caches(c, (float *)host + c->keep_n, 0, c->keep_pos[slot], 1);
+    return 0;
+}
+int df_ctx_stash_in(df_ctx *c, const void *host, const int32_t *ids, int from, int pos) {
+    if (pos < 1 || pos > c->n_ctx || from < 0 || from > pos || !c->keep) return 1;
+    memcpy(c->tok + from, ids + from, sizeof(int32_t) * (size_t)(pos - from));    /* the n-gram rows read them */
+    keep_copy(c, (float *)host, 0);
+    stash_caches(c, (float *)host + c->keep_n, from, pos, 0);
+    c->pos = pos; c->bad = 0;
+    return 0;
+}
 #ifdef DF_INFERENCE
 #define TAP(name, il, x, n) ((void)sizeof(il))
 #else

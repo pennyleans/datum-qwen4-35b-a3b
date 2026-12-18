@@ -81,6 +81,13 @@ int df_ctx_size(const df_ctx *c);    /* n_ctx */
 int df_ctx_keep(df_ctx *c, int n);
 int df_ctx_save(df_ctx *c, int slot);
 int df_ctx_back(df_ctx *c, int slot);
+/* The stash: a checkpoint and the caches of the positions before it, in host memory (df_ctx_stash_bytes for
+ * a checkpoint at pos). out writes checkpoint slot's; in makes the context hold them again, the caches from
+ * position from on (the context holds the same before from), at pos, with ids[from .. pos) as those positions'
+ * tokens (the n-gram rows read them). Nonzero on refusal. */
+size_t df_ctx_stash_bytes(const df_ctx *c, int pos);
+int df_ctx_stash_out(df_ctx *c, int slot, void *host);
+int df_ctx_stash_in(df_ctx *c, const void *host, const int32_t *ids, int from, int pos);
 /* A fresh context on the same caches: position 0, the recurrent state zero (df_card_reset's). */
 void df_ctx_reset(df_ctx *c);
 

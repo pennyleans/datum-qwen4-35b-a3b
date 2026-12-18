@@ -452,8 +452,10 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     db rc = {0};
     datum_receipt(&rc, s->cfg, df_run_device(s->r), &p.s, &g);
     write_receipt(s, &j, q, &rc, ids, n, &g);
-    fprintf(stderr, "datum: %s %s: prompt %d ids (%d reused), answer %d ids in %.2f s, %s\n", q->path, j.id, n, n - g.fed, g.n, g.t_feed + g.t_gen,
-            j.failed ? "client gone" : datum_finish(g.finish));
+    int n_st, restored; size_t st_bytes;
+    df_run_stash_stats(s->r, &n_st, &st_bytes, &restored);
+    fprintf(stderr, "datum: %s %s: prompt %d ids (%d reused%s), answer %d ids in %.2f s, %s; %d set aside (%zu MiB)\n", q->path, j.id, n, n - g.fed,
+            restored ? ", from the stash" : "", g.n, g.t_feed + g.t_gen, j.failed ? "client gone" : datum_finish(g.finish), n_st, st_bytes >> 20);
     pthread_mutex_lock(&s->mu);
     s->serving++;
     pthread_cond_broadcast(&s->cv);
@@ -716,6 +718,7 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
     memset(&s, 0, sizeof s);
     s.r = r; s.c = c; s.cfg = cfg;
     if (!(s.gv = df_gvocab_new(c))) { fprintf(stderr, "refused: out of memory\n"); return 3; }
+    df_run_stash(r, (size_t)cfg->stash_mb << 20);
     s.started = (long long)time(NULL);
     pthread_mutex_init(&s.mu, NULL); pthread_cond_init(&s.cv, NULL);
     if (cfg->receipts) mkdir(cfg->receipts, 0755);

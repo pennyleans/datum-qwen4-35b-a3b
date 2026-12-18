@@ -16,12 +16,13 @@
 #   --receipts DIR serve: one receipt file per answer
 #   --think-inline serve: reasoning inside the text as <think>...</think> for clients without reasoning_content
 #   --cors-all     serve: let any web page call the server (default: this machine's own pages)
-#   --stash-mb N   serve: host memory for conversations set aside, for switching between them (default 4096)
+#   --stash-mb N   serve: host memory for conversations set aside, for switching between them
+#                  (default 2048; 512 on a Mac, whose GPU shares that memory)
 #   --name NAME    serve: the model's name in the API (default: the file name)
 # Environment: CC, OUT (build directory), THREADS, CPU=1 (the CPU even when a card is present).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-[ $# -ge 2 ] || { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 out=${OUT:-${TMPDIR:-/tmp}/datum-build}
 mkdir -p "$out"
 . "$here/tools/cc.sh"

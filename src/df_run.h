@@ -28,4 +28,9 @@ int df_run_step(df_run *r, int32_t id);
 const float *df_run_logits(const df_run *r);
 /* Forget the context's ids and checkpoints (position 0). */
 void df_run_reset(df_run *r);
+/* The stash: up to bytes of host memory for conversations set aside (0: none). When a prompt shares little of
+ * the context's conversation, that one's latest checkpoint and the caches before it go to the stash; a later
+ * prompt that continues it comes back from there with a copy instead of feeding it again. */
+void df_run_stash(df_run *r, size_t bytes);
+void df_run_stash_stats(const df_run *r, int *n, size_t *bytes, int *restored);
 #endif

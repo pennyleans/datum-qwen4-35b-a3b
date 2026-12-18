@@ -78,6 +78,24 @@ try:
     note(st == 200 and c2["usage"]["prompt_tokens_details"]["cached_tokens"] >= a1["usage"]["prompt_tokens"] - 1,
          f"multi-turn: turn 2 reuses {c2['usage']['prompt_tokens_details']['cached_tokens']} of {c2['usage']['prompt_tokens']} prompt ids")
 
+    # two conversations by turns: each comes back from the stash, its answers unchanged
+    words = "integer arithmetic gives the same bytes on every machine so an answer can be checked by anyone who runs it again".split()
+    long = lambda seed: " ".join(words[(i * seed + i // 7) % len(words)] for i in range(240))
+    LA = dict(A, messages=[{"role": "user", "content": "Summarize: " + long(3)}])
+    LB = dict(A, messages=[{"role": "user", "content": "Translate: " + long(5)}])
+    st, la1 = call("POST", "/v1/chat/completions", LA)
+    st, lb1 = call("POST", "/v1/chat/completions", LB)
+    st, la2 = call("POST", "/v1/chat/completions", LA)
+    st, lb2 = call("POST", "/v1/chat/completions", LB)
+    LA2 = dict(LA, messages=LA["messages"] + [{"role": "assistant", "content": la1["choices"][0]["message"].get("content") or "ok",
+               "reasoning_content": la1["choices"][0]["message"].get("reasoning_content", "")}, {"role": "user", "content": "Shorter."}])
+    st, la3 = call("POST", "/v1/chat/completions", LA2)
+    ca, cb = la2["usage"]["prompt_tokens_details"]["cached_tokens"], lb2["usage"]["prompt_tokens_details"]["cached_tokens"]
+    note(sha(la2) == sha(la1) and sha(lb2) == sha(lb1) and ca == la2["usage"]["prompt_tokens"] - 1 and cb == lb2["usage"]["prompt_tokens"] - 1 and
+         la3["usage"]["prompt_tokens_details"]["cached_tokens"] >= ca,
+         f"two conversations by turns: each comes back from the stash ({ca} of {la2['usage']['prompt_tokens']} and {cb} of {lb2['usage']['prompt_tokens']} "
+         f"prompt ids reused), answers unchanged; the next turn reuses {la3['usage']['prompt_tokens_details']['cached_tokens']}")
+
     # streaming equals the whole answer
     st, ct, ev = sse("/v1/chat/completions", dict(A, stream=True, stream_options={"include_usage": True}))
     text = "".join(e["choices"][0]["delta"].get("content") or "" for e in ev if isinstance(e, dict) and e.get("choices"))
@@ -102,13 +120,16 @@ try:
     st2, ld = call("POST", "/api/generate", {"model": name, "prompt": ""})
     note(st == st2 == 200 and g1["done"] and "response" in g1 and ld.get("done_reason") == "load", "Ollama generate, and the empty prompt that loads a model")
 
-    # seeded sampling repeats; another seed differs
-    S = dict(A, temperature=0.9, top_p=0.95, seed=7)
+    # seeded sampling repeats; another seed differs (a confident model may need a few)
+    S = dict(B, temperature=1.0, top_p=0.95, seed=7)
     st, s1 = call("POST", "/v1/chat/completions", S)
-    st, s2 = call("POST", "/v1/chat/completions", B)
+    st, s2 = call("POST", "/v1/chat/completions", A)
     st, s3 = call("POST", "/v1/chat/completions", S)
-    st, s4 = call("POST", "/v1/chat/completions", dict(S, seed=8))
-    note(sha(s1) == sha(s3) and s1["datum"]["sampler"]["seed"] == 7, f"seeded sampling: seed 7 repeats ({sha(s1)[:12]}); seed 8 {'differs' if sha(s4) != sha(s1) else 'gives the same ids'}")
+    for seed in range(8, 16):
+        st, s4 = call("POST", "/v1/chat/completions", dict(S, seed=seed))
+        if sha(s4) != sha(s1): break
+    note(sha(s1) == sha(s3) and s1["datum"]["sampler"]["seed"] == 7 and sha(s4) != sha(s1),
+         f"seeded sampling: seed 7 repeats ({sha(s1)[:12]}); " + (f"seed {seed} differs" if sha(s4) != sha(s1) else "seeds 8 to 15 give its ids"))
 
     # stop strings
     st, nt = call("POST", "/v1/chat/completions", dict(A, reasoning_effort="none"))
