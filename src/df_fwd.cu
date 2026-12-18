@@ -315,6 +315,13 @@ DEV void gt_words(int type, const u8 *blk, int j, u32 *A, u32 *B) {
         } else { A[c] = minus_k(a, 1); B[c] = minus_k(b, 1); }
     }
 }
+/* For the tensor-core words: plane bytes p and p + 1 (A) and q and q + 1 (B) of a PT5 plane, a byte each.
+   A word's four trits start at trit o of its first byte and end in that byte or the next; the next
+   byte is still in the plane (the last word's trits 252..255 start in byte 50 of 52). */
+DEV u32 gt_bytes(const u8 *pl, int p, int q) { return (u32)pl[p] | (u32)pl[p + 1] << 8 | (u32)pl[q] << 16 | (u32)pl[q + 1] << 24; }
+/* The base-4 digits t + 1 of trits o .. o + 3 of two plane bytes (bits 0..7 the first) as bytes 0..3:
+   the same digits gt_run lays out, four at a time. */
+DEV u32 gt_four(u32 two, int o) { return spread2(((pt5_b4(two & 255) | pt5_b4(two >> 8) << 10) >> (2 * o)) & 255); }
 typedef float w_t;
 #define W_HALF(h) half_f(h)
 typedef struct { u32 A[4], B[4]; int sa, sb, mn; w_t dw, dmin; } run_t;
@@ -572,7 +579,7 @@ DEV float mv_put(const df_job *b, int r, int p, float v) {
 }
 /* A set of products in one launch. Warp r belongs to the job whose rows hold r. */
 /* The types whose rows a tensor-core launch takes. */
-#define MCODED(ty) ((ty) == 8 || (ty) == 12 || (ty) == 13 || (ty) == 14 || (ty) == 23)
+#define MCODED(ty) ((ty) == 8 || (ty) == 12 || (ty) == 13 || (ty) == 14 || (ty) == 23 || (ty) == 1001 || (ty) == 1002)
 /* Warp t / 32 of the launch: its product, closed and stored (the stored value, in lane 0; +0 for a
    warp past the last row). */
 DEV float mv_row(int t, const df_job *jobs, int njobs, const int *pp, int deep, int T) {
@@ -2085,6 +2092,13 @@ DEV void word_read(int type, const u8 *row, const float *ws, int pl, int k, int 
     } else if (type == 23) {
         W->q = *(const u64 *)iq4_hd(row, pl, b);
         W->w = ld32(iq4_run(row, pl, b, j) + 4 * c);
+    } else if (type == 1001 || type == 1002) {
+        /* the two plane bytes that hold the word's four trits, for A and for B; d and the run's ls */
+        const u8 *blk = row + (type == 1002 ? 116 : 64) * b;
+        const int pa = (32 * j + 4 * c) / 5, pb = (32 * j + 16 + 4 * c) / 5;
+        W->w = gt_bytes(blk + 12, pa, pb);
+        W->x = type == 1002 ? gt_bytes(blk + 64, pa, pb) : 0;
+        W->q = (u64)rd16(blk) | (u64)blk[4 + j] << 16;
     } else {
         const u8 *blk = row + (type == 13 ? 176 : 144) * b;
         W->h = *(const v4u *)blk;
@@ -2104,6 +2118,15 @@ DEV void word_make(int type, const wraw_t *W, int j, int c, word_t *R) {
         R->B = minus32(((w >> 4) & 0x0F0F0F0Fu) | (spread2((u32)(hw >> (32 + 8 * c)) & 255) << 4));
         R->sa = (int)(i8)(u8)scw; R->sb = (int)(i8)(u8)(scw >> 8);
         R->dw = W->f;
+    } else if (type == 1001 || type == 1002) {    /* the words gt_words gives, four trits at a time */
+        const int oa = (32 * j + 4 * c) % 5, ob = (32 * j + 16 + 4 * c) % 5;
+        u32 a = gt_four(W->w & 65535, oa), b = gt_four(W->w >> 16, ob);
+        if (type == 1002) {
+            a += 3 * gt_four(W->x & 65535, oa); b += 3 * gt_four(W->x >> 16, ob);
+            R->A = minus_k(a, 4); R->B = minus_k(b, 4);
+        } else { R->A = minus_k(a, 1); R->B = minus_k(b, 1); }
+        R->sa = R->sb = (int)(i8)(u8)(W->q >> 16);
+        R->dw = W_HALF((u32)W->q & 65535);
     } else if (type == 23) {
         const u64 hd = W->q;
         const u32 h = (u32)hd, sl = (u32)(hd >> 32), sh = h >> 16;
@@ -2205,6 +2228,11 @@ DEV void run_ahead(int type, const u8 *row, const float *ws, int pl, int k, int 
     if (type == 8) { AHEAD(row + 32 * k + 4 * c); AHEAD(row + 32 * k + 16 + 4 * c); AHEAD(ws + k); }
     else if (type == 14) { const u8 *blk = row + 224 * b; AHEAD(blk + 16 * j + 4 * c); AHEAD(blk + 128 + 8 * j); AHEAD(blk + 192 + 4 * (j >> 1)); AHEAD(blk + 208); }
     else if (type == 23) { AHEAD(iq4_hd(row, pl, b)); AHEAD(iq4_run(row, pl, b, j) + 4 * c); }
+    else if (type == 1001 || type == 1002) {
+        const u8 *blk = row + (type == 1002 ? 116 : 64) * b;
+        AHEAD(blk); AHEAD(blk + 12 + (32 * j + 4 * c) / 5);
+        if (type == 1002) AHEAD(blk + 64 + (32 * j + 4 * c) / 5);
+    }
     else { const u8 *blk = row + (type == 13 ? 176 : 144) * b; AHEAD(blk); AHEAD(blk + 12); AHEAD(blk + 16 + 16 * j + 4 * c); if (type == 13) AHEAD(blk + 144 + 4 * j); }
 }
 #endif

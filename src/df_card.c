@@ -371,7 +371,7 @@ static void second(df_card *c, df_job *j, const df_tensor *t, size_t first_row) 
 }
 static const df_job *jobs_of(const df_card *c, stage_t s) { return (const df_job *)(c->img + (s.jobs - c->slab0)); }
 /* a product the tensor-core kernels take: a coded type with codes for its input */
-static int mcoded(const df_job *j) { return (j->type == 8 || j->type == 12 || j->type == 13 || j->type == 14 || j->type == 23) && j->xq; }
+static int mcoded(const df_job *j) { return (j->type == 8 || j->type == 12 || j->type == 13 || j->type == 14 || j->type == 23 || j->type == 1001 || j->type == 1002) && j->xq; }
 /* a product k_mvf_b takes in a pass: rows held as binary32 or BF16, no pick */
 static int fl32(const df_job *j) { return (j->type == 0 || j->type == 30) && !j->pick; }
 /* One launch of the jobs gathered so far. Its kernel is that of the storage family all its jobs
@@ -1206,6 +1206,7 @@ static void ffn(df_card *c, clayer *L) {
         DIAG(c->tag = "ffn_grp");
         fire(c, c->f_ffn_cnt, (size_t)g->n_expert * 32, BXW, n);
         fire(c, c->f_ffn_grp, (size_t)g->n_expert * 32, BXW, n);
+        if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), g->E);       /* edition 3 (L-5b): as the path below */
         codes(c, L->ffn_exp);
 #ifdef DF_PACKED_EXPERT
         iq4 = iq4 && g->E == 2048;
@@ -1216,6 +1217,7 @@ static void ffn(df_card *c, clayer *L) {
 #endif
         DIAG(c->tag = L->ffn_exp.tag);
         fire(c, iq4 ? c->f_ffx_iq4 : c->f_ffx, (size_t)perx * (size_t)gmax, BXP, x);
+        if (L->rot_mid) fwht(c, at(c, g->g), at(c, g->g), g->n_used * g->F);
         codes(c, L->ffn_down);
 #ifdef DF_PACKED_EXPERT
         qk = qk && g->F == 512;
