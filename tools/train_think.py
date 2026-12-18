@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Mod trainer (LAW L-9), 05-think-compact: the routed experts of one layer, patched so the model closes its
+thinking sooner. Outside the law (like tools/train_mod.py): float math in PyTorch, results that need not
+repeat across machines; the mod it writes is pinned by SHA-256 afterwards and runs under the law.
+
+Only layer L's FFN changes, and nothing upstream reads it (its output joins the residual streams, which go on
+to later layers and the head), so the records of gtcal tap-res at layer L stay those of the base, and the logits
+of a patched model are, position by position, head(res + FFN'(cur) * 2 sigmoid(inject)) through layers L + 1
+and on. This trainer takes L as the last trunk layer, so the head follows directly: hc_mix with output_hc_*
+and the output matrix (GRAPH.md "Trunk").
+
+  train_think.py logits --gtcal BUILD/gtcal --taps FILE --out FILE.f32 SET...
+      The base logits the PyTorch forward gives for every record of FILE (gtcal tap-res at the last layer),
+      binary32 rows of n_vocab, the layout of m2 --logits: a fidelity check against Datum's own.
+  train_think.py check --gtcal BUILD/gtcal --taps FILE --ref FILE.f32 [--rows R] SET...
+      Compares those logits with Datum's (m2 or m3 --logits over the same positions, R the row of each
+      record in it, default all): largest difference, mean difference, top-1 agreement.
+
+SET: the model's files in Datum's order (GT1 then its n-gram table; the tiny fixtures: tiny_gt.gguf tiny.gguf).
+Weights come through gtcal decode (any type Datum reads) and, for the routed banks, their GT fields as stored
+(rotated by H_64 when the base has datum.gt.routed_hadamard)."""
+import argparse, os, subprocess, sys, time
+import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gguf_lite as G
+import gt_codec as C
+
+
+def log(*a): print(time.strftime("%H:%M:%S"), *a, file=sys.stderr, flush=True)
+
+
+class Set:
+    """the model's files: header keys (the first file's win, as in Datum) and where each tensor lies"""
+    def __init__(self, paths):
+        self.paths, self.kv, self.ts = paths, {}, {}
+        for p in paths:
+            kvs, ts, _ = G.read(p)
+            for k, _t, v in kvs: self.kv.setdefault(k, v)
+            for t in ts: self.ts.setdefault(t["name"], dict(t, path=p))
+        a = "qwen4exp."
+        self.E, self.hc, self.lr = self.kv[a + "embedding_length"], self.kv[a + "hyper_connection.count"], self.kv[a + "hyper_connection.low_rank"]
+        self.NE, self.U, self.F = self.kv[a + "expert_count"], self.kv[a + "expert_used_count"], self.kv[a + "expert_feed_forward_length"]
+        self.n_layer = self.kv[a + "block_count"] - self.kv.get(a + "nextn_predict_layers", 0)
+        self.eps = float(np.float32(self.kv[a + "attention.layer_norm_rms_epsilon"]))
+        self.expert_scale = float(np.float32(self.kv.get(a + "expert_weights_scale", 0.0)))
+        self.rot = bool(self.kv.get("datum.gt.routed_hadamard", False))
+
+    def decode(self, gtcal, name, cols):
+        """tensor name as binary32 rows of cols, through gtcal decode (Datum's own decoders)"""
+        p = subprocess.run([gtcal, "decode", name] + self.paths, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if p.returncode: raise SystemExit(f"refused: gtcal decode {name}: {p.stderr.decode().strip()}")
+        return np.frombuffer(p.stdout, np.float32).reshape(-1, cols)
+
+    def bank(self, name, rows, cols):
+        """(type, d [NE, rows, nb], ls [NE, rows, nb, 8], w [NE, rows, cols]) of a GT1_XS or GT2_XS bank"""
+        t = self.ts[name]
+        if t["type"] not in (C.GT1_XS, C.GT2_XS): raise SystemExit(f"refused: {name} is not GT1_XS or GT2_XS")
+        nb = cols // 256; n = t["bytes"] // C.BYTES[t["type"]]
+        with open(t["path"], "rb") as f: f.seek(t["offset"]); raw = np.frombuffer(f.read(t["bytes"]), np.uint8)
+        d, ls, w = C.fields(t["type"], raw.reshape(n, C.BYTES[t["type"]]))
+        return t["type"], d.reshape(-1, rows, nb), ls.reshape(-1, rows, nb, 8), w.reshape(-1, rows, cols)
+
+
+def act(x, coded):
+    """L-4 activation codes when the weights are coded (every type but F32, F16, BF16): per run of 32,
+    q = rne(x * 127 / amax) clamped to 127, as q * amax / 127; a straight-through gradient"""
+    if not coded: return x
+    v = x.reshape(*x.shape[:-1], -1, 32)
+    amax = v.abs().amax(-1, keepdim=True)
+    d = torch.where(amax < 2.0 ** -100, torch.zeros_like(amax), amax / 127)
+    q = torch.where(amax < 2.0 ** -100, torch.zeros_like(v), torch.clamp(torch.round(v * (127 / amax.clamp_min(2.0 ** -100))), -127, 127))
+    return x + ((q * d).reshape(x.shape) - x).detach()
+
+
+def fwht64(x):
+    """(1/8) H_64 on each run of 64 of the last axis (gt_codec.fwht64, in torch)"""
+    sh = x.shape
+    v = x.reshape(-1, sh[-1] // 64, 64)
+    h = 1
+    while h < 64:
+        v = v.reshape(v.shape[0], v.shape[1], 64 // (2 * h), 2, h)
+        v = torch.stack((v[..., 0, :] + v[..., 1, :], v[..., 0, :] - v[..., 1, :]), -2)
+        h *= 2
+    return v.reshape(sh) * 0.125
+
+
+class Layer:
+    """the last trunk layer's FFN and the head, as torch tensors on dev"""
+    def __init__(self, s, gtcal, dev):
+        L, E, F, NE = s.n_layer - 1, s.E, s.F, s.NE
+        self.s, self.L, self.dev = s, L, dev
+        t = lambda a: torch.from_numpy(np.array(a, np.float32)).to(dev)
+        self.coded = lambda name: s.ts[name]["type"] not in (0, 1, 30)
+        self.router = t(s.decode(gtcal, f"blk.{L}.ffn_gate_inp.weight", E))                  # [NE, E]
+        merged = f"blk.{L}.ffn_gate_up_exps.weight" in s.ts
+        self.bank = {}
+        if merged:
+            ty, d, ls, w = s.bank(f"blk.{L}.ffn_gate_up_exps.weight", 2 * F, E)
+            self.bank["gate"] = (ty, d[:, :F], ls[:, :F], w[:, :F]); self.bank["up"] = (ty, d[:, F:], ls[:, F:], w[:, F:])
+        else:
+            for nm in ("gate", "up"): self.bank[nm] = s.bank(f"blk.{L}.ffn_{nm}_exps.weight", F, E)
+        self.bank["down"] = s.bank(f"blk.{L}.ffn_down_exps.weight", E, F)
+        self.W = {nm: t(dequant(*b)) for nm, b in self.bank.items()}                          # [NE, rows, cols]
+        self.rot_in = self.rot_mid = s.rot                                                     # both banks are edition 3 here
+        Fs = s.kv["qwen4exp.expert_shared_feed_forward_length"]
+        self.sh_gate = t(s.decode(gtcal, f"blk.{L}.ffn_gate_shexp.weight", E))               # [Fs, E]
+        self.sh_up = t(s.decode(gtcal, f"blk.{L}.ffn_up_shexp.weight", E))
+        self.sh_down = t(s.decode(gtcal, f"blk.{L}.ffn_down_shexp.weight", Fs))              # [E, Fs]
+        self.sh_g = t(s.decode(gtcal, f"blk.{L}.ffn_gate_inp_shexp.weight", E))              # [1, E]
+        self.c_router, self.c_sg = self.coded(f"blk.{L}.ffn_gate_inp.weight"), self.coded(f"blk.{L}.ffn_gate_inp_shexp.weight")
+        self.c_sh = [self.coded(f"blk.{L}.ffn_{nm}_shexp.weight") for nm in ("gate", "up", "down")]
+        hcd = s.hc * E
+        self.h_norm = t(s.decode(gtcal, "output_hc_norm.weight", hcd)).reshape(s.hc, E)
+        self.h_down = t(s.decode(gtcal, "output_hc_down.weight", hcd))                       # [lr, hcd]
+        self.h_up = t(s.decode(gtcal, "output_hc_up.weight", s.lr))                          # [hcd, lr]
+        o = "output.weight" if "output.weight" in s.ts else "token_embd.weight"
+        self.out = t(s.decode(gtcal, o, E))                                                    # [V, E]
+        self.c_hd, self.c_hu, self.c_out = self.coded("output_hc_down.weight"), self.coded("output_hc_up.weight"), self.coded(o)
+
+    def route(self, cur):
+        """picks [N, U] and weights [N, U] as df_model.c's ffn: softmax over all, top U, renormalized"""
+        s = self.s
+        pr = torch.softmax(act(cur, self.c_router) @ self.router.T, -1)
+        w, pick = torch.topk(pr, s.U, -1)
+        w = w / w.sum(-1, keepdim=True).clamp_min(6.103515625e-5)
+        if s.expert_scale not in (0.0, 1.0): w = w * s.expert_scale
+        return pick, w
+
+    def expert(self, W, cur, xr):
+        """one expert's output for rows cur [n, E]; W: (gate [F, E], up [F, E], down [E, F])"""
+        x = act(xr if self.rot_in else cur, True)
+        h = torch.nn.functional.silu(x @ W[0].T) * (x @ W[1].T)
+        return act(fwht64(h) if self.rot_mid else h, True) @ W[2].T
+
+    def ffn(self, cur, patch=None):
+        """the FFN's output [N, E]; patch: {expert: (gate, up, down)} replacing base experts"""
+        pick, w = self.route(cur)
+        xr = fwht64(cur) if self.rot_in else cur
+        acc = torch.zeros_like(cur)
+        for e in torch.unique(pick).tolist():
+            n, a = (pick == e).nonzero(as_tuple=True)
+            W = patch[e] if patch and e in patch else (self.W["gate"][e], self.W["up"][e], self.W["down"][e])
+            acc = acc.index_put((n,), self.expert(W, cur[n], xr[n]) * w[n, a][:, None], accumulate=True)
+        h = torch.nn.functional.silu(act(cur, self.c_sh[0]) @ self.sh_gate.T) * (act(cur, self.c_sh[1]) @ self.sh_up.T)
+        return acc + (act(h, self.c_sh[2]) @ self.sh_down.T) * torch.sigmoid(act(cur, self.c_sg) @ self.sh_g.T)
+
+    def head(self, res):
+        """logits [N, V] from the residual streams [N, hc, E] (hc_mix with the head's weights, no inject)"""
+        s = self.s
+        xn = res * torch.rsqrt((res * res).mean(-1, keepdim=True) + s.eps) * self.h_norm
+        lo = torch.nn.functional.silu((act(xn.reshape(len(res), -1), self.c_hd) @ self.h_down.T) / s.hc)
+        gate = (act(lo, self.c_hu) @ self.h_up.T).reshape(res.shape)
+        return act((xn * torch.sigmoid(gate)).sum(1) / s.hc, self.c_out) @ self.out.T
+
+    def logits(self, res, inject, cur, patch=None):
+        return self.head(res + self.ffn(cur, patch)[:, None, :] * (2 * torch.sigmoid(inject))[:, :, None])
+
+
+def dequant(ty, d, ls, w):
+    """the law's decode of a bank's GT fields: (d * ls) * w per run of 32 -> float32 [NE, rows, cols]"""
+    s = (d.astype(np.float32)[..., None] * ls.astype(np.float32)).astype(np.float32)        # [NE, rows, nb, 8]
+    return (np.repeat(s.reshape(*s.shape[:2], -1), 32, -1) * w.astype(np.float32)).astype(np.float32)
+
+
+def taps(path, s):
+    """the records of a gtcal tap-res file: per line (res [n, hc, E], inject [n, hc], cur [n, E])"""
+    with open(path, "rb") as f:
+        head = f.readline().split()
+        if head[0] != b"GTRES1": raise SystemExit(f"refused: {path} is not a gtcal tap-res file")
+        E, hc, n_lines, L = map(int, head[1:])
+        if (E, hc, L) != (s.E, s.hc, s.n_layer - 1): raise SystemExit(f"refused: {path} taps layer {L}; the trainer takes the last trunk layer, {s.n_layer - 1}")
+        r = hc * E + hc + E
+        out = []
+        for _ in range(n_lines):
+            n = int(np.frombuffer(f.read(4), np.int32)[0])
+            x = np.frombuffer(f.read(4 * r * n), np.float32).reshape(n, r)
+            out.append((x[:, :hc * E].reshape(n, hc, E), x[:, hc * E:hc * E + hc], x[:, hc * E + hc:]))
+    return out
+
+
+def cmd_logits(a, check=False):
+    s = Set(a.set)
+    lay = Layer(s, a.gtcal, a.dev)
+    rows = []
+    with torch.no_grad():
+        for res, inj, cur in taps(a.taps, s):
+            if len(cur): rows.append(lay.logits(torch.from_numpy(res).to(a.dev), torch.from_numpy(inj).to(a.dev), torch.from_numpy(cur).to(a.dev)).cpu().numpy())
+    got = np.concatenate(rows) if rows else np.zeros((0, len(lay.out)), np.float32)
+    if not check:
+        got.astype(np.float32).tofile(a.out); log(f"{len(got)} rows of logits to {a.out}"); return
+    ref = np.fromfile(a.ref, np.float32).reshape(-1, got.shape[1])
+    if a.rows: ref = ref[[int(x) for x in open(a.rows).read().split()]]
+    if len(ref) != len(got): raise SystemExit(f"refused: {len(got)} records, {len(ref)} reference rows")
+    d = np.abs(got - ref)
+    top = float((got.argmax(1) == ref.argmax(1)).mean())
+    print(f"rows {len(got)}: largest difference {d.max():.3g}, mean {d.mean():.3g}, logit scale {np.abs(ref).mean():.3g}, top-1 agreement {top:.4f}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for nm in ("logits", "check"):
+        q = sub.add_parser(nm)
+        q.add_argument("--gtcal", required=True); q.add_argument("--taps", required=True); q.add_argument("--dev", default="cuda" if torch.cuda.is_available() else "cpu")
+        if nm == "logits": q.add_argument("--out", required=True)
+        else: q.add_argument("--ref", required=True); q.add_argument("--rows")
+        q.add_argument("set", nargs="+")
+    a = p.parse_args()
+    if a.cmd == "logits": cmd_logits(a)
+    elif a.cmd == "check": cmd_logits(a, check=True)
+
+
+if __name__ == "__main__":
+    import torch
+    main()
