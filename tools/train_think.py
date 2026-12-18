@@ -21,22 +21,25 @@ and the output matrix (GRAPH.md "Trunk").
       evaluation's slice): DIR/plan.ids (prompt and answer, one a line), plan.at (the positions to tap) and
       plan.kinds. At each paragraph break inside the thinking (a piece of two or more newlines), closed or
       cut at the cap: when the letter the thinking named last is the reference's and a doubt follows (Wait,
-      But, Hmm, Let me double-check ...), a close point; when it is another letter and a doubt follows, or
-      no letter is named yet, a keep point; R random thinking positions an answer are keep points too
-      (default 64). DIR/plan.json counts them and the think ids a close at the first close point would have
-      saved.
+      But, Hmm, Let me double-check ...), a close point (kind 1); when it is another letter and a doubt
+      follows, or no letter is named yet, a keep break (kind 2: the thinking should go on); R random thinking
+      positions an answer are keep points (kind 0, default 64). DIR/plan.json counts them and the think ids a
+      close at the first close point would have saved.
   train_think.py train --gtcal BUILD/gtcal --taps FILE --kinds FILE --close ID --out DIR [--experts K]
-                      [--steps N] [--flips K] [--beta B] [--warm W] [--every E] [--kl-budget B] [--alpha A] [--close-weight W] [--name NAME]
-                      [--base-sha HEX] SET...
-      KINDS gives, per line of the tap file, one kind a record: 0 keep the base's next-token distribution
-      (KL to it), 1 a point to close the thinking (the target is the base's distribution with A of its mass
-      moved to ID, the id of </think>). The K experts with the most routing weight at the close points
-      (base routing) become trainable: their trits, on the base's own block scales (d and ls), move by flips
-      ranked by gradient (at most FLIPS a step, default 2000, after WARM steps of gradient averaging, default
-      10; see Flipper); routing and everything else stay. A fourth of the lines with close points and a tenth of the rest are held out; every EVERY steps (20) the held-out KL on
-      keep points and mean P(ID) at close points are measured, and the mod keeps the step with the highest
-      P(ID) whose KL stays within KL_BUDGET nats (--kl-budget, 0.02); none, no mod. DIR/NAME.mod.dpf: a patch
-      mod of those K experts of the last trunk layer, pinning the model file (--base-sha, else hashed here).
+                      [--steps N] [--flips K] [--beta B] [--warm W] [--every E] [--kl-budget B] [--alpha A]
+                      [--close-weight W] [--break-weight W] [--name NAME] [--base-sha HEX] SET...
+      KINDS gives, per line of the tap file, one kind a record (as plan writes them): kinds 0 and 2 keep the
+      base's next-token distribution (KL to it; weights 1 and --break-weight, default 4), kind 1 closes the
+      thinking (the target is the base's distribution with A of its mass moved to ID, the id of </think>;
+      weight --close-weight, default 4). The K experts with the most routing weight at the close points (base
+      routing) become trainable: their trits, on the base's own block scales (d and ls), move by flips ranked
+      by gradient (at most FLIPS a step, default 2000, after WARM steps of gradient averaging, default 10; see
+      Flipper); routing and everything else stay. A fourth of the lines with close points and a tenth of the
+      rest are held out. Every EVERY steps (20) the trainer measures, held out, the KL at random keep points and
+      at keep breaks, and the mean P(ID) at close points and at keep breaks; the mod keeps the step with the
+      widest P(ID) at close points over keep breaks whose KL at random keep points stays within KL_BUDGET nats
+      (--kl-budget, 0.02); none, no mod. DIR/NAME.mod.dpf: a patch mod of those K experts of the last trunk
+      layer, pinning the model file (--base-sha, else hashed here).
 
 SET: the model's files in Datum's order (GT1 then its n-gram table; the tiny fixtures: tiny_gt.gguf tiny.gguf).
 Weights come through gtcal decode (any type Datum reads) and, for the routed banks, their GT fields as stored
@@ -268,7 +271,7 @@ def cmd_plan(a):
     brk = {i for i, p in enumerate(A.pieces) if p.strip(b"\n") == b"" and p.count(b"\n") >= 2}
     os.makedirs(a.out, exist_ok=True)
     rng = random.Random(0)
-    lines, ats, kds, st = [], [], [], dict(answers=0, correct=0, unclosed=0, with_close=0, with_close_unclosed=0, close=0, keep=0, keep_wrong=0, saved_ids=0, think_ids=0)
+    lines, ats, kds, st = [], [], [], dict(answers=0, correct=0, unclosed=0, with_close=0, with_close_unclosed=0, close=0, keep=0, keep_break=0, keep_wrong=0, saved_ids=0, think_ids=0)
     for bench in a.benches:
         if not bench.startswith("osci-"): raise SystemExit(f"refused: {bench}: plan takes training slices (osci-N) only")
         P = [l.split() for l in open(os.path.join(a.dir, bench + ".ids")) if l.strip()]
@@ -287,9 +290,9 @@ def cmd_plan(a):
             for j in range(k):
                 if ans[j] not in brk: continue
                 L = last_named(A.text(ans[:j + 1]))
-                if L is None: at.append(j); kd.append(0); continue
+                if L is None: at.append(j); kd.append(2); continue
                 if not DOUBT.match(A.text(ans[j + 1:j + 24])): continue
-                at.append(j); kd.append(int(L == gold))
+                at.append(j); kd.append(1 if L == gold else 2)
                 if L == gold: first = j if first is None else first
                 else: st["keep_wrong"] += 1
             for j in rng.sample(range(k), min(a.random, k)):
@@ -298,7 +301,7 @@ def cmd_plan(a):
             o = sorted(range(len(at)), key=lambda i: at[i])
             lines.append(" ".join(p) + " " + " ".join(map(str, ans)))
             ats.append(" ".join(str(len(p) + at[i]) for i in o)); kds.append(" ".join(str(kd[i]) for i in o))
-            st["close"] += sum(kd); st["keep"] += len(kd) - sum(kd)
+            st["close"] += kd.count(1); st["keep_break"] += kd.count(2); st["keep"] += kd.count(0) + kd.count(2)
             if first is not None: st["with_close"] += 1; st["with_close_unclosed"] += not r["closed"]; st["saved_ids"] += k - first
     for nm, rows in (("plan.ids", lines), ("plan.at", ats), ("plan.kinds", kds)):
         with open(os.path.join(a.out, nm), "w") as f: f.write("\n".join(rows) + "\n")
@@ -399,24 +402,25 @@ def cmd_train(a):
         t = torch.where(k[:, None], (1 - a.alpha) * p0, p0)
         t[k, a.close] += a.alpha
         kl = (t * (torch.log(t.clamp_min(1e-30)) - lp)).sum(-1)
-        wt = torch.where(k, torch.full_like(kl, a.close_weight), torch.ones_like(kl))
+        wt = torch.where(k, torch.full_like(kl, a.close_weight), torch.where(kind[idx] == 2, torch.full_like(kl, a.break_weight), torch.ones_like(kl)))
         return (kl * wt).sum() / wt.sum(), kl, lp
 
     def report(tag):
-        """held-out KL on keep points and mean P(close) at close points"""
+        """held out: KL at random keep points and at keep breaks; mean P(close) at close points and at keep breaks"""
         with torch.no_grad():
-            W = patch.weights(); kl_k, pc, n_k, n_c = 0.0, 0.0, 0, 0
+            W = patch.weights(); kl, pc, n = [0.0] * 3, [0.0] * 3, [0] * 3
             for i in range(0, len(cur), a.batch):
                 idx = torch.arange(i, min(i + a.batch, len(cur)), device=dev)
                 idx = idx[held[idx]]
                 if not len(idx): continue
-                _, kl, lp = loss_of(idx, W)
-                k = kind[idx] == 1
-                kl_k += float(kl[~k].sum()); n_k += int((~k).sum())
-                pc += float(lp[k, a.close].exp().sum()); n_c += int(k.sum())
-            r = (kl_k / max(n_k, 1), pc / max(n_c, 1))
-            log(f"{tag}: held out KL on keep points {r[0]:.5f} nats ({n_k}), mean P(close) at close points {r[1]:.4f} ({n_c})")
-            return r
+                _, k_, lp = loss_of(idx, W)
+                for c in range(3):
+                    m = kind[idx] == c
+                    kl[c] += float(k_[m].sum()); pc[c] += float(lp[m, a.close].exp().sum()); n[c] += int(m.sum())
+            kl = [x / max(y, 1) for x, y in zip(kl, n)]; pc = [x / max(y, 1) for x, y in zip(pc, n)]
+            log(f"{tag}: held out KL at random keep points {kl[0]:.5f} nats ({n[0]}), at keep breaks {kl[2]:.5f} ({n[2]}); "
+                f"P(close) at close points {pc[1]:.4f} ({n[1]}), at keep breaks {pc[2]:.4f}")
+            return kl[0], pc[1] - pc[2]
 
     best = (report("base")[1], 0, {nm: t.detach().clone() for nm, t in patch.t.items()})
     train = torch.nonzero(~held).reshape(-1)
@@ -428,12 +432,12 @@ def cmd_train(a):
         if step % max(a.steps // 10, 1) == 0:
             log(f"step {step}: loss {loss.item():.5f}, trits moved {patch.moved()}")
         if step % a.every == 0:
-            kl, pc = report(f"step {step}")
-            if kl <= a.kl_budget and pc > best[0]: best = (pc, step, {nm: t.detach().clone() for nm, t in patch.t.items()})
+            kl, gap = report(f"step {step}")
+            if kl <= a.kl_budget and gap > best[0]: best = (gap, step, {nm: t.detach().clone() for nm, t in patch.t.items()})
     with torch.no_grad():
         for nm, t in best[2].items(): patch.t[nm].copy_(t)
-    if not best[1]: raise SystemExit(f"refused: no step kept held-out KL within {a.kl_budget} nats and raised P(close); no mod written")
-    log(f"kept step {best[1]}: the highest held-out P(close) with KL on keep points within {a.kl_budget} nats")
+    if not best[1]: raise SystemExit(f"refused: no step kept held-out KL at random keep points within {a.kl_budget} nats and widened P(close) at close points over keep breaks; no mod written")
+    log(f"kept step {best[1]}: the widest held-out P(close) at close points over keep breaks ({best[0]:.4f}) with KL at random keep points within {a.kl_budget} nats")
     report("patched")
     write_mod(a, s, lay, patch, ids)
 
@@ -481,6 +485,7 @@ def main():
     q.add_argument("--beta", type=float, default=0.95); q.add_argument("--warm", type=int, default=10)
     q.add_argument("--every", type=int, default=20); q.add_argument("--kl-budget", type=float, default=0.02)
     q.add_argument("--alpha", type=float, default=0.5); q.add_argument("--close-weight", type=float, default=4.0)
+    q.add_argument("--break-weight", type=float, default=4.0)
     q.add_argument("--name", default="05-think-compact"); q.add_argument("--base-sha")
     q.add_argument("--dev", default="cuda" if torch.cuda.is_available() else "cpu")
     q.add_argument("set", nargs="+")
