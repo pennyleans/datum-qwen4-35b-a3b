@@ -59,6 +59,7 @@ void datum_receipt(db *b, const datum_cfg *cfg, const char *device, const df_sam
     }
     db_s(b, "],\"device\":"); db_str(b, device, strlen(device));
     db_s(b, ",\"effort\":"); db_str(b, effort, strlen(effort));
+    if (cfg->think_max) db_printf(b, ",\"think_max\":%d", cfg->think_max);
     db_printf(b, ",\"sampler\":{\"temp\":%.6f,\"top_k\":%d,\"top_p\":%.6f,\"seed\":%llu}", (double)s->temp, s->top_k,
               (double)s->top_p / 1e6, (unsigned long long)s->seed);
     db_printf(b, ",\"prompt_ids\":%d,\"prompt_sha256\":\"%s\",\"reused_ids\":%d,\"answer_ids\":%d,\"answer_sha256\":\"%s\",\"finish\":\"%s\"}",
@@ -101,7 +102,7 @@ static int cmd_feed(df_run *r, const datum_cfg *cfg, int32_t stop1, int32_t stop
     if (!t) return 3;
     int32_t *ids = (int32_t *)malloc((n / 2 + 2) * sizeof(int32_t));
     stops2 st = {stop1, stop2};
-    df_gen_opts o = {cfg->s, cfg->max, end_on, &st, NULL, NULL, NULL};
+    df_gen_opts o = {cfg->s, cfg->max, end_on, &st, NULL, NULL, NULL, 0, 0};
     int q = 0, bad = 0;
     for (char *line = strtok(t, "\n"); line && !bad; line = strtok(NULL, "\n"), q++) {
         int k = 0;
@@ -140,7 +141,7 @@ int main(int argc, char **argv) {
         "usage: datum chat|serve|ids|feed [FLAGS] TARGET MODEL [TABLE]\n"
         "       datum replay [FLAGS] TARGET RECEIPT MODEL [TABLE]\n"
         "  TARGET: the PTX file (CUDA), the Metal source (Metal) or the CPU thread count; --target T also gives it\n"
-        "  FLAGS: --ctx N --keep N --max N --effort xhigh|high|low|off --temp T --top-k K --top-p P --seed S\n"
+        "  FLAGS: --ctx N --keep N --max N --effort xhigh|high|low|off --think-max N --temp T --top-k K --top-p P --seed S\n"
         "         --hide-think (chat) --segments (ids) --name NAME --host H --port P --api-key KEY --receipts DIR\n"
         "         --stash-mb N --think-inline --cors-all (serve)\n";
     if (argc < 2) { fputs(usage, stderr); return 2; }
@@ -173,6 +174,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(f, "--keep")) { if (number(x, 1, 256, &v)) { fprintf(stderr, "refused: --keep %s\n", x); return 2; } cfg.keep = (int)v; }
         else if (!strcmp(f, "--max")) { if (number(x, 0, 1 << 20, &v)) { fprintf(stderr, "refused: --max %s\n", x); return 2; } cfg.max = (int)v; }
         else if (!strcmp(f, "--port")) { if (number(x, 1, 65535, &v)) { fprintf(stderr, "refused: --port %s\n", x); return 2; } cfg.port = (int)v; }
+        else if (!strcmp(f, "--think-max")) { if (number(x, 0, 1 << 20, &v)) { fprintf(stderr, "refused: --think-max %s\n", x); return 2; } cfg.think_max = (int)v; }
         else if (!strcmp(f, "--stash-mb")) { if (number(x, 0, 1 << 22, &v)) { fprintf(stderr, "refused: --stash-mb %s\n", x); return 2; } cfg.stash_mb = (int)v; }
         else if (!strcmp(f, "--effort")) {
             if (strcmp(x, "xhigh") && strcmp(x, "high") && strcmp(x, "low") && strcmp(x, "off")) { fprintf(stderr, "refused: --effort is xhigh, high, low or off\n"); return 2; }

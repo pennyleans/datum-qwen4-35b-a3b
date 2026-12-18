@@ -483,7 +483,8 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
         }
     }
     int room = df_run_ctx(s->r) - n;
-    df_gen_opts o = {p.s, p.max > 0 && p.max < room ? p.max : room, on_id, &j, j.g ? allow : NULL, &j, &j.cancel};
+    df_gen_opts o = {p.s, p.max > 0 && p.max < room ? p.max : room, on_id, &j, j.g ? allow : NULL, &j, &j.cancel,
+                     thinking ? s->cfg->think_max : 0, df_chat_id(s->c, DF_THINK_C)};
     df_gen_out g;
     memset(&g, 0, sizeof g);
     int ran = !j.failed;
@@ -754,7 +755,8 @@ int datum_replay(df_run *r, df_chat *c, datum_cfg *cfg, const char *text, size_t
         for (int i = 0; i < cfg->n_paths && nm; i++) { const char *b = strrchr(cfg->paths[i], '/'); if (!strcmp(b ? b + 1 : cfg->paths[i], nm)) found = 1; }
         if (!found) printf("note: the receipt names the file %s, not loaded here\n", nm ? nm : "?");
     }
-    df_gen_opts o = {p.s, na, replay_id, g, g ? replay_allow : NULL, g, NULL};
+    const dj *tm = dj_get(rc, "think_max");
+    df_gen_opts o = {p.s, na, replay_id, g, g ? replay_allow : NULL, g, NULL, thinking && tm ? (int)dj_num(tm, 0) : 0, df_chat_id(c, DF_THINK_C)};
     df_gen_out out;
     if (df_gen(r, prompt, np, NULL, 0, &o, &out)) { fprintf(stderr, "refused: the forward pass refused\n"); goto out; }
     int same = 0;

@@ -9,6 +9,7 @@
 # FLAGS (all optional):
 #   --ctx N        positions the context holds (default 16384)
 #   --effort E     reasoning effort: xhigh, high (default), low, off
+#   --think-max N  reasoning ends after N tokens (</think> is the Nth), then the answer (default: no limit)
 #   --temp T --top-k K --top-p P --seed S   sampling (default temperature 0: the same answer every time)
 #   --max N        most tokens an answer takes (default: the room left in the context)
 #   --hide-think   chat: reasoning counted, not shown

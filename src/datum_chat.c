@@ -187,7 +187,8 @@ int datum_chat(df_run *r, df_chat *c, datum_cfg *cfg) {
         turn t = {0};
         t.tty = tty; t.think = cfg->think; t.part = strcmp(cfg->effort, "off") ? DF_PART_THINK : DF_PART_TEXT;
         t.st = df_stream_new(c, t.part == DF_PART_THINK, NULL, 0, emit, &t);
-        df_gen_opts o = {cfg->s, cfg->max ? cfg->max : df_run_ctx(r) - n, on_id, &t, NULL, NULL, (volatile int *)&stop_now};
+        df_gen_opts o = {cfg->s, cfg->max ? cfg->max : df_run_ctx(r) - n, on_id, &t, NULL, NULL, (volatile int *)&stop_now,
+                         t.part == DF_PART_THINK ? cfg->think_max : 0, df_chat_id(c, DF_THINK_C)};
         df_gen_out g;
         stop_now = 0; generating = 1;
         if (in_tty) putchar('\n');

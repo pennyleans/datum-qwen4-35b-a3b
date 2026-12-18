@@ -19,6 +19,8 @@ typedef struct {
     void *user;
     df_allow_fn allow; void *allow_user;      /* NULL: every id */
     volatile int *cancel;       /* nonzero: no further id */
+    int think_max;              /* > 0: the answer starts in its think block, and its think_max-th id there is think_close */
+    int32_t think_close;
 } df_gen_opts;
 
 typedef struct {

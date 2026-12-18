@@ -15,6 +15,7 @@ typedef struct {
     df_sampler s;
     const char *effort;                 /* xhigh, high, low, off */
     int think;                          /* chat: 1 show reasoning, 0 hide it */
+    int think_max;                      /* > 0: reasoning ends after this many ids (</think> takes the last place) */
     const char *host; int port;         /* serve */
     const char *receipts;               /* serve: a directory for one receipt per answer, or NULL */
     int stash_mb;                       /* serve: host memory for conversations set aside (multi-chat cache) */
