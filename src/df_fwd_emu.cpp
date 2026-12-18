@@ -165,7 +165,7 @@ template <class... A> static void call(void (*f)(A...), void **p) { call(f, p, s
 /* The tensor-core kernels of a prefill pass (name_m). */
 #ifdef DF_PACKED_EXPERT
 #define ACT_M(X) X(k_act32_x8)
-#define EXPERTS(X) X(k_ff_pack) X(k_ffx_iq4_packed) X(k_ffd_qk_packed)
+#define EXPERTS(X) X(k_ff_pack) X(k_ffx_iq4_packed) X(k_ffd_qk_packed) X(k_ff_pack_gt) X(k_ffx_gt_packed) X(k_ffd_gt_packed)
 #else
 #define ACT_M(X) X(k_act32)
 #define EXPERTS(X) X(k_ffx_iq4) X(k_ffd_qk)

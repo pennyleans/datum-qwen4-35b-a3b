@@ -2106,6 +2106,8 @@ KERNEL k_ple_hist_b(const df_dev *g, const df_dlayer *l, int nslot, u64 slab, u6
      A: rows g and g + 8, inputs 4c .. 4c + 3 and 16 + 4c ..  (words: row g low, row g + 8 low, row g high, row g + 8 high)
      B: position g, inputs 4c .. and 16 + 4c ..
      D: rows g and g + 8 at positions 2c and 2c + 1           (words: (g, 2c), (g, 2c + 1), (g + 8, 2c), (g + 8, 2c + 1))
+   GT1_XS and GT2_XS rows put inputs 8c .. 8c + 3 and 8c + 4 .. in place of 4c .. and 16 + 4c .. in A and in
+   B alike (tile_x, gt_words8): the same sums of a permuted order, which integers do not see.
    (the layout m3_probe derives from a card), so a lane folds four (row, position) sums per
    multiplication. Each is the L-4 chain of its product: the terms of stripe s in ascending order
    from +0, the stripes in the order of the tree, five partial sums held at a time (j with j + 16,
@@ -2215,13 +2217,23 @@ DEV void run_word(int type, const u8 *row, const float *ws, int pl, int k, int c
 DEV int gt_type(int ty) { return ty == 1001 || ty == 1002; }
 DEV int tile_x(int ty, int c) { return gt_type(ty) ? 8 * c : 4 * c; }        /* code word 0 of lane c; word 1 is tile_dx on */
 DEV int tile_dx(int ty) { return gt_type(ty) ? 4 : 16; }
-DEV void gt_read8(int type, const u8 *row, int k, int c, wraw_t *W) {
+/* The plane words of run k that hold lane c's trits (h[0], h[1] the low plane; h[2], h[3] GT2_XS's high
+   one). The second word of a plane is read only when p mod 4 >= 2; else the first is read again and
+   masked, so every lane issues the same loads and none diverges. */
+DEV void gt_planes8(int type, const u8 *row, int k, int c, u32 *h) {
     const int b = k >> 3, j = k & 7, p = (32 * j + 8 * c) / 5, two = (p & 3) >= 2;
+    const u32 m = 0u - (u32)two;
     const u8 *blk = row + (type == 1002 ? 116 : 64) * b;
     const u32 *lo = (const u32 *)(blk + 12 + (p & ~3));      /* planes start at multiples of 4 bytes */
-    W->h[0] = lo[0]; W->h[1] = two ? lo[1] : 0;
-    if (type == 1002) { const u32 *hi = (const u32 *)(blk + 64 + (p & ~3)); W->h[2] = hi[0]; W->h[3] = two ? hi[1] : 0; }
-    W->q = (u64)rd16(blk) | (u64)blk[4 + j] << 16;
+    h[0] = lo[0]; h[1] = lo[two] & m;
+    if (type == 1002) { const u32 *hi = (const u32 *)(blk + 64 + (p & ~3)); h[2] = hi[0]; h[3] = hi[two] & m; }
+}
+DEV void gt_read8(int type, const u8 *row, int k, int c, wraw_t *W) {
+    const u8 *blk = row + (type == 1002 ? 116 : 64) * (k >> 3);
+    u32 h[4];
+    gt_planes8(type, row, k, c, h);
+    W->h[0] = h[0]; W->h[1] = h[1]; W->h[2] = h[2]; W->h[3] = h[3];
+    W->q = (u64)rd16(blk) | (u64)blk[4 + (k & 7)] << 16;
 }
 /* The base-4 digits t + 1 of trits o .. o + 7 of bytes 0..2 of w: the first four as the bytes of *a,
    the next four of *b. Byte 3 is canonical too (a plane byte, or 0 from a word not read). */
@@ -2231,15 +2243,21 @@ DEV void gt_eight(u32 w, int o, u32 *a, u32 *b) {
     const u32 t = ((e & 1023) | (od & 1023) << 10 | (e >> 16) << 20) >> (2 * o);
     *a = spread2(t & 255); *b = spread2(t >> 8 & 255);
 }
-DEV void gt_make8(int type, const wraw_t *W, int j, int c, word_t *R) {
+/* Lane c's weights of run j of a block from its plane words h: elements 8c .. 8c + 3 (*A) and
+   8c + 4 .. 8c + 7 (*B) as signed bytes. */
+DEV void gt_words8(int type, const u32 *h, int j, int c, u32 *A, u32 *B) {
     const int e = 32 * j + 8 * c, p = e / 5, o = e - 5 * p;
     u32 a, b;
-    gt_eight(bytes_at(W->h[0], W->h[1], p & 3), o, &a, &b);
+    gt_eight(bytes_at(h[0], h[1], p & 3), o, &a, &b);
     if (type == 1002) {
         u32 ha, hb;
-        gt_eight(bytes_at(W->h[2], W->h[3], p & 3), o, &ha, &hb);
-        R->A = minus_k(a + 3 * ha, 4); R->B = minus_k(b + 3 * hb, 4);
-    } else { R->A = minus_k(a, 1); R->B = minus_k(b, 1); }
+        gt_eight(bytes_at(h[2], h[3], p & 3), o, &ha, &hb);
+        *A = minus_k(a + 3 * ha, 4); *B = minus_k(b + 3 * hb, 4);
+    } else { *A = minus_k(a, 1); *B = minus_k(b, 1); }
+}
+DEV void gt_make8(int type, const wraw_t *W, int j, int c, word_t *R) {
+    const u32 h[4] = {W->h[0], W->h[1], W->h[2], W->h[3]};
+    gt_words8(type, h, j, c, &R->A, &R->B);
     R->sa = R->sb = (int)(i8)(u8)(W->q >> 16);
     R->dw = W_HALF((u32)W->q & 65535);
     R->mn = 0; R->dmin = 0;
@@ -2326,7 +2344,7 @@ DEV int term_next(int k, int nt) {
     while (u < 32 && rev5(u) >= nt) u++;
     return u < 32 ? rev5(u) : nt;
 }
-/* The lines run_word reads for word c of run k. */
+/* The lines a tile's word c of run k reads (run_word's; gt_planes8's for GT1_XS and GT2_XS). */
 DEV void run_ahead(int type, const u8 *row, const float *ws, int pl, int k, int c) {
     const int b = k >> 3, j = k & 7;
     if (type == 8) { AHEAD(row + 32 * k + 4 * c); AHEAD(row + 32 * k + 16 + 4 * c); AHEAD(ws + k); }
@@ -3221,8 +3239,11 @@ KERNEL_M k_ffn_grp_m(const df_dev *g, const int *cnt, int *perm, int *grp, int n
    the B operands in the order they enter mma.sync. A run holds
    1024 bytes of codes, 128 of scales and, for down, 128 of sums. Copy the
    last live column into the tail. Only live columns reach the output. */
-KERNEL_M k_ff_pack_m(const df_dev *g, const df_job *jobs, const int *perm, const int *grp,
-                     int gmax, u64 slab, u8 *out, int down) {
+/* GT: the order of GT1_XS and GT2_XS rows (gt_words8): lane c's two words are codes 8c .. 8c + 3 and
+   8c + 4 .. 8c + 7 of the run, words 2c and 2c + 1 of its 32 bytes, and down takes no sums. */
+template<int GT>
+DEV void ff_pack_body(const df_dev *g, const df_job *jobs, const int *perm, const int *grp,
+                      int gmax, u64 slab, u8 *out, int down) {
     const int t = tid(), n = jobs->n_in, gi = t / n, j = t & 31;
     if (gi >= gmax) return;
     const int k = (t - gi * n) >> 5;
@@ -3236,42 +3257,58 @@ KERNEL_M k_ff_pack_m(const df_dev *g, const df_job *jobs, const int *perm, const
     const u8 *q = AT_I(const u8 *, jobs[down ? p % U : 0].xq, p / U);
     const v4u *b = (const v4u *)(q + 32 * k);
     const v4u lo = b[0], hi = b[1];
-    if (down) {
-#if DF_MG == 4
+    if (down && (GT || DF_MG == 4)) {
         /* The two 256-wide blocks contribute runs k and k + 8.
            Group the codes, scales and sums by their shared low index. */
         if (k >= 8) return;
         u8 *dst = out + ((u64)gi * 8 + k) * 2560;
         const v4u lo2 = b[16], hi2 = b[17];
-        UNROLL_ALL for (int c = 0; c < 4; c++)
-            ((v4u *)dst)[4 * j + c] = (v4u){lo[c], hi[c], lo2[c], hi2[c]};
+        if (GT) {
+            UNROLL_ALL for (int c = 0; c < 2; c++) {
+                ((v4u *)dst)[4 * j + c] = (v4u){lo[2 * c], lo[2 * c + 1], lo2[2 * c], lo2[2 * c + 1]};
+                ((v4u *)dst)[4 * j + 2 + c] = (v4u){hi[2 * c], hi[2 * c + 1], hi2[2 * c], hi2[2 * c + 1]};
+            }
+        } else {
+            UNROLL_ALL for (int c = 0; c < 4; c++)
+                ((v4u *)dst)[4 * j + c] = (v4u){lo[c], hi[c], lo2[c], hi2[c]};
+        }
         const int f = 2 * (j & ~1) + (j & 1);
         UNROLL_ALL for (int h = 0; h < 2; h++) {
             ((float *)(dst + 2048))[f + 2 * h] = ((const float *)(q + n))[k + 8 * h];
-            ((int *)(dst + 2304))[f + 2 * h] = ((const int *)(q + n + n / 8))[k + 8 * h];
+            if (!GT) ((int *)(dst + 2304))[f + 2 * h] = ((const int *)(q + n + n / 8))[k + 8 * h];
         }
-#else
+    } else if (down) {
         u8 *dst = out + (u64)(t >> 5) * 1280;
         v4u *d = (v4u *)(dst + 32 * j);
         d[0] = (v4u){lo[0], hi[0], lo[1], hi[1]};
         d[1] = (v4u){lo[2], hi[2], lo[3], hi[3]};
         ((float *)(dst + 1024))[j] = ((const float *)(q + n))[k];
         ((int *)(dst + 1152))[j] = ((const int *)(q + n + n / 8))[k];
-#endif
     } else {
         /* Match IQ4 nibble order and place the two runs of stripe k
            in one vector. Scales follow in pairs of columns. */
         u8 *dst = out + ((u64)gi * 32 + k) * 2304;
         const v4u lo2 = b[64], hi2 = b[65];
-        UNROLL_ALL for (int c = 0; c < 4; c++)
-            ((v4u *)dst)[4 * j + c] = (v4u){
-                iq4_perm(lo[c], hi[c], 0x5140u), iq4_perm(lo[c], hi[c], 0x7362u),
-                iq4_perm(lo2[c], hi2[c], 0x5140u), iq4_perm(lo2[c], hi2[c], 0x7362u)};
+        if (GT) {
+            UNROLL_ALL for (int c = 0; c < 2; c++) {
+                ((v4u *)dst)[4 * j + c] = (v4u){lo[2 * c], lo[2 * c + 1], lo2[2 * c], lo2[2 * c + 1]};
+                ((v4u *)dst)[4 * j + 2 + c] = (v4u){hi[2 * c], hi[2 * c + 1], hi2[2 * c], hi2[2 * c + 1]};
+            }
+        } else {
+            UNROLL_ALL for (int c = 0; c < 4; c++)
+                ((v4u *)dst)[4 * j + c] = (v4u){
+                    iq4_perm(lo[c], hi[c], 0x5140u), iq4_perm(lo[c], hi[c], 0x7362u),
+                    iq4_perm(lo2[c], hi2[c], 0x5140u), iq4_perm(lo2[c], hi2[c], 0x7362u)};
+        }
         float *scale = (float *)(dst + 2048) + 2 * (j & ~1) + (j & 1);
         scale[0] = ((const float *)(q + n))[k];
         scale[2] = ((const float *)(q + n))[k + 32];
     }
 }
+KERNEL_M k_ff_pack_m(const df_dev *g, const df_job *jobs, const int *perm, const int *grp,
+                     int gmax, u64 slab, u8 *out, int down) { ff_pack_body<0>(g, jobs, perm, grp, gmax, slab, out, down); }
+KERNEL_M k_ff_pack_gt_m(const df_dev *g, const df_job *jobs, const int *perm, const int *grp,
+                        int gmax, u64 slab, u8 *out, int down) { ff_pack_body<1>(g, jobs, perm, grp, gmax, slab, out, down); }
 
 /* The first eight rows of an IQ4 tile hold gate weights and the next
    eight hold the matching up weights. Each stripe takes two runs. The
@@ -3406,6 +3443,74 @@ DEV void expert_tile(const df_job *b, const u8 *w, u64 row0, const u8 *packed, i
 }
 #endif
 
+/* expert_tile's gate and up for GT1_XS and GT2_XS rows of 2048 inputs: rows g of gate (A) and of up (B)
+   for the group's 32 columns, the codes as k_ff_pack_gt_m lays them out (gt_words8's order). Lane c holds
+   the headers of blocks c and c + 4 of both rows (d and the eight run scales ls) and hands each run's
+   to the lanes of its row; the sums and their order are tile_m's. */
+DEV void gt_expert_tile(const df_job *b, u64 row0, const u8 *packed, int gi, int nrow, int m0, int s, int ty, float *v) {
+    const int g = s >> 2, c = s & 3, bs = ty == 1002 ? 116 : 64;
+    const u64 r = row0 + (u64)(g < nrow ? g : nrow - 1);
+    const u8 *wa = (const u8 *)b->w + r * (u64)b->rb, *wb = (const u8 *)b->w2 + r * (u64)b->rb;
+    const u8 *base = packed + (u64)gi * (u64)b->n_in * 36;
+    float dw[2][2];
+    u32 ls[2][2][2];
+    UNROLL_ALL for (int j = 0; j < 2; j++) UNROLL_ALL for (int rr = 0; rr < 2; rr++) {
+        const u8 *blk = (rr ? wb : wa) + (c + 4 * j) * bs;
+        dw[j][rr] = W_HALF(ld32(blk) & 65535u);
+        ls[j][rr][0] = ld32(blk + 4); ls[j][rr][1] = ld32(blk + 8);
+    }
+    float l1[DF_MV], l2[DF_MV], l4[DF_MV], l8[DF_MV], l16[DF_MV];
+    LOOP1 for (int i1 = 0; i1 < 2; i1++) {
+        LOOP1 for (int i2 = 0; i2 < 4; i2 += 2) {
+            LOOP1 for (int i4 = 0; i4 < 8; i4 += 4) {
+                const int lo = i1 + i2 + i4;
+                int sc[2][2];
+                UNROLL_ALL for (int j = 0; j < 2; j++) UNROLL_ALL for (int rr = 0; rr < 2; rr++)
+                    sc[j][rr] = (int)(i8)(u8)((i4 ? ls[j][rr][1] : ls[j][rr][0]) >> (8 * (lo & 3)));
+                LOOP1 for (int outer = 0; outer < 2; outer++) {
+                    UNROLL_ALL for (int inner = 0; inner < 2; inner++) {
+                        float p[DF_MV];
+                        UNROLL_ALL for (int i = 0; i < DF_MV; i++) p[i] = 0.0f;
+                        const int stripe = lo + 8 * outer + 16 * inner, src = (s & 28) + outer + inner * 2;
+                        const u8 *z = base + (u64)stripe * 2304;
+                        v4u codes[DF_MG], scales[DF_MG];
+                        UNROLL_ALL for (int m = 0; m < DF_MG; m++) {     /* column group m0 + m */
+                            codes[m] = ((const v4u *)z)[32 * (m0 + m) + s];
+                            scales[m] = ((const v4u *)(z + 2048))[4 * (m0 + m) + c];
+                        }
+                        UNROLL_ALL for (int j = 0; j < 2; j++) {
+                            const int k = stripe + 32 * j;
+                            u32 ha[4], hb[4], a[4];
+                            gt_planes8(ty, wa, k, c, ha);
+                            gt_planes8(ty, wb, k, c, hb);
+                            gt_words8(ty, ha, lo, c, &a[0], &a[2]);
+                            gt_words8(ty, hb, lo, c, &a[1], &a[3]);
+                            const float da = wget(dw[j][0], s, src), db = wget(dw[j][1], s, src);
+                            const int sa = __builtin_bit_cast(int, wget(bits_f32((u32)sc[j][0]), s, src));
+                            const int sb = __builtin_bit_cast(int, wget(bits_f32((u32)sc[j][1]), s, src));
+                            UNROLL_ALL for (int m = 0; m < DF_MG; m++) {
+                                const u32 xb[2] = {codes[m][2 * j], codes[m][2 * j + 1]};
+                                const float fx[2] = {bits_f32(scales[m][2 * j]), bits_f32(scales[m][2 * j + 1])};
+                                int d[4];
+                                MMA(d, a, xb);
+                                UNROLL_ALL for (int cc = 0; cc < 2; cc++) UNROLL_ALL for (int rr = 0; rr < 2; rr++) {
+                                    const int i = 4 * m + 2 * rr + cc;
+                                    p[i] = FMA((float)((rr ? sb : sa) * d[2 * rr + cc]), (rr ? db : da) * fx[cc], p[i]);
+                                }
+                            }
+                        }
+                        UNROLL_ALL for (int i = 0; i < DF_MV; i++) l16[i] = inner ? l16[i] + p[i] : p[i];
+                    }
+                    UNROLL_ALL for (int i = 0; i < DF_MV; i++) l8[i] = outer ? l8[i] + l16[i] : l16[i];
+                }
+                UNROLL_ALL for (int i = 0; i < DF_MV; i++) l4[i] = i4 ? l4[i] + l8[i] : l8[i];
+            }
+            UNROLL_ALL for (int i = 0; i < DF_MV; i++) l2[i] = i2 ? l2[i] + l4[i] : l4[i];
+        }
+        UNROLL_ALL for (int i = 0; i < DF_MV; i++) l1[i] = i1 ? l1[i] + l2[i] : l2[i];
+    }
+    UNROLL_ALL for (int i = 0; i < DF_MV; i++) v[i] = l1[i];
+}
 /* A launch over the groups: `per` threads per group; the thread's tile is tw, its columns the
    group's pairs perm[r0 ..], all of expert ex. */
 #define G_ARGS const int *perm, const int *grp, int per, int gmax, u64 slab, Q_ARGS
@@ -3444,6 +3549,18 @@ DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
                 }
             }
             continue;
+        } else if (T == 1001) {
+            LOOP1 for (int off = 0; off < nrow; off += 8) {
+                float pair[DF_MV];
+                gt_expert_tile(b, row0 + off, pq, gi, nrow - off, m0, s, ty, pair);
+                UNROLL_ALL for (int q = 0; q < M_NQ; q++) pc[q] = pr[M_CQC(q, ncol)];
+                const int r = off + (s >> 2);
+                UNROLL_ALL for (int q = 0; q < M_NQ; q++) if (r < nrow && M_CQ(q) < ncol) {
+                    const int p = pc[q], k = 4 * (q >> 1) + (q & 1);
+                    AT_I(float *, gg, p / U)[(u64)(p % U) * F + 16 * tw + r] = silu1(pair[k]) * pair[k + 2];
+                }
+            }
+            continue;
         } else
 #endif
         LOOP1 for (int h = 0; h < 2; h++) M_TILE(b, h ? b->w2 : b->w, h ? b->ws2 : b->ws, row0, &C, nrow, ncol, ty, v[h]);
@@ -3459,6 +3576,7 @@ DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
     KERNEL_M name(const df_job *jobs, const df_dev *g, G_ARGS) { ffx_m_body(jobs, g, T, perm, grp, per, gmax, slab, qa0, pq, qcap); }
 K_FFX(k_ffx_m, -1)
 #ifdef DF_PACKED_EXPERT
+K_FFX(k_ffx_gt_packed_m, 1001)
 K_FFX(k_ffx_iq4_packed_m, 23)
 #else
 K_FFX(k_ffx_iq4_m, 23)
@@ -3556,6 +3674,57 @@ DEV void down_tile(const u8 *const *row, const down_header (*hdr)[2],
     UNROLL_ALL for (int i = 0; i < 4 * G; i++) v[i] = l1[i];
 }
 #endif
+#ifdef DF_PACKED_EXPERT
+/* down_tile for GT1_XS and GT2_XS rows of 512 inputs (two blocks): rows g and g + 8 (row[0], row[1]),
+   columns 8 m0 .. 8 (m0 + G) - 1, the codes as k_ff_pack_gt_m lays them out. dw[r][h] and ls[r][h]: block
+   h's d and its eight run scales. No minima: GT rows have none. */
+template<int G>
+DEV void gt_down_tile(const u8 *const *row, const float (*dw)[2], const u32 (*ls)[2][2],
+                      const u8 *packed, int m0, int s, int ty, float *v) {
+    const int bs = ty == 1002 ? 116 : 64, c = s & 3;
+    float l1[4 * G], l2[4 * G], l4[4 * G], l8[4 * G];
+    LOOP1 for (int i1 = 0; i1 < 2; i1++) {
+        LOOP1 for (int i2 = 0; i2 < 4; i2 += 2) {
+            const int lo = i1 + i2;
+            LOOP1 for (int high = 0; high < 2; high++) {
+                const int j = lo + 4 * high;
+                const u8 *z = packed + 2560 * j;
+                v4u codes[G], scales[G];
+                UNROLL_ALL for (int m = 0; m < G; m++) {
+                    const int col = m0 + m;
+                    codes[m] = ((const v4u *)z)[32 * col + s];
+                    scales[m] = ((const v4u *)(z + 2048))[4 * col + c];
+                }
+                UNROLL_ALL for (int h = 0; h < 2; h++) {
+                    u32 a[4];
+                    int scale[2];
+                    UNROLL_ALL for (int r = 0; r < 2; r++) {
+                        scale[r] = (int)(i8)(u8)((high ? ls[r][h][1] : ls[r][h][0]) >> (8 * lo));
+                        u32 w[4];
+                        gt_planes8(ty, row[r] + h * bs, j, c, w);
+                        gt_words8(ty, w, j, c, &a[r], &a[r + 2]);
+                    }
+                    UNROLL_ALL for (int m = 0; m < G; m++) {
+                        const u32 xb[2] = {codes[m][2 * h], codes[m][2 * h + 1]};
+                        int d[4];
+                        MMA(d, a, xb);
+                        UNROLL_ALL for (int r = 0; r < 2; r++) UNROLL_ALL for (int cc = 0; cc < 2; cc++) {
+                            const int o = 2 * r + cc, i = 4 * m + o;
+                            const float p = FMA((float)(scale[r] * d[o]), dw[r][h] * bits_f32(scales[m][2 * h + cc]), 0.0f);
+                            const float y = p + 0.0f;
+                            l8[i] = h ? l8[i] + y : y;
+                        }
+                    }
+                }
+                UNROLL_ALL for (int i = 0; i < 4 * G; i++) l4[i] = high ? l4[i] + l8[i] : l8[i];
+            }
+            UNROLL_ALL for (int i = 0; i < 4 * G; i++) l2[i] = i2 ? l2[i] + l4[i] : l4[i];
+        }
+        UNROLL_ALL for (int i = 0; i < 4 * G; i++) l1[i] = i1 ? l1[i] + l2[i] : l2[i];
+    }
+    UNROLL_ALL for (int i = 0; i < 4 * G; i++) v[i] = l1[i];
+}
+#endif
 /* Down of the picked experts: dn[pick][i] = down row i . g[pick], tile tw of the E rows. jobs: the
    ffn_down table in the pass's first slot (job a reads g[a]). */
 DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
@@ -3581,6 +3750,43 @@ DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
         LOOP1 for (int m0 = 0; 8 * m0 < ncol; m0 += G) {
             float v[4 * G];
             down_tile<G>(row, hdr, packed, m0, s, ty, v);
+            UNROLL_ALL for (int q = 0; q < 2 * G; q++) {
+                const int col = M_CQ(q);
+                if (col < ncol) {
+                    const int p = pr[col];
+                    const int slot = U == 8 ? p >> 3 : p / U, pick = U == 8 ? p & 7 : p % U;
+                    float *dst = AT_I(float *, g->dn, slot) + (u64)pick * E + 16 * tw;
+                    UNROLL_ALL for (int r = 0; r < 2; r++) {
+                        const int j = (s >> 2) + 8 * r;
+                        if (j < nrow) dst[j] = v[4 * (q >> 1) + 2 * r + (q & 1)];
+                    }
+                }
+            }
+        }
+        return;
+    }
+#endif
+#ifdef DF_PACKED_EXPERT
+    if (T == 1001) {
+        const u8 *packed = pq + (u64)gi * 20480;
+        /* As above, the headers read once: block h's d and run scales of rows g and g + 8. */
+        const int bs = ty == 1002 ? 116 : 64;
+        const u8 *row[2];
+        float dw[2][2];
+        u32 ls[2][2][2];
+        UNROLL_ALL for (int r = 0; r < 2; r++) {
+            const int rr = (s >> 2) + 8 * r;
+            row[r] = (const u8 *)b->w + (row0 + (rr < nrow ? rr : nrow - 1)) * (u64)b->rb;
+            UNROLL_ALL for (int h = 0; h < 2; h++) {
+                const u8 *blk = row[r] + h * bs;
+                dw[r][h] = W_HALF(ld32(blk) & 65535u);
+                ls[r][h][0] = ld32(blk + 4); ls[r][h][1] = ld32(blk + 8);
+            }
+        }
+        const int G = 4;
+        LOOP1 for (int m0 = 0; 8 * m0 < ncol; m0 += G) {
+            float v[4 * G];
+            gt_down_tile<G>(row, dw, ls, packed, m0, s, ty, v);
             UNROLL_ALL for (int q = 0; q < 2 * G; q++) {
                 const int col = M_CQ(q);
                 if (col < ncol) {
@@ -3623,6 +3829,7 @@ DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
     KERNEL_M name(const df_dev *g, const df_job *jobs, G_ARGS) { ffd_m_body(g, jobs, T, perm, grp, per, gmax, slab, qa0, pq, qcap); }
 K_FFD(k_ffd_m, -1)
 #ifdef DF_PACKED_EXPERT
+K_FFD(k_ffd_gt_packed_m, 1001)
 K_FFD(k_ffd_qk_packed_m, 12)
 #else
 K_FFD(k_ffd_qk_m, 12)

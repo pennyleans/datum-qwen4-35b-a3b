@@ -76,7 +76,7 @@ typedef struct { stage_t s[5]; int n; } stages_t;       /* a stage as one launch
 typedef struct {
     stage_t down[2], up[2], attn_out, ffn_exp, ffn_down, ple_in;
     stages_t attn_in, ffn_in;
-    int down_qk8, down_gt8;                        /* ffn_down: experts in a 4 or 5 bit K type (in GT1_XS or GT2_XS), the shared expert in Q8_0 */
+    int down_qk8, down_gt8, down_gt;               /* ffn_down: experts in a 4 or 5 bit K type (in GT1_XS or GT2_XS), the shared expert in Q8_0; experts in GT1_XS or GT2_XS */
     int ffn_m;                                     /* a pass can take the experts' products on the tensor cores, pairs grouped by expert */
     int rot_in, rot_mid;                           /* edition 3, L-5b: the routed experts read H_64 cur (xr) and H_64 h (in place) */
     cu_ptr L, hc_norm[2];
@@ -165,6 +165,7 @@ struct df_card {
     void *f_ff_pack;
 #endif
     void *f_ffn_cnt, *f_ffn_grp, *f_ffx, *f_ffx_iq4, *f_ffd, *f_ffd_qk;   /* a pass's FFN by expert (tensor-core module) */
+    void *f_ffx_gt, *f_ffd_gt, *f_ff_pack_gt;   /* the same for GT1_XS and GT2_XS experts (edition 3; packed codes only) */
     kern k_ffn_mix, k_ffn_mix_q8;
     cu_ptr cnt, perm, grp;      /* pairs per expert; the pass's (position, pick) pairs by expert; their groups of at most 32 */
     int mma;                    /* the tensor-core kernels are loaded */
@@ -693,6 +694,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         job(c, y->down_shexp, 0, Fs, E, g->g + 4 * (cu_ptr)(U * F), 0, DF_POST_NONE);
         L->down_qk8 = fam(y->down_exps->type) == 12 && y->down_shexp->type == 8;
         L->down_gt8 = fam(y->down_exps->type) == 1001 && y->down_shexp->type == 8;
+        L->down_gt = fam(y->down_exps->type) == 1001;
         L->ffn_down = stage(c, "ffn_down", 0);
         L->ffn_m = U > 0;
         for (int a = 0; a < U; a++) L->ffn_m &= mcoded(jobs_of(c, L->ffn_exp) + a) && mcoded(jobs_of(c, L->ffn_down) + a);
@@ -760,6 +762,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 #ifdef DF_PACKED_EXPERT
     c->f_ff_pack = kget_m(c, "k_ff_pack");
     c->f_ffx_iq4 = kget_m(c, "k_ffx_iq4_packed"); c->f_ffd_qk = kget_m(c, "k_ffd_qk_packed");
+    if (m->gt) { c->f_ff_pack_gt = kget_m(c, "k_ff_pack_gt"); c->f_ffx_gt = kget_m(c, "k_ffx_gt_packed"); c->f_ffd_gt = kget_m(c, "k_ffd_gt_packed"); }
 #else
     c->f_ffx_iq4 = kget_m(c, "k_ffx_iq4"); c->f_ffd_qk = kget_m(c, "k_ffd_qk");
 #endif
@@ -1138,10 +1141,10 @@ static void sparse(df_card *c, clayer *L) {
 }
 
 #ifdef DF_PACKED_EXPERT
-static void pack_group(df_card *c, cu_ptr G, cu_ptr jobs, int groups, int down) {
+static void pack_group(df_card *c, cu_ptr G, cu_ptr jobs, int groups, int down, int gt) {
     void *a[] = {&G, &jobs, &c->perm, &c->grp, &groups, &c->slab, &c->group_codes, &down};
     const int width = down ? c->g.F : c->g.E;
-    fire(c, c->f_ff_pack, (size_t)groups * (size_t)width, BXP, a);
+    fire(c, gt ? c->f_ff_pack_gt : c->f_ff_pack, (size_t)groups * (size_t)width, BXP, a);
 }
 #endif
 
@@ -1223,7 +1226,7 @@ static void ffn(df_card *c, clayer *L) {
         cu_ptr xj = at(c, L->ffn_exp.jobs), qa0 = at(c, g->qa);
         void *n[] = {&G, &c->cnt, &c->perm, &c->grp, &c->nb, &c->slab, &gmax};
         cu_ptr px = c->pq, pd = c->pq;
-        int iq4 = L->ffn_exp.fam == 23, qk = L->down_qk8;
+        int iq4 = L->ffn_exp.fam == 23, qk = L->down_qk8, gx = 0, gd = 0;     /* gx, gd: GT experts, packed */
         void *x[] = {&xj, &G, &c->perm, &c->grp, &perx, &gmax, &c->slab, &qa0, &px, &c->qcap};
         void *d[] = {&G, &jobs, &c->perm, &c->grp, &perd, &gmax, &c->slab, &qa0, &pd, &c->qcap};
         DIAG(c->tag = "ffn_grp");
@@ -1233,24 +1236,26 @@ static void ffn(df_card *c, clayer *L) {
         codes(c, L->ffn_exp);
 #ifdef DF_PACKED_EXPERT
         iq4 = iq4 && g->E == 2048;
-        if (iq4) {
-            pack_group(c, G, xj, gmax, 0);
+        gx = L->ffn_exp.fam == 1001 && g->E == 2048;
+        gd = L->down_gt && g->F == 512;       /* ffn_down holds the shared expert too, so its family may be mixed */
+        if (iq4 || gx) {
+            pack_group(c, G, xj, gmax, 0, gx);
             px = c->group_codes;
         }
 #endif
         DIAG(c->tag = L->ffn_exp.tag);
-        fire(c, iq4 ? c->f_ffx_iq4 : c->f_ffx, (size_t)perx * (size_t)gmax, BXP, x);
+        fire(c, iq4 ? c->f_ffx_iq4 : gx ? c->f_ffx_gt : c->f_ffx, (size_t)perx * (size_t)gmax, BXP, x);
         if (L->rot_mid) fwht(c, at(c, g->g), at(c, g->g), g->g, g->n_used * g->F);
         codes(c, L->ffn_down);
 #ifdef DF_PACKED_EXPERT
         qk = qk && g->F == 512;
-        if (qk) {
-            pack_group(c, G, jobs, gmax, 1);
+        if (qk || gd) {
+            pack_group(c, G, jobs, gmax, 1, gd);
             pd = c->group_codes;
         }
 #endif
         DIAG(c->tag = L->ffn_down.tag);
-        fire(c, qk ? c->f_ffd_qk : c->f_ffd, (size_t)perd * (size_t)gmax, BXP, d);
+        fire(c, qk ? c->f_ffd_qk : gd ? c->f_ffd_gt : c->f_ffd, (size_t)perd * (size_t)gmax, BXP, d);
         DIAG(c->tag = "ffn_mix");
         kick_m(c, L->down_qk8 || L->down_gt8 ? c->k_ffn_mix_q8 : c->k_ffn_mix, (g->E + 15) / 16, o, 2);     /* k_ffn_mix_q8: the shared expert in Q8_0 */
         mark(c, P_FFN);
