@@ -34,6 +34,7 @@ static int opt_fuse;        /* in a step the kernel that writes a vector writes 
 static int opt_last;
 static int opt_slots = 1;   /* positions a prefill pass can hold */
 static int opt_tensor = 1;  /* a prefill pass runs its coded products on the integer tensor cores (_m kernels) where the card has them */
+static int opt_mma_min = 1; /* ... when it holds at least this many positions (fewer: each position's step bodies, the _b twins) */
 #ifdef DF_EMU
 void *df_fwd_emu_lookup(const char *name);
 void df_fwd_emu_launch(void *fn, unsigned threads, unsigned bx, void **params);
@@ -860,6 +861,7 @@ int df_card_tensor(int on) {
     opt_tensor = on;
     return 0;
 }
+int df_card_mma_min(int n) { if (n < 1 || n > 4096) return 1; opt_mma_min = n; return 0; }
 #ifndef DF_INFERENCE
 int df_card_tensor_on(const df_card *c, uint8_t sha[32]) {
     if (c->mma) memcpy(sha, c->sha80, 32);
@@ -961,7 +963,8 @@ static void kick_f(df_card *c, int tiles, void **p) {
     if ((size_t)per * (size_t)ng > 0x7FFFFFFFu) refuse("a prefill launch of more than 2^31 threads", 0);
     fire(c, c->f_mvf_b, (size_t)per * (size_t)ng, 256, a);
 }
-static int on_m(const df_card *c, stage_t s) { return c->nb && c->mma && c->pq && s.m_ok; }
+static int mpass(const df_card *c) { return c->nb && c->nb >= opt_mma_min && c->mma && c->pq; }   /* a pass on the tensor cores */
+static int on_m(const df_card *c, stage_t s) { return mpass(c) && s.m_ok; }
 /* In a step the kernel that writes vector x of n elements can write its codes as well. made: where
    (0: no job reads them, or this is a pass); wrote, after that launch: the next stage that reads
    the codes of x alone needs no launch for them. */
@@ -983,7 +986,7 @@ static void codes(df_card *c, stage_t s) {
         if (j[k].x == c->qx && j[k].n_in == c->qn) return;
     }
     DIAG(c->tag = "codes");
-    if (c->nb && c->mma && c->pq) {     /* both layouts: a later stage may read either */
+    if (mpass(c)) {     /* both layouts: a later stage may read either */
         int per = s.qw * 32;
         cu_ptr qa0 = at(c, c->g.qa);
         void *m[] = {&jobs, &s.n, &per, &c->nb, &c->slab, &qa0, &c->pq, &c->qcap};
@@ -1069,7 +1072,7 @@ static void hc_mix(df_card *c, stage_t down, stage_t up) {
     mv(c, down, 0);
     codes(c, up);
     DIAG(c->tag = up.tag);
-    if (c->nb && c->mma && c->pq && up.n == 1 && jobs_of(c, up)->xq) { kick_m(c, k, (g->E + 15) / 16, a, 2); mark(c, P_HC); return; }
+    if (mpass(c) && up.n == 1 && jobs_of(c, up)->xq) { kick_m(c, k, (g->E + 15) / 16, a, 2); mark(c, P_HC); return; }
     if (k.bar) xq = made(c, 4, g->cur, g->E);
     if (xq) k.bx = &BX32W;
     kick(c, k, (size_t)g->E * 32, a, 3);
@@ -1251,7 +1254,7 @@ static void ffn(df_card *c, clayer *L) {
 #else
     kick(c, c->k_route, (size_t)g->n_expert * 32, r, 3);
 #endif
-    if (c->nb && c->mma && c->pq && L->ffn_m && !TAPPED(c, L)) {     /* the pass's (position, pick) pairs expert by expert: a tile's weights serve up to 32 of them */
+    if (mpass(c) && L->ffn_m && !TAPPED(c, L)) {     /* the pass's (position, pick) pairs expert by expert: a tile's weights serve up to 32 of them */
         int gmax = (c->nb * g->n_used + 31) / 32 + g->n_expert, perx = (g->F + 15) / 16 * 32, perd = (g->E + 15) / 16 * 32;
         cu_ptr xj = at(c, L->ffn_exp.jobs), qa0 = at(c, g->qa);
         void *n[] = {&G, &c->cnt, &c->perm, &c->grp, &c->nb, &c->slab, &gmax};

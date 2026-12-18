@@ -26,6 +26,8 @@
  * --tensor   1 (unless given): a prefill pass runs its coded products on the integer tensor cores
  *            when the card has them (sm_80 on; ptx/df_fwd80.ptx beside the --ptx file); 0: never.
  *            The same bytes either way.
+ * --mma-min N a pass of fewer than N positions (an MTP trunk pass, a short prefill) runs each
+ *            position's step bodies instead (1 unless given; same bytes)
  * --grid     one SHA-256 per (position, layer) of the residual streams (a cell), chained into
  *            "state digest"; "grid root" is the RFC 6962 Merkle tree hash over the cell digests,
  *            position by position and layer by layer within a position
@@ -183,6 +185,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--step-first") && i + 1 < argc) first = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--mtp") && i + 1 < argc) mtp = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--pick-card")) pickc = 1;
+        else if (!strcmp(argv[i], "--mma-min") && i + 1 < argc) {
+#ifndef DF_METAL
+            if (df_card_mma_min(atoi(argv[++i]))) { fprintf(stderr, "refused: --mma-min takes 1 to 4096\n"); return 2; }
+#else
+            ++i;
+#endif
+        }
         else if (!strcmp(argv[i], "--oracle") && i + 1 < argc) {
             FILE *of = fopen(argv[++i], "r");
             long ov;

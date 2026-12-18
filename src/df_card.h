@@ -60,6 +60,9 @@ int df_card_last_slots(int n);
 /* 1: the expert tensors are stored place by place on the card (same bytes out). Before df_card_new. */
 int df_card_place(int on);
 int df_card_tensor(int on);
+/* A pass of fewer than n positions runs each position's step bodies (the _b twins), not the tensor
+   cores (1 unless set: every pass; same bytes either way). Any time. */
+int df_card_mma_min(int n);
 /* Record a step once per shape and replay it with one driver call. Traced and profiled
  * steps stay queued. Nonzero if graph entry points are unavailable. */
 int df_card_graph(df_card *c, int on);
