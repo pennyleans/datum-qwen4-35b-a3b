@@ -1179,7 +1179,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         c->head_norm = fvec(c, m->head_norm, (size_t)hcd);
         decode_next = opt_f32_down; job(c, m->head_down, 0, hcd, lr, g->xn, g->lo, DF_POST_SCALE_SILU);
         c->head_down = stage(c, "head_down", 1);
-        { df_job *j = job(c, m->head_up, 0, lr, hcd, g->lo, 0, DF_POST_GATE); j->aux = g->xn; }
+        { df_job *j = job(c, m->head_up, 0, lr, hcd, g->lo, c->pr, DF_POST_GATE); j->aux = g->xn; }
         c->head_up = stage(c, "head_up", 0);
         job(c, m->output, 0, E, m->n_vocab, g->cur, g->logits, DF_POST_NONE);
         c->head_out = stage(c, "head_out", 0);
@@ -1190,7 +1190,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             c->mtp_eh = stage(c, "mtp_eh", 0);
             decode_next = opt_f32_down; job(c, m->mtp_head_down, 0, hcd, lr, g->xn, g->lo, DF_POST_SCALE_SILU);
             c->mtp_down = stage(c, "mtp_head_down", 1);
-            { df_job *j = job(c, m->mtp_head_up, 0, lr, hcd, g->lo, 0, DF_POST_GATE); j->aux = g->xn; }
+            { df_job *j = job(c, m->mtp_head_up, 0, lr, hcd, g->lo, c->pr, DF_POST_GATE); j->aux = g->xn; }
             c->mtp_up = stage(c, "mtp_head_up", 0);
             c->mh = floats(c, (size_t)hcd);
         }
@@ -1444,7 +1444,7 @@ static void out_res(df_card *c, stage_t s) {
     void *a[] = {&G, &jobs};
     if (s.n != 1 || s.rows != c->g.E) refuse("attention output stage is not one product of n_embd rows", 0);
     codes(c, s);
-    if (c->nb && (c->tile & 8) && s.tile) {    /* a pass: the product into pr by tiles, then each slot's streams */
+    if (c->nb && (c->tile & 8) && s.tile && jobs_of(c, s)->y) {    /* a pass: the product into pr by tiles, then each slot's streams */
         cu_ptr P = at(c, c->pr);
         void *r[] = {&G, &c->nb, &c->slab, &P};
         mv_only(c, s, 0);
@@ -1463,7 +1463,7 @@ static void hc_mix(df_card *c, stage_t down, stage_t up) {
     void *a[] = {&G, &jobs, &xq};
     mv(c, down, 0);
     codes(c, up);
-    if (c->nb && (c->tile & 4) && up.tile && up.n == 1) {    /* a pass: the gated product into pr by tiles, then each slot's mix */
+    if (c->nb && (c->tile & 4) && up.tile && up.n == 1 && jobs_of(c, up)->y) {    /* a pass: the gated product into pr by tiles, then each slot's mix */
         cu_ptr P = at(c, c->pr);
         void *u[] = {&G, &c->nb, &c->slab, &P};
         mv_only(c, up, 0);
