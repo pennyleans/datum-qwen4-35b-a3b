@@ -1,31 +1,46 @@
 #!/usr/bin/env python3
-"""Thinking-on baselines (the Mods, LAW L-9): prompts for AA-Omniscience-Public and GPQA-Diamond with reasoning on,
-and grades of the answers tools/think.sh draws with the L-7 sampler. Python standard library only.
+"""Thinking-on dev slices for the Mods (LAW L-9): prompts with reasoning on, a judge pass with reasoning off, and
+grades of the answers tools/think.sh draws with the L-7 sampler. Python standard library only.
 
   think.py fetch DATA
-      AA-Omniscience-Public (600 questions, Apache-2.0) and its README (the answer and grader prompts), and
-      GPQA-Diamond (198, gated: HF_TOKEN must be allowed to read Idavidrein/gpqa) into DATA; prints each SHA-256.
-  think.py prompts DATA TOK MODEL OUT [EFFORT]
-      OUT/BENCH.ids, one prompt a line, in ask.sh's chat layout with reasoning effort EFFORT (default high) and the
-      answer opened with <think>; OUT/BENCH.tasks, the task of each line (GPQA: id and the right letter).
+      AA-Omniscience-Public (600 questions, Apache-2.0) and its README (AA's answer and grader prompts), MATH-500, and
+      GPQA-Diamond (gated: HF_TOKEN, or the hf command line's saved token, must be allowed to read Idavidrein/gpqa) into DATA; prints each SHA-256.
+  think.py prompts DATA TOK MODEL OUT [--effort E] [--holdout]
+      The dev slices, each OUT/BENCH.ids (one prompt a line, ask.sh's chat layout, reasoning effort E, default high,
+      the answer opened with <think>) and OUT/BENCH.tasks: omni-dev (60 of 600, domain-stratified), math-dev (50 of
+      500, subject-stratified), gpqa-dev (50 of 198, domain-stratified, when DATA has it). --holdout writes
+      omni-holdout instead (the other 540), for a run after a Mod wins on the dev slices.
   think.py judge DATA TOK MODEL OUT
-      From OUT/omni.answers: OUT/omni-judge.ids, AA's grader prompt for each answer, reasoning off, for a greedy run:
-      TEMP=0 MAX=8 sh tools/think.sh OUT omni-judge MODEL [TABLE].
+      For each BENCH with answers that needs a judge (omni-*, math-*): OUT/BENCH-judge.ids, one prompt an answer,
+      reasoning off, for a greedy run: TEMP=0 MAX=8 sh tools/think.sh OUT BENCH-judge MODEL [TABLE].
   think.py grade DATA TOK MODEL OUT
-      OUT/BENCH.grade.json for each BENCH with answers: per task the think ids (up to </think>), whether the thinking
-      closed, the grade; and the totals (GPQA accuracy; Omniscience accuracy, hallucination rate, index; think ids).
-TOK is the tokenizer driver (src/tok.c). Never train or tune on these questions (the Mods' scrub list holds them).
+      OUT/BENCH.grade.json for each BENCH with answers (and judge answers where it needs them): per task the think
+      ids (up to </think>), whether the thinking closed, the grade; the totals (accuracy; Omniscience hallucination
+      rate, index and its AA v5.0.2 points: 10 accuracy + 5 (1 - hallucination); think ids median and mean).
+A slice is fixed by the dataset's bytes alone: each stratum takes its share of the slice (largest remainder), and
+within a stratum rows go round robin over its sub-strata, each in the order of SHA-256(SALT, id). TOK is the
+tokenizer driver (src/tok.c). Never train or tune on these questions (the Mods' scrub list holds all of them).
 """
-import csv, hashlib, io, json, os, random, re, statistics, struct, subprocess, sys, tempfile, urllib.request
+import csv, hashlib, json, os, random, re, statistics, struct, subprocess, sys, tempfile, urllib.request
 
 HF = "https://huggingface.co/datasets"
 OMNI = f"{HF}/ArtificialAnalysis/AA-Omniscience-Public/resolve/main"
 FILES = [("omni.csv", f"{OMNI}/AA-Omniscience_dataset_public.csv", False), ("omni-README.md", f"{OMNI}/README.md", False),
+         ("math500.jsonl", f"{HF}/HuggingFaceH4/MATH-500/resolve/main/test.jsonl", False),
          ("gpqa_diamond.csv", f"{HF}/Idavidrein/gpqa/resolve/main/gpqa_diamond.csv", True)]
+OMNI_SHA = "1e04603dafa3bd0d16d8151f07a5eb74c43d90c3a85d2fca120da2359174d02f"   # the 600 questions the slices cut
+SALT = "datum-mods-dev-1"
+SLICE = {"omni": 60, "math": 50, "gpqa": 50}
 # simple-evals' multiple-choice prompt (openai/simple-evals, gpqa_eval.py)
 GPQA = ("Answer the following multiple choice question. The last line of your response should be of the following format: "
         "'Answer: $LETTER' (without quotes) where LETTER is one of ABCD. Think step by step before answering.\n\n"
         "{q}\n\nA) {a}\nB) {b}\nC) {c}\nD) {d}")
+MATH = ("Solve the following math problem step by step. The last line of your response should be of the form "
+        "Answer: $ANSWER (without quotes) where $ANSWER is the answer to the problem.\n\n{q}\n\n"
+        "Remember to put your answer on its own line after \"Answer:\", and you do not need to use a \\boxed command.")
+MATH_JUDGE = ("Do these two answers to the same math problem name the same mathematical value or object? Allow only "
+              "trivial rewriting (order of terms, equivalent fractions or decimals, spacing, units the problem implies).\n\n"
+              "Answer 1: {a}\nAnswer 2: {b}\n\nReply with only Yes or No.")
 
 
 def sha(path):
@@ -35,13 +50,20 @@ def sha(path):
     return h.hexdigest()
 
 
+def hf_token():
+    """HF_TOKEN, else the token the hf command line saved (HF_HOME, else ~/.cache/huggingface)"""
+    if os.environ.get("HF_TOKEN"): return os.environ["HF_TOKEN"]
+    p = os.path.join(os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")), "token")
+    return open(p).read().strip() if os.path.exists(p) else ""
+
+
 def fetch(data):
     os.makedirs(data, exist_ok=True)
     for name, url, gated in FILES:
         out = os.path.join(data, name)
         if not os.path.exists(out):
             req = urllib.request.Request(url)
-            if gated and os.environ.get("HF_TOKEN"): req.add_header("Authorization", "Bearer " + os.environ["HF_TOKEN"])
+            if gated and hf_token(): req.add_header("Authorization", "Bearer " + hf_token())
             try:
                 with urllib.request.urlopen(req) as r, open(out + ".part", "wb") as f:
                     for b in iter(lambda: r.read(1 << 20), b""): f.write(b)
@@ -60,16 +82,57 @@ def readme_block(data, name):
     return m.group(1)
 
 
+def key(i): return hashlib.sha256(f"{SALT}\0{i}".encode()).hexdigest()
+
+
+def cut(rows, rid, stratum, sub, n):
+    """(slice, rest): n rows, each stratum its share by largest remainder, round robin over sub-strata within it"""
+    st = {}
+    for r in rows: st.setdefault(stratum(r), []).append(r)
+    total = len(rows)
+    share = {s: n * len(v) / total for s, v in st.items()}
+    take = {s: int(x) for s, x in share.items()}
+    for s in sorted(st, key=lambda s: (-(share[s] - take[s]), key(s)))[: n - sum(take.values())]: take[s] += 1
+    pick = set()
+    for s, v in st.items():
+        subs = {}
+        for r in v: subs.setdefault(sub(r), []).append(r)
+        queues = [sorted(q, key=lambda r: key(rid(r))) for _, q in sorted(subs.items(), key=lambda kv: key(kv[0]))]
+        i = 0
+        while sum(len(q) for q in queues) and len([1 for r in v if rid(r) in pick]) < take[s]:
+            q = queues[i % len(queues)]
+            if q: pick.add(rid(q.pop(0)))
+            i += 1
+    return [r for r in rows if rid(r) in pick], [r for r in rows if rid(r) not in pick]
+
+
+def omni_rows(data):
+    path = os.path.join(data, "omni.csv")
+    if sha(path) != OMNI_SHA: raise SystemExit(f"refused: omni.csv is not the pinned file ({OMNI_SHA[:8]})")
+    with open(path, newline="", encoding="utf-8") as f: return list(csv.DictReader(f))
+
+
 def tasks(data, bench):
-    if bench == "omni":
+    """[(task line, prompt text)] of a slice; [] when its data is absent"""
+    name, part = bench.split("-")
+    if name == "omni":
+        rows = omni_rows(data)
+        dev, rest = cut(rows, lambda r: r["question_id"], lambda r: r["domain"], lambda r: r["topic"], SLICE["omni"])
         ask = readme_block(data, "OMNISCIENCE_ANSWER_PROMPT").strip()
-        with open(os.path.join(data, "omni.csv"), newline="", encoding="utf-8") as f: rows = list(csv.DictReader(f))
-        return [(r["question_id"], ask.format(domain=r["domain"], subtopic=r["subtopic"]) + "\n\n" + r["question"]) for r in rows]
+        return [(r["question_id"], ask.format(domain=r["domain"], subtopic=r["subtopic"]) + "\n\n" + r["question"])
+                for r in (dev if part == "dev" else rest)]
+    if name == "math":
+        path = os.path.join(data, "math500.jsonl")
+        if not os.path.exists(path): return []
+        rows = [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]
+        dev, _ = cut(rows, lambda r: r["unique_id"], lambda r: r["subject"], lambda r: str(r["level"]), SLICE["math"])
+        return [(r["unique_id"], MATH.format(q=r["problem"].strip())) for r in dev]
     path = os.path.join(data, "gpqa_diamond.csv")
     if not os.path.exists(path): return []
     with open(path, newline="", encoding="utf-8") as f: rows = list(csv.DictReader(f))
+    dev, _ = cut(rows, lambda r: r["Record ID"], lambda r: r["High-level domain"], lambda r: r["Subdomain"], SLICE["gpqa"])
     out = []
-    for r in rows:
+    for r in dev:
         ch = [r["Correct Answer"], r["Incorrect Answer 1"], r["Incorrect Answer 2"], r["Incorrect Answer 3"]]
         order = list(range(4))
         random.Random(hashlib.sha256(r["Record ID"].encode()).digest()).shuffle(order)    # one order per question, anywhere
@@ -103,14 +166,14 @@ def layout(tool, model, effort):
     return head.decode().split(), tail.decode().split()
 
 
-def prompts(data, tool, model, out, effort="high"):
-    if effort not in ("xhigh", "high", "low"): raise SystemExit("refused: EFFORT is xhigh, high or low (thinking on)")
+def prompts(data, tool, model, out, effort="high", holdout=False):
+    if effort not in ("xhigh", "high", "low"): raise SystemExit("refused: --effort is xhigh, high or low (thinking on)")
     os.makedirs(out, exist_ok=True)
     head, tail = layout(tool, model, effort)
-    for bench in ("omni", "gpqa"):
+    for bench in (["omni-holdout"] if holdout else ["omni-dev", "math-dev", "gpqa-dev"]):
         ts = tasks(data, bench)
         if ts: write_prompts(tool, model, out, bench, ts, head, tail)
-        else: print(f"{bench}: no data (fetch it first)")
+        else: print(f"{bench}: no data (fetch it first; GPQA is gated)")
 
 
 class Answers:
@@ -120,6 +183,8 @@ class Answers:
         self.stops = {one("<|im_end|>"), one("<|endoftext|>")}
         self.close = one("</think>")
 
+    def text(self, ids): return b"".join(self.pieces[i] for i in ids if i not in self.stops).decode("utf-8", "replace").strip()
+
     def read(self, out, bench, n):
         with open(os.path.join(out, bench + ".answers")) as f: lines = [l for l in f.read().split("\n") if l.strip()]
         if len(lines) != n: raise SystemExit(f"refused: {bench}: {len(lines)} answers for {n} prompts")
@@ -127,52 +192,86 @@ class Answers:
         for l in lines:
             a = [int(x) for x in l.split()]
             stopped = bool(a) and a[-1] in self.stops
-            if stopped: a = a[:-1]
             closed = self.close in a
-            k = a.index(self.close) if closed else len(a)
-            text = b"".join(self.pieces[i] for i in a[k + 1:]).decode("utf-8", "replace").strip() if closed else ""
-            rows.append(dict(think_ids=k, closed=closed, stopped=stopped, answer=text))
+            k = a.index(self.close) if closed else len(a) - stopped
+            rows.append(dict(think_ids=k, closed=closed, stopped=stopped, answer=self.text(a[k + 1:]) if closed else ""))
         return rows
 
 
+def benches(out, suffix=".answers"):
+    return sorted(f[: -len(suffix)] for f in os.listdir(out) if f.endswith(suffix) and not f[: -len(suffix)].endswith("-judge")
+                  and f[: -len(suffix)].split("-")[0] in ("omni", "math", "gpqa"))
+
+
+def final(text):
+    """the answer of an 'Answer: X' last line (math), or ''"""
+    m = re.findall(r"Answer\s*:\s*(.+)", text)
+    return m[-1].strip().strip("$").strip() if m else ""
+
+
+def norm(s):
+    s = re.sub(r"\\(left|right|!|,|;|displaystyle)", "", s).replace("dfrac", "frac").replace("tfrac", "frac")
+    s = re.sub(r"\\text\{(.*?)\}", r"\1", s)
+    return re.sub(r"\s+", "", s).rstrip(".").lower()
+
+
+def gold(data, bench):
+    if bench.startswith("omni"):
+        return {r["question_id"]: r for r in omni_rows(data)}
+    return {r["unique_id"]: r for r in (json.loads(l) for l in open(os.path.join(data, "math500.jsonl"), encoding="utf-8") if l.strip())}
+
+
 def judge(data, tool, model, out):
-    grader = readme_block(data, "OMNISCIENCE_GRADER_TEMPLATE").strip()
-    with open(os.path.join(data, "omni.csv"), newline="", encoding="utf-8") as f: rows = list(csv.DictReader(f))
-    ans = Answers(tool, model).read(out, "omni", len(rows))
-    ts = [(r["question_id"], grader.format(question=r["question"], target=r["answer"], predicted_answer=a["answer"]))
-          for r, a in zip(rows, ans)]
+    A = Answers(tool, model)
     head, tail = layout(tool, model, "off")
-    write_prompts(tool, model, out, "omni-judge", ts, head, tail)
+    for bench in benches(out):
+        if bench.startswith("gpqa"): continue
+        with open(os.path.join(out, bench + ".tasks")) as f: ts = [l.rstrip("\n") for l in f if l.strip()]
+        rows, g = A.read(out, bench, len(ts)), gold(data, bench)
+        if bench.startswith("omni"):
+            grader = readme_block(data, "OMNISCIENCE_GRADER_TEMPLATE").strip()
+            jp = [(t, grader.format(question=g[t]["question"], target=g[t]["answer"], predicted_answer=r["answer"])) for t, r in zip(ts, rows)]
+        else:
+            jp = [(t, MATH_JUDGE.format(a=g[t]["answer"], b=final(r["answer"]) or "(none)")) for t, r in zip(ts, rows)]
+        write_prompts(tool, model, out, bench + "-judge", jp, head, tail)
 
 
 def grade(data, tool, model, out):
     A = Answers(tool, model)
-    for bench in ("omni", "gpqa"):
-        tpath = os.path.join(out, bench + ".tasks")
-        if not os.path.exists(os.path.join(out, bench + ".answers")) or not os.path.exists(tpath): continue
-        with open(tpath) as f: ts = [l.rstrip("\n") for l in f if l.strip()]
+    for bench in benches(out):
+        with open(os.path.join(out, bench + ".tasks")) as f: ts = [l.rstrip("\n") for l in f if l.strip()]
         rows = A.read(out, bench, len(ts))
-        if bench == "gpqa":
+        tot = {}
+        if bench.startswith("gpqa"):
             for t, r in zip(ts, rows):
                 m = re.findall(r"Answer\s*:\s*\$?\(?([ABCD])\b", r["answer"])
                 r.update(task=t.split("\t")[0], grade="correct" if m and m[-1] == t.split("\t")[1] else "incorrect")
-            tot = dict(accuracy=sum(r["grade"] == "correct" for r in rows) / len(rows))
         else:
-            jp = os.path.join(out, "omni-judge.answers")
-            if not os.path.exists(jp): print("omni: no omni-judge.answers (run think.py judge, then the judge run)"); continue
-            with open(jp) as f: jl = [l.split() for l in f.read().split("\n") if l.strip()]
+            jp = os.path.join(out, bench + "-judge.answers")
+            if not os.path.exists(jp): print(f"{bench}: no {bench}-judge.answers (think.py judge, then the judge run)"); continue
+            with open(jp) as f: jl = [[int(x) for x in l.split()] for l in f.read().split("\n") if l.strip()]
             if len(jl) != len(rows): raise SystemExit(f"refused: {len(jl)} judge answers for {len(rows)} prompts")
-            names = {"A": "correct", "B": "incorrect", "C": "partial", "D": "not_attempted"}
+            g = gold(data, bench)
             for t, r, j in zip(ts, rows, jl):
-                letter = b"".join(A.pieces[int(i)] for i in j if int(i) not in A.stops).decode("utf-8", "replace").strip()[:1]
-                r.update(task=t, grade=names.get(letter, "unjudged") if r["closed"] else "not_attempted")
-            c = {g: sum(r["grade"] == g for r in rows) for g in ("correct", "incorrect", "partial", "not_attempted", "unjudged")}
-            n = len(rows)
-            tot = dict(counts=c, accuracy=c["correct"] / n, hallucination=c["incorrect"] / max(1, n - c["correct"]),
-                       index=(c["correct"] - c["incorrect"]) / n)
+                said = A.text(j)
+                if bench.startswith("omni"):
+                    names = {"A": "correct", "B": "incorrect", "C": "partial", "D": "not_attempted"}
+                    r.update(task=t, grade=names.get(said[:1], "unjudged") if r["closed"] else "not_attempted", domain=g[t]["domain"])
+                else:
+                    f_ = final(r["answer"])
+                    ok = bool(f_) and (norm(f_) == norm(g[t]["answer"]) or said.lower().startswith("yes"))
+                    r.update(task=t, grade="correct" if ok else "incorrect", subject=g[t]["subject"])
+        n = len(rows)
+        c = {k: sum(r["grade"] == k for r in rows) for k in ("correct", "incorrect", "partial", "not_attempted", "unjudged")}
+        tot.update(counts={k: v for k, v in c.items() if v}, accuracy=c["correct"] / n)
+        if bench.startswith("omni"):
+            h = c["incorrect"] / max(1, n - c["correct"])
+            tot.update(hallucination=h, index=(c["correct"] - c["incorrect"]) / n, aa_points=10 * c["correct"] / n + 5 * (1 - h),
+                       by_domain={d: sum(r["grade"] == "correct" for r in rows if r["domain"] == d) / sum(r["domain"] == d for r in rows)
+                                  for d in sorted({r["domain"] for r in rows})})
         th = [r["think_ids"] for r in rows]
-        tot.update(n=len(rows), think_ids_median=statistics.median(th), think_ids_mean=sum(th) / len(th),
-                   unclosed=sum(not r["closed"] for r in rows))
+        tot.update(n=n, think_ids_median=statistics.median(th), think_ids_mean=sum(th) / n, unclosed=sum(not r["closed"] for r in rows),
+                   omni_csv_sha256=OMNI_SHA, salt=SALT)
         for r in rows: r.pop("answer")
         with open(os.path.join(out, bench + ".grade.json"), "w") as f: json.dump(dict(totals=tot, tasks=rows), f, indent=1)
         print(bench, json.dumps(tot))
@@ -180,8 +279,11 @@ def grade(data, tool, model, out):
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    if a[:1] == ["fetch"] and len(a) == 2: fetch(a[1])
-    elif a[:1] == ["prompts"] and len(a) in (5, 6): prompts(*a[1:])
-    elif a[:1] == ["judge"] and len(a) == 5: judge(*a[1:])
-    elif a[:1] == ["grade"] and len(a) == 5: grade(*a[1:])
+    flags = {x for x in a if x == "--holdout"}
+    eff = a[a.index("--effort") + 1] if "--effort" in a else "high"
+    pos = [x for i, x in enumerate(a) if not x.startswith("--") and (i == 0 or a[i - 1] != "--effort")]
+    if pos[:1] == ["fetch"] and len(pos) == 2: fetch(pos[1])
+    elif pos[:1] == ["prompts"] and len(pos) == 5: prompts(*pos[1:], effort=eff, holdout="--holdout" in flags)
+    elif pos[:1] == ["judge"] and len(pos) == 5: judge(*pos[1:])
+    elif pos[:1] == ["grade"] and len(pos) == 5: grade(*pos[1:])
     else: raise SystemExit(__doc__)

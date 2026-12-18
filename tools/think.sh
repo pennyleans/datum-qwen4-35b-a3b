@@ -2,7 +2,7 @@
 # Thinking-on answers (the Mods' baselines): the prompts of OUT/BENCH.ids drawn with the L-7 sampler on one
 # model load, on the card when this machine has one. Prompt n of the file (counted from 0) draws with seed
 # SEED + n, so a shard, a resumed run and a whole run give the same answer line for it.
-# usage: sh tools/think.sh OUT BENCH MODEL.gguf [TABLE.gguf_file]      (OUT and BENCH from tools/think.py prompts)
+# usage: sh tools/think.sh OUT BENCH MODEL.gguf [TABLE.gguf_file]      (OUT and BENCH from tools/think.py prompts, e.g. omni-dev)
 # Environment: SEED (default 0), TEMP (0.6), TOP_K (20), TOP_P (0.95), MAX (most answer ids, default 16384),
 #   FIRST and LAST (a shard: lines FIRST to LAST of BENCH.ids, from 1; default all), CC, CPU=1, STOPS (two stop ids).
 # Writes OUT/BENCH[.FIRST-LAST].answers (one line a prompt) and .log; a stopped run resumes after the last whole line.
