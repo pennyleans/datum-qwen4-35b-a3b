@@ -7,7 +7,8 @@ Walsh-Hadamard rotation at the routed experts and the n-gram rows of a file that
 their refusals (L-8b). A file without edition 3 tensors gives its edition 2 bytes, and every edition 2
 digest stands. An earlier draft named edition 3 was withdrawn on 2026-12-13, before any release.
 Edition 3.2 (draft, 2026-12-18) adds mods (L-9): files in front of a model that write experts
-into it at load or add experts to its choice. A set without a mod gives its edition 3 bytes.
+into it at load or add experts to its choice. A set without a mod gives its edition 3 bytes. It also
+adds sampling to L-7; temperature 0 is the argmax, so every greedy digest stands.
 Route: own runtime on the stock GGUF.
 The law fixes, for every operation a forward pass of Qwen4-35B-A3B needs, one result in bytes.
 `src/df_ref.c` is the definition; this page says what it does. Any backend (SIMD, threads, a card)
@@ -208,12 +209,28 @@ Pinned at M2 (`src/df_math.c`, `src/df_trig.c`):
 | `sin`, `cos` | the correctly rounded binary32 value, by integer arithmetic: 288 fraction bits, 2/pi to 384 bits, Taylor series, a rounding test that widens on failure. Domain: magnitude below 2^32; beyond it is a refusal. | 0 ulp on 276,996 inputs against 400-bit mpmath |
 | RoPE base step | the constant `0x1.356656p-1f`, the correctly rounded 1e7^(-1/32). The loader refuses any other `freq_base` or rotated width until its constant is pinned. | exact |
 
-`log` for the sampler is still to pin.
-
 ## L-7 Selection
 
-Top-k: larger value first, then lower index. Comparisons only. Sampling will be integer
-arithmetic on a counter-based generator (M2).
+Top-k: larger value first, then lower index. Comparisons only.
+
+Sampling (edition 3.2, draft; `df_sample` in `src/df_common.c`). Settings: a seed (unsigned
+64-bit), a temperature `T`, `top_k` from 1 to 256 and `top_p`. `T` and `top_p` are read as whole
+millionths (at most six decimals); `T` is that count divided by 10^6 in binary32, one rounding.
+`T = 0` or `top_k = 1` is the argmax by the top-k rule. Otherwise the token at position `q` is drawn
+from the logits `l` of position `q - 1`:
+
+1. `i_0 .. i_{K-1}`: the `top_k` largest logits by the top-k rule.
+2. `w_j = floor(exp((l[i_j] - l[i_0]) / T) * 2^24)`, `exp` of L-6, the subtraction and the division
+   in binary32 with one rounding each; `w_0 = 2^24`.
+3. The shortest prefix `i_0 .. i_{m-1}` whose sum `S` meets `S * 10^6 >= top_p * (w_0 + ... + w_{K-1})`,
+   in integers (`top_p` in millionths, 1 to 10^6).
+4. `r` = SplitMix64's finalizer on `seed + (q + 1) * 0x9E3779B97F4A7C15`, all modulo 2^64;
+   `u = ((r >> 32) * S) >> 32`.
+5. The pick is the first `i_j` whose running sum `w_0 + ... + w_j` exceeds `u`.
+
+A draw depends on the seed, `q` and the logits of `q - 1` alone, so MTP drafts drawn by the same rule
+leave a run's tokens and bytes those of a run without drafts. `ask` with one prompt a line draws
+prompt `n` (counted from 0) with seed `+ n`, the answer that prompt gets alone with that seed.
 
 ## L-8 Refusal
 
@@ -326,6 +343,16 @@ refuses splice mods until it has their kernels; Metal refuses every mod until ch
 | 27 cases: 21 byte patches of the mod files (`fixtures/mod.refuse`) and 6 sets (a wrong patch type, one expert patched twice, only mods, a wrong base, a mod after the model, a splice over an edition 2 base) | each refused with its reason |
 | CUDA emulation (`-DDF_EMU`): `patch.mod.gguf` in front of the base, token by token (`--fuse 0`, `13`) and in passes of 33 positions with the tensor kernels | equal to the CPU at every position and layer; `bba24751...3988d8`, grid root `ce54e0c6...07c476`; `in.mod.gguf` refused by name |
 | Every edition 3 and edition 2 digest in `DIGESTS` | unchanged |
+
+## Evidence for sampling (edition 3.2, draft; `sh check.sh`, `sh run_m3.sh`)
+
+| Check | Result |
+|---|---|
+| `tiny_mtp.gguf` in front of `tiny.gguf`, 20 prompt ids, 40 tokens drawn with `--temp 0.6 --top-k 20 --top-p 0.95 --seed 7`: plain steps; drafts D 3; drafts D 1, 3, 7 that are the drawn tokens with every fifth one wrong (kept and rolled back), prefill; scalar and AVX2 | one logits digest `a96282b6...703227`, tokens unlike the greedy run's; the block's drafts (D 3), drawn with their own positions, `ae5f26fe...a85cbe`. A draft drawn with a wrong position would change only how many drafts are kept, not a byte; the fixture's block drafts are never kept, so the rate is a check for the real model |
+| `tools/check_sample.py`: the five steps above written again in Python (binary32 by numpy, `fma` exact in fractions), on the plain run's logits | 41 of 41 draws equal |
+| `--temp 0`; `--temp 0.6 --top-k 1` with drafts D 3 | the greedy digest `1b1e3edb...2b875` |
+| `ask`, three copies of one prompt on one load with seed 5, against three lone runs with seeds 5, 6, 7 (scalar, AVX2, card) | equal, `15d7af01...dded80` |
+| CUDA emulation (`-DDF_EMU`): drafts D 3, and the drawn tokens as drafts with every fifth one wrong in passes of 7, against the CPU | equal at every position; `a96282b6...703227`. The card legs of `check.sh` (CUDA, Metal) are written; their receipts are to come |
 
 ## Evidence at M1
 

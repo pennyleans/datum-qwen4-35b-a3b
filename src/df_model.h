@@ -105,15 +105,15 @@ int df_prefill(df_ctx *c, const int32_t *tok, int T, int from, df_logits_fn fn, 
  * the block's caches follow the trunk. The trunk's bytes do not change. */
 int df_ctx_mtp(df_ctx *c, int on);
 #define DF_MTP_MAX 7
-/* Greedy generation (L-7 ties), D drafts of the MTP block per trunk pass (0 <= D <= DF_MTP_MAX; D > 0
+/* Generation by s (df_sample, L-7; NULL: greedy), D drafts of the MTP block per trunk pass (0 <= D <= DF_MTP_MAX; D > 0
  * needs df_ctx_mtp on and a fed position). y0 is the next token, not yet fed. Feeds up to n tokens; fn
  * receives the logits of each fed position in ascending order and returns nonzero to end after it.
- * *next is the argmax of the last fed position. A trunk pass takes the drafts as a window of D + 1
+ * *next is the pick of the last fed position. A trunk pass takes the drafts as a window of D + 1
  * tokens and keeps the longest prefix the trunk itself picks, so the tokens and the bytes are those
  * of the same tokens fed by df_step. Nonzero on refusal. */
 typedef int (*df_pick_fn)(void *user, int pos, const float *logits);
 typedef struct { long passes, drafted, accepted; } df_mtp_stats;
-int df_generate(df_ctx *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st);
+int df_generate(df_ctx *c, int32_t y0, int n, int D, const df_sampler *s, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st);
 
 /* Host-side parts the card path shares: the RoPE table of one position (cos and sin, n_rot / 2
  * each; nonzero = refused) and the n-gram rows of position p as binary32 [n_embd]. */

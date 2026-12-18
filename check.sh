@@ -109,6 +109,12 @@ check_ask() {
     "$out/generate" "$1" 0 8 999 998 "$tiny" < "$out/many.ids" > "$out/many.got" 2> /dev/null &&
     cmp -s "$out/many.got" "$out/many.want" &&
     note PASS "three prompts on one load, each answered as if alone ($2)" || note FAIL "prompts on one load ($2)"
+    # sampling (L-7, draft): prompt q of one load draws with seed S + q, as a lone run with that seed does
+    { for q in 0 1 2; do tr '\n' ' ' < "$out/start.ids"; echo; done; } > "$out/smp.ids"
+    { for q in 0 1 2; do "$out/generate" --temp 0.6 --top-k 20 --top-p 0.95 --seed $((5 + q)) "$1" 5 8 999 998 "$tiny" < "$out/start.ids" 2> /dev/null | tr '\n' ' ' | sed 's/ $//'; echo; done; } > "$out/smp.want" &&
+    "$out/generate" --temp 0.6 --top-k 20 --top-p 0.95 --seed 5 "$1" 0 8 999 998 "$tiny" < "$out/smp.ids" > "$out/smp.got" 2> /dev/null &&
+    cmp -s "$out/smp.got" "$out/smp.want" && [ "$(sum "$out/smp.got")" = "$(pin ask_sample_ids)" ] &&
+    note PASS "sampled IDs: three seeds on one load, each as if alone, at the pin ($2)" || note FAIL "sampled IDs ($2)"
 }
 
 # ---- 2. synthetic model ----
@@ -197,7 +203,8 @@ fi
 # the greedy tokens with every fifth one wrong (--oracle: each pass keeps 0 .. D drafts and rolls back
 # the rest), must give the tokens and the logits of plain steps. The drafts' logits (draft digest) of two
 # runs are kept for the card.
-mtp_logits=""; mtp_d3=""; mtp_d3o=""
+mtp_logits=""; mtp_d3=""; mtp_d3o=""; smp_logits=""; smp_d3=""; smp_d3o=""
+smp="--temp 0.6 --top-k 20 --top-p 0.95 --seed 7"
 mtpf=$here/fixtures/tiny_mtp.gguf
 if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ]; then
     if [ "$(sum "$mtpf")" != "$(pin tiny_mtp_file)" ]; then
@@ -219,6 +226,38 @@ if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ]; then
             esac
         done
         [ $ok = 1 ] && note PASS "MTP synthetic model: logits digest $mtp_logits, plain steps and df_generate with drafts (D 1, 3, 7; kept and rolled back)"
+        # sampling (L-7, draft): the same 40 tokens drawn by df_sample; each draw is keyed on its position, so
+        # drafts (the block's own, or the drawn tokens with every fifth one wrong) change no token and no byte
+        ok=1
+        "$out/m2" --backend $be --ids "$out/mtp.ids" --greedy 40 $smp --logits "$out/smp.bin" "$mtpf" "$tiny" > "$out/smp-plain.log"
+        smp_logits=$(awk '/^logits digest/ {print $3}' "$out/smp-plain.log")
+        [ "$smp_logits" = "$(pin tiny_mtp_sample_logits)" ] || { note FAIL "sampling, plain steps, gave $smp_logits, pinned $(pin tiny_mtp_sample_logits)"; ok=0; }
+        smp_witness=""
+        if python3 -c "import numpy" 2>/dev/null; then       # a second implementation from the law's words
+            smp_witness=$(python3 "$here/tools/check_sample.py" "$out/smp-plain.log" "$out/smp.bin" 512 7 0.6 20 0.95 41 2>&1) ||
+                { note FAIL "sampling: $smp_witness"; ok=0; }
+            smp_witness="; $smp_witness"
+        else
+            note SKIP "sampling: the Python witness (tools/check_sample.py) needs numpy for python3"
+        fi
+        awk '/^pos / {print $7}' "$out/smp-plain.log" > "$out/smp-oracle.ids"
+        cmp -s "$out/smp-oracle.ids" "$out/mtp-oracle.ids" && { note FAIL "sampling drew the greedy tokens"; ok=0; }
+        for run in "--mtp 3" "--mtp 3 --oracle $out/smp-oracle.ids" "--mtp 7 --oracle $out/smp-oracle.ids --prefill" "--mtp 1 --oracle $out/smp-oracle.ids --backend ref --threads $threads"; do
+            "$out/m2" --backend $be --ids "$out/mtp.ids" --greedy 40 $smp $run "$mtpf" "$tiny" > "$out/smp-run.log"
+            d=$(awk '/^logits digest/ {print $3}' "$out/smp-run.log")
+            [ "$d" = "$smp_logits" ] || { note FAIL "sampling, $run, gave $d"; ok=0; }
+            case "$run" in
+                "--mtp 3") smp_d3=$(awk '/^draft digest/ {print $3}' "$out/smp-run.log")      # the block's drafts, drawn with their own keys
+                    [ "$smp_d3" = "$(pin tiny_mtp_sample_drafts)" ] || { note FAIL "sampling: draft digest $smp_d3, pinned $(pin tiny_mtp_sample_drafts)"; ok=0; } ;;
+                "--mtp 3 --oracle $out/smp-oracle.ids") smp_d3o=$(awk '/^draft digest/ {print $3}' "$out/smp-run.log")
+                    [ "$(awk '/^mtp 3:/ {print $8}' "$out/smp-run.log")" -gt 0 ] || { note FAIL "sampling: no oracle draft was kept"; ok=0; } ;;
+            esac
+        done
+        for g in "--temp 0 --seed 9" "--temp 0.6 --top-k 1 --seed 9 --mtp 3"; do
+            "$out/m2" --backend $be --ids "$out/mtp.ids" --greedy 40 $g "$mtpf" "$tiny" > "$out/smp-t0.log"
+            [ "$(awk '/^logits digest/ {print $3}' "$out/smp-t0.log")" = "$mtp_logits" ] || { note FAIL "sampling: $g is not the argmax"; ok=0; }
+        done
+        [ $ok = 1 ] && note PASS "sampling: logits digest $smp_logits ($smp), plain steps and df_generate with drafts (D 1, 3, 7; kept and rolled back); temp 0 and top-k 1 are the argmax$smp_witness" || smp_logits=""
     fi
 fi
 
@@ -322,7 +361,7 @@ fi
 # ---- 3. card ----
 ptx=$here/ptx/df_fwd.ptx; metal=$here/src/df_metal.metal
 ptx_sha=$(sum "$ptx"); ptx80_sha=$(sum "$here/ptx/df_fwd80.ptx"); metal_sha=$(sum "$metal")
-device=""; card_logits=""; card_root=""; tensor=""; prefill_root=""; kern_arg=""; kern_sha=""; kern_file=""; card_gt=""; card_mtp=""
+device=""; card_logits=""; card_root=""; tensor=""; prefill_root=""; kern_arg=""; kern_sha=""; kern_file=""; card_gt=""; card_mtp=""; card_smp=""
 [ "$ptx_sha" = "$(pin ptx_fwd)" ] || note FAIL "ptx/df_fwd.ptx is $ptx_sha, pinned $(pin ptx_fwd)"
 [ "$ptx80_sha" = "$(pin ptx_fwd80)" ] || note FAIL "ptx/df_fwd80.ptx is $ptx80_sha, pinned $(pin ptx_fwd80)"
 [ "$metal_sha" = "$(pin metal_fwd)" ] || note FAIL "src/df_metal.metal is $metal_sha, pinned $(pin metal_fwd)"
@@ -357,13 +396,14 @@ check_card_mod_refused() {
     log=$1; why=$2; shift 2
     ! "$out/m3" $kern_arg "$kern_file" --ids "$here/fixtures/tiny.ids" "$@" "$gtf" "$tiny" > "$log" 2>&1 && grep -Fq "$why" "$log"
 }
-# MTP (CUDA and Metal): tiny_mtp.gguf in front of tiny.gguf, 40 greedy tokens; the logits must be those of plain steps
-# and the drafts' logits those of the CPU's run with the same flags (arguments: log, the CPU's draft digest, flags)
+# MTP (CUDA and Metal): tiny_mtp.gguf in front of tiny.gguf, 40 tokens; the logits must be those of the CPU's plain
+# steps and the drafts' logits those of the CPU's run with the same flags (arguments: log, the CPU's logits digest,
+# its draft digest, flags)
 check_card_mtp() {
-    log=$1; want=$2; shift 2
+    log=$1; lgd=$2; want=$3; shift 3
     "$out/m3" $kern_arg "$kern_file" --ids "$out/mtp.ids" --greedy 40 "$@" "$mtpf" "$tiny" > "$log" 2>&1 &&
         grep -Fq ", ptx $kern_sha" "$log" &&
-        [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$mtp_logits" ] &&
+        [ -n "$lgd" ] && [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$lgd" ] &&
         [ -n "$want" ] && [ "$(awk '/^draft digest/ {print $3}' "$log")" = "$want" ]
 }
 # converter taps (CUDA): gtcal tap-card's records equal gtcal tap's, 9 sequences of 32 tokens (arguments: log, layers, batch, files)
@@ -418,19 +458,30 @@ elif [ "$card" = 1 ]; then
             else
                 note FAIL "card: mods (logs: $out/card-mod*.log)"
             fi
-        elif check_card_mod_refused "$out/card-mod-metal.log" "mods (L-9) are not yet checked on Metal" "$mx/patch.mod.gguf"; then
-            note PASS "card: Metal refuses mods by name"
+        elif check_card_mod_refused "$out/card-mod-metal.log" "mods (L-9) are not yet checked on Metal" "$mx/patch.mod.gguf" &&
+             check_card_mod_refused "$out/card-mod-metal-splice.log" "mods (L-9) are not yet checked on Metal" "$mx/in.mod.gguf"; then
+            note PASS "card: Metal refuses mods by name (patch and splice)"
         else
             note FAIL "card: Metal ran a mod or refused it without its reason (log: $out/card-mod-metal.log)"
         fi
         if [ -n "$mtp_logits" ]; then
-            if check_card_mtp "$out/card-mtp.log" "$mtp_d3" --mtp 3 &&
-               check_card_mtp "$out/card-mtp-oracle.log" "$mtp_d3o" --mtp 3 --oracle "$out/mtp-oracle.ids" --prefill --batch 7 --grid --check ref &&
+            if check_card_mtp "$out/card-mtp.log" "$mtp_logits" "$mtp_d3" --mtp 3 &&
+               check_card_mtp "$out/card-mtp-oracle.log" "$mtp_logits" "$mtp_d3o" --mtp 3 --oracle "$out/mtp-oracle.ids" --prefill --batch 7 --grid --check ref &&
                grep -q "^check: the card's bytes equal the CPU's" "$out/card-mtp-oracle.log"; then
                 card_mtp=$mtp_logits
                 note PASS "card: MTP synthetic model, the drafts' logits and the tokens equal the CPU's (D 3: the block's drafts; drafts kept and rolled back, prefill)"
             else
                 note FAIL "card: MTP synthetic model differs (logs: $out/card-mtp.log, $out/card-mtp-oracle.log)"
+            fi
+        fi
+        if [ -n "$smp_logits" ]; then
+            if check_card_mtp "$out/card-smp.log" "$smp_logits" "$smp_d3" $smp --mtp 3 &&
+               check_card_mtp "$out/card-smp-oracle.log" "$smp_logits" "$smp_d3o" $smp --mtp 3 --oracle "$out/smp-oracle.ids" --prefill --batch 7 --check ref &&
+               grep -q "^check: the card's bytes equal the CPU's" "$out/card-smp-oracle.log"; then
+                card_smp=$smp_logits
+                note PASS "card: sampling, the drafts' logits and the drawn tokens equal the CPU's (D 3: the block's drafts; drafts kept and rolled back, prefill)"
+            else
+                note FAIL "card: sampling differs (logs: $out/card-smp.log, $out/card-smp-oracle.log)"
             fi
         fi
         if [ "$card_be" = cuda ]; then
@@ -499,9 +550,9 @@ commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/
     printf ' "kernels": {'; awk '{printf "%s\"%s\": \"%s\"", (NR > 1 ? ", " : ""), $1, $2}' "$out/kernels.txt"; printf '},\n'
     printf ' "synthetic": {"file_sha256": "%s", "logits": "%s"},\n' "$tiny_sha" "$tiny_logits"
     printf ' "edition3": {"synthetic_logits": "%s", "synthetic_e2_logits": "%s", "synthetic_e4_logits": "%s", "refusals": %s},\n' "$gt_logits" "$gt_e2_logits" "$gt_e4_logits" "$gt_refused"
-    printf ' "mtp": {"synthetic_logits": "%s"},\n' "$mtp_logits"
+    printf ' "mtp": {"synthetic_logits": "%s", "sample_logits": "%s"},\n' "$mtp_logits" "$smp_logits"
     printf ' "mods": {"splice_logits": "%s", "patch_logits": "%s", "both_logits": "%s", "refusals": %s},\n' "$mod_in" "$mod_patch" "$mod_mix" "$mod_refused"
-    printf ' "card": {"device": "%s", "backend": "%s", "ptx_sha256": "%s", "ptx80_sha256": "%s", "metal_sha256": "%s", "tensor_module": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "prefill_grid_root": "%s", "synthetic_gt_logits": "%s", "synthetic_mtp_logits": "%s", "model_logits": "%s"},\n' "$device" "$card_be" "$ptx_sha" "$ptx80_sha" "$metal_sha" "$tensor" "$card_logits" "$card_root" "$prefill_root" "$card_gt" "$card_mtp" "$model_card"
+    printf ' "card": {"device": "%s", "backend": "%s", "ptx_sha256": "%s", "ptx80_sha256": "%s", "metal_sha256": "%s", "tensor_module": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "prefill_grid_root": "%s", "synthetic_gt_logits": "%s", "synthetic_mtp_logits": "%s", "sample_logits": "%s", "model_logits": "%s"},\n' "$device" "$card_be" "$ptx_sha" "$ptx80_sha" "$metal_sha" "$tensor" "$card_logits" "$card_root" "$prefill_root" "$card_gt" "$card_mtp" "$card_smp" "$model_card"
     printf ' "tokenizer": {"cases_sha256": "%s", "ids": "%s", "bytes": "%s"},\n' "$(pin tok_cases)" "$tok_ids" "$tok_bytes"
     printf ' "model": {"file_sha256": "%s", "table_sha256": "%s", "logits": "%s"}\n}\n' "$model_sha" "$table_sha" "$model_logits"
 } > "$out/receipt.json"

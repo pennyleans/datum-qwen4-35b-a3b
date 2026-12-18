@@ -1584,12 +1584,6 @@ int df_card_mtp(df_card *c, int on) {
 void df_card_draft(df_card *c, df_draft_fn fn, void *user) { c->draft = fn; c->draft_user = user; }
 #endif
 
-/* L-7: the largest value, the lower id on a tie. */
-static int32_t argmax(const float *lg, int n) {
-    int32_t best = 0;
-    for (int j = 1; j < n; j++) if (lg[j] > lg[best]) best = j;
-    return best;
-}
 /* The logits of slot b into lg; nonzero if one is not finite (L-1). */
 static int logits_of(df_card *c, int b, float *lg) {
     size_t V = (size_t)c->m->n_vocab;
@@ -1610,7 +1604,7 @@ static int flagged(df_card *c) {
    picks is kept, and the state goes back to the snapshot after it. Last, the block's caches at the
    kept indices p .. p + a - 1, and mh = the trunk's streams at p + a. Cells the drafts wrote past
    those are written again before anything reads them, as in the CPU pass. */
-int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
+int df_card_generate(df_card *c, int32_t y0, int n, int D, const df_sampler *s, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
     const df_model *m = c->m; const df_dev *g = &c->g;
     int E = m->n_embd, hcd = m->hc * E, V = m->n_vocab, nw = hcd + E + 128 + DF_ST_N, done = 0;
     if (c->bad || n < 0 || D < 0 || D > DF_MTP_MAX || y0 < 0 || y0 >= V || c->pos + n > c->n_ctx) return c->bad = 1;
@@ -1630,7 +1624,7 @@ int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *
                 mtp_block(c, p + d - 2, d == 1, -1);
                 head_with(c, c->mtp_head_norm, c->mtp_down, c->mtp_up);
                 if (flagged(c) || logits_of(c, 0, lg)) { c->bad = 1; break; }
-                tok[d] = argmax(lg, V);
+                tok[d] = df_sample(s, lg, V, p + d);
 #ifndef DF_INFERENCE
                 if (c->draft) tok[d] = c->draft(c->draft_user, p + d, tok[d], lg);
                 if (tok[d] < 0 || tok[d] >= V) { c->bad = 1; break; }
@@ -1654,7 +1648,7 @@ int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *
             if (flagged(c)) { c->bad = 1; break; }
             for (int t = 0; t < T && !bad; t++) bad = logits_of(c, t, lg + (size_t)t * (size_t)V);
             if (bad) { c->bad = 1; break; }
-            while (a < Dc && tok[a + 1] == argmax(lg + (size_t)a * (size_t)V, V)) a++;
+            while (a < Dc && tok[a + 1] == df_sample(s, lg + (size_t)a * (size_t)V, V, p + a + 1)) a++;
         }
         for (int t = 0; t <= a; t++)
             if (fn && fn(user, p + t, lg + (size_t)t * (size_t)V)) { a = t; done = 1; break; }
@@ -1669,7 +1663,7 @@ int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *
             if (flagged(c)) { c->bad = 1; break; }
             c->pos = p + a + 1;
         }
-        y = argmax(lg + (size_t)a * (size_t)V, V);
+        y = df_sample(s, lg + (size_t)a * (size_t)V, V, p + a + 1);
         fed += a + 1;
         if (st) { st->passes++; st->drafted += Dc; st->accepted += a; }
     }

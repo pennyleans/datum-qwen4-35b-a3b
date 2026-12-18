@@ -8,6 +8,8 @@
  *            text, and each text gets its own "logits digest" line, the one a run on that line alone
  *            prints. Not with --greedy, --mtp, --grid, --check, --last or --step-first
  * --stop     end the generation after a step that picks this token id (repeatable, up to 8)
+ * --temp T [--top-k K] [--top-p P] [--seed S]  pick by df_sample (L-7 sampling, draft) instead of the
+ *            argmax, as m2; temp 0 is the argmax
  * --mtp D    generate with D drafts of the MTP block per trunk pass (df_card_generate; D = 0: one
  *            token a pass); the block follows the prompt too. Same tokens, digest and grid as
  *            without it. With --check the CPU generates the same positions plainly (df_generate)
@@ -76,6 +78,8 @@ static void on_cpu(void *user, const char *name, int layer, const float *x, int 
 static uint8_t chain[64];
 static int n_tok, *stops, n_stops, bad_pos = -1, picked;
 static int32_t *oracle; static int n_oracle;
+static df_sampler smp = DF_SAMPLER_INIT;
+static const df_sampler *sp;     /* NULL: the argmax */
 static double cb_s;     /* --mtp: time inside pick and draft (digests, argmax and printing on the host), which the generation's time holds */
 static void on_logits(void *user, int pos, const float *lg);
 static int pick_body(int pos, const float *lg);
@@ -91,7 +95,7 @@ static int pick_body(int pos, const float *lg) {
     picked = pos + 1;
     memcpy(chain + 32, lsha + 32 * (size_t)pos, 32);
     df_sha256(chain, 64, chain);
-    printf("pos %d token %d -> argmax %d (%.9g)\n", pos, (int)top[pos - 1], top[pos], (double)top_v[pos]);
+    printf("pos %d token %d -> %s %d (%.9g)\n", pos, (int)top[pos - 1], sp ? "sample" : "argmax", top[pos], (double)top_v[pos]);
     for (int j = 0; j < n_stops; j++) if (top[pos] == stops[j]) return 1;
     return 0;
 }
@@ -114,10 +118,9 @@ static int32_t draft(void *user, int pos, int32_t pick, const float *lg) {
     return pos % 5 == 0 ? (oracle[i] + 1) % n_vocab : oracle[i];
 }
 static void on_logits(void *user, int pos, const float *lg) {
-    int best = 0;
     (void)user;
     df_sha256(lg, (size_t)n_vocab * 4, lsha + 32 * (size_t)pos);
-    for (int j = 1; j < n_vocab; j++) if (lg[j] > lg[best]) best = j;
+    int best = df_sample(sp, lg, n_vocab, pos + 1);
     top[pos] = best; top_v[pos] = lg[best];
     if (lo) fwrite(lg, 4, (size_t)n_vocab, lo);
 }
@@ -127,8 +130,12 @@ int main(int argc, char **argv) {
     int threads = 1, n_ctx = 0, last = 0, greedy = 0, np = 0, grid = 0, profile = 0, kernels = 0, lflags = 0;
     int graph = DF_CARD_GRAPH, block = DF_CARD_BLOCK, block_wide = DF_CARD_WIDE, block_deep = DF_CARD_DEEP;
     int f32_down = DF_CARD_F32_DOWN, par = DF_CARD_PAR, fuse = DF_CARD_FUSE;
-    int place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1, seqs = 0;
+    int place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1, seqs = 0, r;
     for (int i = 1; i < argc; i++) {
+        if ((r = df_sampler_flag(&smp, argv[i], i + 1 < argc ? argv[i + 1] : NULL))) {
+            if (r < 0) { fprintf(stderr, "refused: %s %s (--seed 0 .. 2^64 - 1, --temp 0 .. 16, --top-k 1 .. %d, --top-p above 0 up to 1, at most 6 decimals)\n", argv[i], i + 1 < argc ? argv[i + 1] : "with no value", DF_TOP_K_MAX); return 2; }
+            i++; continue;
+        }
         if ((!strcmp(argv[i], "--ptx") || !strcmp(argv[i], "--metal")) && i + 1 < argc) ptx = argv[++i];
         else if (!strcmp(argv[i], "--threads") && i + 1 < argc) threads = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--allow-base-mismatch")) lflags |= DF_LOAD_ANY_BASE;
@@ -234,6 +241,10 @@ int main(int argc, char **argv) {
         return 2;
     }
     if (mtp > 0 && !prefill) df_card_slots(mtp + 1);
+    if (smp.temp > 0.0f) {
+        sp = &smp;
+        printf("sampler: seed %llu, temp %.9g, top-k %d, top-p %u millionths\n", (unsigned long long)smp.seed, (double)smp.temp, smp.top_k, (unsigned)smp.top_p);
+    }
     if (place >= 0 && df_card_place(place)) { fprintf(stderr, "refused: --place takes 0 or 1\n"); return 2; }
     if (tensor >= 0 && df_card_tensor(tensor)) { fprintf(stderr, "refused: --tensor takes 0 or 1\n"); return 2; }
     df_card *c = df_card_new(m, n_ctx, ptx, name, (int)sizeof name, sha);
@@ -319,7 +330,7 @@ int main(int argc, char **argv) {
             df_sha256(chain, 64, chain);
             if (last && i == n_tok - 1) memcpy(prompt, chain, sizeof prompt);
             next = top[i];
-            if (i >= n_tok - 1) printf("pos %d token %d -> argmax %d (%.9g)\n", i, (int)t, top[i], (double)top_v[i]);
+            if (i >= n_tok - 1) printf("pos %d token %d -> %s %d (%.9g)\n", i, (int)t, sp ? "sample" : "argmax", top[i], (double)top_v[i]);
             if (i >= n_tok - 1) for (int j = 0; j < n_stop; j++) if (next == stop[j]) total = i + 1;
         }
     }
@@ -330,7 +341,7 @@ int main(int argc, char **argv) {
         df_card_draft(c, draft, NULL);
         if (oracle) printf("ORACLE DRAFTS: a test of commit and rollback\n");
         t0 = now();
-        if (df_card_generate(c, next, total - n_tok, mtp, pick, NULL, &nx, &ms)) { fprintf(stderr, "refused: generation with --mtp %d\n", mtp); return 3; }
+        if (df_card_generate(c, next, total - n_tok, mtp, sp, pick, NULL, &nx, &ms)) { fprintf(stderr, "refused: generation with --mtp %d\n", mtp); return 3; }
         const double gen_s = now() - t0;
         card_s += gen_s;
         printf("mtp %d: %ld trunk passes, %ld drafts, %ld accepted\n", mtp, ms.passes, ms.drafted, ms.accepted);
@@ -341,7 +352,7 @@ int main(int argc, char **argv) {
         stepped += total - n_tok;
         if (cpu) {
             t0 = now();
-            if (df_generate(cpu, next, total - n_tok, 0, cpu_pick, NULL, &nx, NULL)) { fprintf(stderr, "refused: CPU generation\n"); return 3; }
+            if (df_generate(cpu, next, total - n_tok, 0, sp, cpu_pick, NULL, &nx, NULL)) { fprintf(stderr, "refused: CPU generation\n"); return 3; }
             cpu_s += now() - t0;
             if (bad_pos >= 0) { printf("MISMATCH: position %d: logits differ\n", bad_pos); return 1; }
             checked += total - n_tok;

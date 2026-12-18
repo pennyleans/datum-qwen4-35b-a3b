@@ -140,6 +140,19 @@ if command -v "$cxx" >/dev/null 2>&1; then
         { echo "FAIL: host emulation ran a splice mod"; exit 1; }
     grep -q "a splice mod (L-9) has no card kernels yet" "$out/emu-mod-splice.log" || { cat "$out/emu-mod-splice.log"; echo "FAIL: host emulation, splice mod not refused by name"; exit 1; }
     echo "PASS: host emulation refuses a splice mod by name"
+    # sampling (L-7, draft): 40 tokens drawn after 20 prompt ids with the MTP block's drafts (D 3), then with the drawn
+    # tokens as drafts, every fifth one wrong, in passes of 7: the CPU's bytes at every position (DIGESTS: tiny_mtp_sample_logits)
+    smp="--temp 0.6 --top-k 20 --top-p 0.95 --seed 7"
+    awk '{for (i = 1; i <= NF; i++) {print $i; if (++n == 20) exit}}' "$here/fixtures/tiny.ids" > "$out/smp.ids"
+    "$out/m3-emu" --ptx none --ids "$out/smp.ids" --greedy 40 $smp --mtp 3 --check ref "$here/fixtures/tiny_mtp.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-smp.log" 2>&1 || true
+    awk '/^pos / {print $7}' "$out/emu-smp.log" > "$out/smp-oracle.ids"
+    "$out/m3-emu" --ptx none --ids "$out/smp.ids" --greedy 40 $smp --mtp 3 --oracle "$out/smp-oracle.ids" --prefill --batch 7 --check ref "$here/fixtures/tiny_mtp.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-smp-oracle.log" 2>&1 || true
+    for l in emu-smp emu-smp-oracle; do
+        grep -q "^check: the card's bytes equal the CPU's" "$out/$l.log" &&
+            [ "$(awk '/^logits digest/ {print $3}' "$out/$l.log")" = "$(awk '$1 == "tiny_mtp_sample_logits" {print $2}' "$here/DIGESTS")" ] ||
+            { cat "$out/$l.log"; echo "FAIL: host emulation, sampling ($l) differs from the CPU pass or the pin"; exit 1; }
+    done
+    echo "PASS: host emulation, sampling with drafts (D 3; drawn drafts kept and rolled back, passes of 7)"
     # --place 1 (the default; the legs above name no layout): the experts' gate and up tensors place by place on the card; --place 0: block by block
     "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref --place 0 "$m2/tiny.gguf" > "$out/emu-place.log" 2>&1 || true
     judge "host emulation, --place 0" "$out/emu-place.log"

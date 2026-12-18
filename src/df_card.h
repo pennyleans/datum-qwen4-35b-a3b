@@ -74,7 +74,7 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
    that drafts D tokens needs at least D + 1 slots (df_card_slots) and every position's logits (not
    --last). Nonzero when the model has no MTP block or the arguments are refused. */
 int df_card_mtp(df_card *c, int on);
-int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st);
+int df_card_generate(df_card *c, int32_t y0, int n, int D, const df_sampler *s, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st);
 #ifndef DF_INFERENCE
 void df_card_draft(df_card *c, df_draft_fn fn, void *user);    /* a test: fn may replace each draft (df_ctx_draft) */
 #endif

@@ -1045,13 +1045,8 @@ int df_prefill(df_ctx *c, const int32_t *tok, int T, int from, df_logits_fn fn, 
     return 0;
 }
 
-/* L-7: the largest value, the lower id on a tie. */
-static int32_t argmax(const float *lg, int n) {
-    int32_t best = 0;
-    for (int j = 1; j < n; j++) if (lg[j] > lg[best]) best = j;
-    return best;
-}
-int df_generate(df_ctx *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
+/* Every pick is df_sample keyed on the position of the token it picks, so drafts change no token. */
+int df_generate(df_ctx *c, int32_t y0, int n, int D, const df_sampler *s, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
     const df_model *m = c->m;
     int E = m->n_embd, hcd = m->hc * E, h = m->n_rot / 2, V = m->n_vocab, bad = 0, done = 0;
     if (c->bad || n < 0 || D < 0 || D > DF_MTP_MAX || (D > 0 && !c->mtp_on) || y0 < 0 || y0 >= V || c->pos + n > c->n_ctx) return c->bad = 1;
@@ -1072,7 +1067,7 @@ int df_generate(df_ctx *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, 
         for (int d = 1; d <= Dc && !bad; d++) {
             float *hi = hd + (size_t)((d - 1) & 1) * (size_t)hcd, *ho = hd + (size_t)(d & 1) * (size_t)hcd;
             bad = mtp_block(c, p + d - 2, hi, tok[d - 1], xn, cur, dl, ho);
-            tok[d] = argmax(dl, V);
+            tok[d] = df_sample(s, dl, V, p + d);
 #ifndef DF_INFERENCE
             if (c->draft) tok[d] = c->draft(c->draft_user, p + d, tok[d], dl);
 #endif
@@ -1086,13 +1081,13 @@ int df_generate(df_ctx *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, 
         c->res = res0; c->pos = p;
         if (bad) break;
         int a = 0;      /* drafts the trunk itself picks, in order */
-        while (a < Dc && tok[a + 1] == argmax(lg + (size_t)a * (size_t)V, V)) a++;
+        while (a < Dc && tok[a + 1] == df_sample(s, lg + (size_t)a * (size_t)V, V, p + a + 1)) a++;
         for (int t = 0; t <= a; t++)
             if (fn && fn(user, p + t, lg + (size_t)t * (size_t)V)) { a = t; done = 1; break; }
         if (a < T - 1) restore(c, c->snap + (size_t)a * c->snap_n);
         memcpy(res0, R + (size_t)a * (size_t)hcd, sizeof(float) * (size_t)hcd);
         c->pos = p + a + 1;
-        y = argmax(lg + (size_t)a * (size_t)V, V);
+        y = df_sample(s, lg + (size_t)a * (size_t)V, V, p + a + 1);
         fed += a + 1;
         if (st) { st->passes++; st->drafted += Dc; st->accepted += a; }
     }
