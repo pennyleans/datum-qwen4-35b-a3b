@@ -1,0 +1,367 @@
+{
+ "totals": {
+  "counts": {
+   "correct": 46,
+   "incorrect": 4
+  },
+  "accuracy": 0.92,
+  "n": 50,
+  "think_ids_median": 798.5,
+  "think_ids_mean": 1444.6,
+  "unclosed": 0,
+  "omni_csv_sha256": "1e04603dafa3bd0d16d8151f07a5eb74c43d90c3a85d2fca120da2359174d02f",
+  "salt": "datum-mods-dev-1"
+ },
+ "tasks": [
+  {
+   "think_ids": 136,
+   "closed": true,
+   "stopped": true,
+   "task": "rec06pnAkLOr2t2mp",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 254,
+   "closed": true,
+   "stopped": true,
+   "task": "rec0yTRmO1o1xCA6H",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 277,
+   "closed": true,
+   "stopped": true,
+   "task": "rec260hNUCEj109Dj",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 397,
+   "closed": true,
+   "stopped": true,
+   "task": "rec4JrWy7Il8ho5vk",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 307,
+   "closed": true,
+   "stopped": true,
+   "task": "rec4UqStf9WUVif1f",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 891,
+   "closed": true,
+   "stopped": true,
+   "task": "rec8nshandHARTkrg",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "recA1i5ZAh0Uzclxp",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "recD8oX1KevFbl7bL",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "recFaL6j8UMhutXrc",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 255,
+   "closed": true,
+   "stopped": true,
+   "task": "recI1ls9OXdxatHQn",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 380,
+   "closed": true,
+   "stopped": true,
+   "task": "recLSzwBUS3olCjhl",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 262,
+   "closed": true,
+   "stopped": true,
+   "task": "recNFJjE5PPTqVJGv",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 516,
+   "closed": true,
+   "stopped": true,
+   "task": "recNu3MXkvWUzHZr9",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 1923,
+   "closed": true,
+   "stopped": true,
+   "task": "recNuT2oSnO86bxOx",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "recOkA2zsy4GSMD9R",
+   "grade": "incorrect"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "recPzW1WqRnPs57D6",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 706,
+   "closed": true,
+   "stopped": true,
+   "task": "recQ8oxSY2aCwFRS8",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "recQiWOxhkXRz9NVE",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "recTs7qzfJs6kfLUK",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 555,
+   "closed": true,
+   "stopped": true,
+   "task": "recV1nqYQvpII94oC",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 325,
+   "closed": true,
+   "stopped": true,
+   "task": "recWzUUYBN0NuXO2k",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 600,
+   "closed": true,
+   "stopped": true,
+   "task": "recYOzCsevNz61Lyn",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 154,
+   "closed": true,
+   "stopped": true,
+   "task": "recYt8xx80OTyDsL0",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 1510,
+   "closed": true,
+   "stopped": true,
+   "task": "recaXdGn3FAIkxLGM",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "recb2M22zaD3tL6Qc",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "recihePFulRgNKsIn",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "reck4G4xxv3YnpbtQ",
+   "grade": "incorrect"
+  },
+  {
+   "think_ids": 179,
+   "closed": true,
+   "stopped": true,
+   "task": "reckYqR92oJkqJXkE",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 174,
+   "closed": true,
+   "stopped": true,
+   "task": "recmkvk6EFAmqyMxR",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "recnTTKdBzfuoZ7w7",
+   "grade": "incorrect"
+  },
+  {
+   "think_ids": 2578,
+   "closed": true,
+   "stopped": true,
+   "task": "recooG6bivTUJpDBz",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 474,
+   "closed": true,
+   "stopped": true,
+   "task": "recpJmTOXx6T48nDJ",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 54,
+   "closed": true,
+   "stopped": true,
+   "task": "recqFDvYKKRmbnoUb",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "recs3PLPUEMiqg4P8",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 657,
+   "closed": true,
+   "stopped": true,
+   "task": "rect4iLrSfUwkNTno",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "recuyeuT5rQ6qDt8F",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 1605,
+   "closed": true,
+   "stopped": true,
+   "task": "recxTy0x7M6T9ikc0",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 1644,
+   "closed": true,
+   "stopped": true,
+   "task": "reczQ4I0VpENdMtIj",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 327,
+   "closed": true,
+   "stopped": true,
+   "task": "reczjcMtrB1YGS2fO",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 1276,
+   "closed": true,
+   "stopped": true,
+   "task": "rec0VuKUjt1SZ7NYv",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "rec1oj2DveQWl9Rpw",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 549,
+   "closed": true,
+   "stopped": true,
+   "task": "recLB0EkQ54bYVhnd",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 154,
+   "closed": true,
+   "stopped": true,
+   "task": "recMicVBcqy1xM1jq",
+   "grade": "incorrect"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "recVE8cUNHpHZIAvL",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 33,
+   "closed": true,
+   "stopped": true,
+   "task": "recWXwn9v4IG9ZrM6",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "recYCMJWH7IpcdqwE",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 305,
+   "closed": true,
+   "stopped": true,
+   "task": "recixxJmdux0d8LZQ",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 1539,
+   "closed": true,
+   "stopped": true,
+   "task": "recyrk6XBVwugG5u8",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 3001,
+   "closed": true,
+   "stopped": true,
+   "task": "recz3MfYHPRhsEQkW",
+   "grade": "correct"
+  },
+  {
+   "think_ids": 217,
+   "closed": true,
+   "stopped": true,
+   "task": "reczkBiPPNrNN49Hp",
+   "grade": "correct"
+  }
+ ]
+}
