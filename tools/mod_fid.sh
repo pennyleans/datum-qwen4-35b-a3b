@@ -65,15 +65,15 @@ for p in sys.argv[1:]:
     if 'tokenizer.ggml.tokens' in kv: print(len(kv['tokenizer.ggml.tokens'][1])); break" "$model" "$table")
 one() {       # ids file, score name, files: logits through a pipe into per-position scores, never on disk
     f=$1; n=$2; shift 2
-    rm -f "$work/$n"; mkfifo "$work/$n"
-    $PY "$here/tools/nll.py" --save "$sc" "$f" "$vocab" "$work/$n" < /dev/null > /dev/null &
+    p=$work/fifo/$n; mkdir -p "$work/fifo"; rm -f "$p"; mkfifo "$p"   # nll.py names the scores after the pipe: sc/$n.npz
+    $PY "$here/tools/nll.py" --save "$sc" "$f" "$vocab" "$p" < /dev/null > /dev/null &
     q=$!; rc=0
-    if [ "${CPU:-0}" = 1 ]; then "$out/m2" --backend "$be" --threads "$threads" --prefill --ids "$f" --logits "$work/$n" "$@" < /dev/null >> "$work/run-$n.txt" || rc=$?
-    else "$out/m3" --ptx "$ptx" --prefill --batch 64 --ids "$f" --seqs --logits "$work/$n" "$@" < /dev/null >> "$work/run-$n.txt" || rc=$?
+    if [ "${CPU:-0}" = 1 ]; then "$out/m2" --backend "$be" --threads "$threads" --prefill --ids "$f" --logits "$p" "$@" < /dev/null >> "$work/run-$n.txt" || rc=$?
+    else "$out/m3" --ptx "$ptx" --prefill --batch 64 --ids "$f" --seqs --logits "$p" "$@" < /dev/null >> "$work/run-$n.txt" || rc=$?
     fi
     [ "$rc" = 0 ] || kill $q 2>/dev/null || :
     wait $q || rc=1
-    rm -f "$work/$n"
+    rm -f "$p"
     [ "$rc" = 0 ] || { echo "refused: $n: the forward pass or the scorer failed (see $work/run-$n.txt)" >&2; exit 1; }
 }
 score() {    # every held-out text from position 0: on the card in one load (--seqs), on the CPU one text a run
