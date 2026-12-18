@@ -17,7 +17,8 @@ grades of the answers tools/think.sh draws with the L-7 sampler. Python standard
       never for grading one.
   think.py prompts DATA TOK MODEL OUT --train N
       OUT/osci-N.ids and .tasks: N questions of osci.jsonl in the order of SHA-256(SALT, line), in the GPQA
-      prompt's layout, each with the letter its reference solution ends on. Scrub them (tools/mod_scrub.py)
+      prompt's layout, each with the letter its reference solution ends on; the options in one shuffled order a
+      question (its own SHA-256), as GPQA's, unless an option names others (all of the above, A and C, ...). Scrub them (tools/mod_scrub.py)
       before a trainer sees them.
   think.py judge DATA TOK MODEL OUT
       For each BENCH with answers that needs a judge (omni-*, math-*): OUT/BENCH-judge.ids, one prompt an answer,
@@ -154,7 +155,14 @@ def tasks(data, bench):
     name, part = bench.split("-")
     if name == "osci":
         rows = sorted(osci_rows(data), key=lambda r: key(r[0]))[: int(part)]
-        return [(f"{i}\t{c}", GPQA.format(q=q, a=o[0], b=o[1], c=o[2], d=o[3])) for i, q, o, c in rows]
+        out = []
+        for i, q, o, c in rows:      # its letters lean to C: one order per question, as GPQA's, unless an option names others
+            order = list(range(4))
+            if not any(re.search(r"\b(above|below|both|neither|all of|none of)\b|\b[ABCD]\s*(and|or|,)\s*[ABCD]\b", x, re.I) for x in o):
+                random.Random(hashlib.sha256(i.encode()).digest()).shuffle(order)
+            o2 = [o[k] for k in order]
+            out.append((f"{i}\t{'ABCD'[order.index('ABCD'.index(c))]}", GPQA.format(q=q, a=o2[0], b=o2[1], c=o2[2], d=o2[3])))
+        return out
     if name == "omni":
         rows = omni_rows(data)
         dev, rest = cut(rows, lambda r: r["question_id"], lambda r: r["domain"], lambda r: r["topic"], SLICE["omni"])
