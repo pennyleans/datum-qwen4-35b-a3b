@@ -26,14 +26,14 @@ and the output matrix (GRAPH.md "Trunk").
       (default 64). DIR/plan.json counts them and the think ids a close at the first close point would have
       saved.
   train_think.py train --gtcal BUILD/gtcal --taps FILE --kinds FILE --close ID --out DIR [--experts K]
-                      [--steps N] [--lr X] [--every E] [--kl-budget B] [--alpha A] [--close-weight W] [--name NAME]
+                      [--steps N] [--flips K] [--beta B] [--warm W] [--every E] [--kl-budget B] [--alpha A] [--close-weight W] [--name NAME]
                       [--base-sha HEX] SET...
       KINDS gives, per line of the tap file, one kind a record: 0 keep the base's next-token distribution
       (KL to it), 1 a point to close the thinking (the target is the base's distribution with A of its mass
       moved to ID, the id of </think>). The K experts with the most routing weight at the close points
-      (base routing) become trainable: their trits, on the base's own block scales (d and ls), with a
-      straight-through gradient (Adam, LR default 0.002); routing and everything else stay. A fourth of the
-      lines with close points and a tenth of the rest are held out; every EVERY steps (20) the held-out KL on
+      (base routing) become trainable: their trits, on the base's own block scales (d and ls), move by flips
+      ranked by gradient (at most FLIPS a step, default 2000, after WARM steps of gradient averaging, default
+      10; see Flipper); routing and everything else stay. A fourth of the lines with close points and a tenth of the rest are held out; every EVERY steps (20) the held-out KL on
       keep points and mean P(ID) at close points are measured, and the mod keeps the step with the highest
       P(ID) whose KL stays within KL_BUDGET nats (--kl-budget, 0.02); none, no mod. DIR/NAME.mod.dpf: a patch
       mod of those K experts of the last trunk layer, pinning the model file (--base-sha, else hashed here).
@@ -316,26 +316,55 @@ def sha256_file(path):
 
 
 class Patch(torch.nn.Module):
-    """K experts' trits as latent u = w / s on the base's scales s = d * ls (per run of 32); the forward
-    snaps u to the type's integers (straight through)"""
+    """K experts' trits t (integers held as floats, the gradient's leaves) on the base's scales s = d * ls (per run
+    of 32): W = t * s"""
     def __init__(self, lay, ids):
         super().__init__()
         self.ids, self.lay = ids, lay
-        self.s, self.u, self.lv = {}, torch.nn.ParameterDict(), {}
+        self.s, self.t, self.lv, self.t0 = {}, torch.nn.ParameterDict(), {}, {}
         for nm in ("gate", "up", "down"):
             ty, d, ls, w = lay.bank[nm]
             sc = (d[ids].astype(np.float32)[..., None] * ls[ids].astype(np.float32)).astype(np.float32)
             self.s[nm] = torch.from_numpy(np.repeat(sc.reshape(*sc.shape[:2], -1), 32, -1)).to(lay.dev)
-            self.u[nm] = torch.nn.Parameter(torch.from_numpy(w[ids].astype(np.float32)).to(lay.dev))
+            self.t0[nm] = torch.from_numpy(w[ids].astype(np.float32)).to(lay.dev)
+            self.t[nm] = torch.nn.Parameter(self.t0[nm].clone())
             self.lv[nm] = C.LEVELS[ty]
 
-    def trits(self, nm):
-        u = self.u[nm]
-        return u + (torch.clamp(torch.round(u), -self.lv[nm], self.lv[nm]) - u).detach()
-
     def weights(self):
-        W = {nm: self.trits(nm) * self.s[nm] for nm in ("gate", "up", "down")}
+        W = {nm: self.t[nm] * self.s[nm] for nm in ("gate", "up", "down")}
         return {e: (W["gate"][k], W["up"][k], W["down"][k]) for k, e in enumerate(self.ids)}
+
+    def moved(self):
+        return sum(int((self.t[nm] != self.t0[nm]).sum()) for nm in self.t)
+
+
+class Flipper:
+    """Trit flips ranked by gradient: each trit keeps an average (BETA) of its loss gradient, and each step the
+    FLIPS trits whose move by one level against it promises the largest loss decrease (first order: the
+    gradient's size, since a level is a unit of t) move, within the type's levels; their averages restart.
+    Trits move a few at a time and the strongest first, where a shared step size moves them all together."""
+    def __init__(self, patch, flips, beta):
+        self.p, self.k, self.beta = patch, flips, beta
+        self.m = {nm: torch.zeros_like(t) for nm, t in patch.t.items()}
+
+    @torch.no_grad()
+    def step(self, flip=True):
+        score = {}
+        for nm, t in self.p.t.items():
+            self.m[nm].mul_(self.beta).add_(t.grad, alpha=1 - self.beta); t.grad = None
+            ok = (t - torch.sign(self.m[nm])).abs() <= self.p.lv[nm]
+            score[nm] = torch.where(ok, self.m[nm].abs(), torch.zeros_like(t))
+        if not flip: return 0
+        allsc = torch.cat([v.reshape(-1) for v in score.values()])
+        k = min(self.k, int((allsc > 0).sum()))
+        if not k: return 0
+        thr = torch.topk(allsc, k).values[-1].clamp_min(1e-30)
+        n = 0
+        for nm, t in self.p.t.items():
+            sel = score[nm] >= thr
+            t.sub_(torch.where(sel, torch.sign(self.m[nm]), torch.zeros_like(t)))
+            self.m[nm][sel] = 0; n += int(sel.sum())
+        return n
 
 
 def cmd_train(a):
@@ -361,7 +390,7 @@ def cmd_train(a):
         cover = float(torch.isin(pick[kind == 1], torch.tensor(ids, device=dev)).any(-1).float().mean()) if (kind == 1).any() else 0.0
         log(f"experts {ids}: {cover:.3f} of the close points route to one of them")
     patch = Patch(lay, ids)
-    opt = torch.optim.Adam(patch.u.values(), lr=a.lr)
+    flipper = Flipper(patch, a.flips, a.beta)
 
     def loss_of(idx, W):
         lp = torch.log_softmax(lay.logits(res[idx], inj[idx], cur[idx], W), -1)
@@ -389,21 +418,20 @@ def cmd_train(a):
             log(f"{tag}: held out KL on keep points {r[0]:.5f} nats ({n_k}), mean P(close) at close points {r[1]:.4f} ({n_c})")
             return r
 
-    best = (report("base")[1], 0, {nm: u.detach().clone() for nm, u in patch.u.items()})
+    best = (report("base")[1], 0, {nm: t.detach().clone() for nm, t in patch.t.items()})
     train = torch.nonzero(~held).reshape(-1)
     g = torch.Generator(device="cpu").manual_seed(0)
     for step in range(1, a.steps + 1):
         idx = train[torch.randint(len(train), (a.batch,), generator=g).to(dev)]
         loss, _, _ = loss_of(idx, patch.weights())
-        opt.zero_grad(); loss.backward(); opt.step()
+        loss.backward(); flipper.step(flip=step > a.warm)
         if step % max(a.steps // 10, 1) == 0:
-            moved = sum(int((torch.round(patch.u[nm]).clamp(-patch.lv[nm], patch.lv[nm]) != torch.from_numpy(lay.bank[nm][3][ids].astype(np.float32)).to(dev)).sum()) for nm in patch.u)
-            log(f"step {step}: loss {loss.item():.5f}, trits moved {moved}")
+            log(f"step {step}: loss {loss.item():.5f}, trits moved {patch.moved()}")
         if step % a.every == 0:
             kl, pc = report(f"step {step}")
-            if kl <= a.kl_budget and pc > best[0]: best = (pc, step, {nm: u.detach().clone() for nm, u in patch.u.items()})
+            if kl <= a.kl_budget and pc > best[0]: best = (pc, step, {nm: t.detach().clone() for nm, t in patch.t.items()})
     with torch.no_grad():
-        for nm, u in best[2].items(): patch.u[nm].copy_(u)
+        for nm, t in best[2].items(): patch.t[nm].copy_(t)
     if not best[1]: raise SystemExit(f"refused: no step kept held-out KL within {a.kl_budget} nats and raised P(close); no mod written")
     log(f"kept step {best[1]}: the highest held-out P(close) with KL on keep points within {a.kl_budget} nats")
     report("patched")
@@ -424,7 +452,7 @@ def write_mod(a, s, lay, patch, ids):
     w.tensor(f"blk.{L}.mod.expert_ids", [K], 26, np.array(ids, np.int32).tobytes(), nbytes_=4 * K)
     for nm, rows, cols in (("gate", F, E), ("up", F, E), ("down", E, F)):
         ty, d, ls, _ = lay.bank[nm]
-        t = torch.clamp(torch.round(patch.u[nm].detach()), -patch.lv[nm], patch.lv[nm]).cpu().numpy().astype(np.int32)
+        t = patch.t[nm].detach().cpu().numpy().astype(np.int32)
         nb = cols // 256
         raw = C.encode(ty, d[ids].reshape(-1).astype(np.float16), ls[ids].reshape(-1, 8), t.reshape(-1, 256))
         w.tensor(f"blk.{L}.mod.ffn_{nm}_exps.weight", [cols, rows, K], ty, raw.tobytes(), nbytes_=raw.size)
@@ -449,7 +477,8 @@ def main():
     q.add_argument("--gtcal", required=True); q.add_argument("--taps", required=True); q.add_argument("--kinds", required=True)
     q.add_argument("--close", type=int, required=True); q.add_argument("--out", required=True)
     q.add_argument("--experts", type=int, default=16); q.add_argument("--steps", type=int, default=300)
-    q.add_argument("--batch", type=int, default=256); q.add_argument("--lr", type=float, default=0.002)
+    q.add_argument("--batch", type=int, default=256); q.add_argument("--flips", type=int, default=2000)
+    q.add_argument("--beta", type=float, default=0.95); q.add_argument("--warm", type=int, default=10)
     q.add_argument("--every", type=int, default=20); q.add_argument("--kl-budget", type=float, default=0.02)
     q.add_argument("--alpha", type=float, default=0.5); q.add_argument("--close-weight", type=float, default=4.0)
     q.add_argument("--name", default="05-think-compact"); q.add_argument("--base-sha")

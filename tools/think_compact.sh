@@ -11,7 +11,7 @@
 # Environment: N (training prompts, 96), MAX (most answer ids of a training answer, 4096), DEV_MAX (8192) and
 #   DEV_SEED (0): the base's dev run values, TEMPERATURE (0.6), PY (python3, standard library), TORCH (python with
 #   torch and numpy), HARD=1 (the hard training slice), BATCH (taps a pass, 256), EXPERTS (16), STEPS (300),
-#   ALPHA (0.5), LR (0.002), EVERY (20), KL_BUDGET (0.02), BASE_SHA (the model file's
+#   ALPHA (0.5), FLIPS (trits a step, 2000), EVERY (20), KL_BUDGET (0.02), BASE_SHA (the model file's
 #   SHA-256, else hashed by the trainer), LAYER (39), CLOSE_ID (the id of </think>, else from the tokenizer), PREP=1 (stop after the scrub:
 #   no card work), CC, CPU=1 (taps and training on the CPU).
 # Each step is skipped when its output exists, so a stopped run resumes.
@@ -66,7 +66,7 @@ stamp "plan: $(cat "$plan/plan.json" | tr -d '\n ')"
 stamp "taps: $plan/taps.res ($(wc -c < "$plan/taps.res") bytes)"
 [ -s "$mod" ] || "$TORCH" "$here/tools/train_think.py" train --gtcal "$out/gtcal" --taps "$plan/taps.res" --kinds "$plan/plan.kinds" \
     --close "$close" --out "$work/mod" --experts "${EXPERTS:-16}" --steps "${STEPS:-300}" --alpha "${ALPHA:-0.5}" --dev "$dev" \
-    --lr "${LR:-0.002}" --every "${EVERY:-20}" --kl-budget "${KL_BUDGET:-0.02}" \
+    --flips "${FLIPS:-2000}" --every "${EVERY:-20}" --kl-budget "${KL_BUDGET:-0.02}" \
     ${BASE_SHA:+--base-sha "$BASE_SHA"} "$model" "$table" 2>&1 | tee "$work/mod/train.log"
 [ -s "$mod" ] || { echo "no mod written (see $work/mod/train.log)" >&2; exit 1; }
 stamp "mod: $mod $(sha256sum "$mod" | cut -c1-16)"
