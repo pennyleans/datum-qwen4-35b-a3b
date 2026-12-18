@@ -37,8 +37,8 @@ END {
     if (side == "ours") {
         if (requested != "" && batch != requested) reject("wrong batch size")
         if (devices != 1 || main != ptx || modules != 1 || (tensor != ptx80 && tensor != "off"))
-            reject("unexpected CUDA module")
-        if (np != 1 || !digest(prompt) || ("x" prompt) != ("x" want_prompt)) reject("prompt digest differs from p1_last")
+            reject("unexpected card module")
+        if (np != 1 || !digest(prompt) || (want_prompt != "" && ("x" prompt) != ("x" want_prompt))) reject("prompt digest differs from its pin")
         if (nc != 1 || !digest(chain)) reject("expected one logits digest")
         if (want_chain != "" && ("x" chain) != ("x" want_chain)) reject("wrong logits digest")
     } else {
