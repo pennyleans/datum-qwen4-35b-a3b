@@ -12,7 +12,7 @@ grades of the answers tools/think.sh draws with the L-7 sampler. Python standard
       omni-holdout instead (the other 540), for a run after a Mod wins on the dev slices.
   think.py judge DATA TOK MODEL OUT
       For each BENCH with answers that needs a judge (omni-*, math-*): OUT/BENCH-judge.ids, one prompt an answer,
-      reasoning off, for a greedy run: TEMP=0 MAX=8 sh tools/think.sh OUT BENCH-judge MODEL [TABLE].
+      reasoning off, for a greedy run: TEMPERATURE=0 MAX=8 sh tools/think.sh OUT BENCH-judge MODEL [TABLE].
   think.py grade DATA TOK MODEL OUT
       OUT/BENCH.grade.json for each BENCH with answers (and judge answers where it needs them): per task the think
       ids (up to </think>), whether the thinking closed, the grade; the totals (accuracy; Omniscience hallucination

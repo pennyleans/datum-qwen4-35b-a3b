@@ -3,7 +3,7 @@
 # model load, on the card when this machine has one. Prompt n of the file (counted from 0) draws with seed
 # SEED + n, so a shard, a resumed run and a whole run give the same answer line for it.
 # usage: sh tools/think.sh OUT BENCH MODEL.gguf [TABLE.gguf_file]      (OUT and BENCH from tools/think.py prompts, e.g. omni-dev)
-# Environment: SEED (default 0), TEMP (0.6), TOP_K (20), TOP_P (0.95), MAX (most answer ids, default 16384),
+# Environment: SEED (default 0), TEMPERATURE (0.6; not TEMP, which often names the temporary folder), TOP_K (20), TOP_P (0.95), MAX (most answer ids, default 16384),
 #   FIRST and LAST (a shard: lines FIRST to LAST of BENCH.ids, from 1; default all), CC, CPU=1, STOPS (two stop ids).
 # Writes OUT/BENCH[.FIRST-LAST].answers (one line a prompt) and .log; a stopped run resumes after the last whole line.
 set -eu
@@ -43,6 +43,6 @@ from=$((first + done))
 seed=$(( ${SEED:-0} + from - 1 ))
 echo "$(date -u +%H:%M:%SZ) $name: prompts $from to $last, seed $seed on, at most ${MAX:-16384} answer ids"
 sed -n "${from},${last}p" "$o/$b.ids" |
-    "$out/generate" --temp "${TEMP:-0.6}" --top-k "${TOP_K:-20}" --top-p "${TOP_P:-0.95}" --seed "$seed" \
+    "$out/generate" --temp "${TEMPERATURE:-0.6}" --top-k "${TOP_K:-20}" --top-p "${TOP_P:-0.95}" --seed "$seed" \
         "$target" 0 "${MAX:-16384}" $stop "$model" ${table:+"$table"} >> "$o/$name.answers" 2>> "$o/$name.log"
 echo "$(date -u +%H:%M:%SZ) $name: $(wc -l < "$o/$name.answers") of $((last - first + 1)) answered"
