@@ -65,6 +65,7 @@ try:
     st, b1 = call("POST", "/v1/chat/completions", B)
     st, a3 = call("POST", "/v1/chat/completions", A)
     sha = lambda r: r["datum"]["answer_sha256"]
+    note(a1["datum"].get("think_max") == 3000, f"the reasoning cap defaults to 3000 ids (the receipt says {a1['datum'].get('think_max')})")
     note(st == 200 and sha(a1) == sha(a2) == sha(a3) and a1["choices"][0]["message"] == a3["choices"][0]["message"],
          f"temperature 0: the same request gives the same answer, before and after another ({sha(a1)[:12]})")
     note(a2["usage"]["prompt_tokens_details"]["cached_tokens"] == a2["usage"]["prompt_tokens"] - 1 and a3["usage"]["prompt_tokens_details"]["cached_tokens"] > 0,
