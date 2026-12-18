@@ -11,6 +11,7 @@
 #   the CPU, token by token: days for 40 layers), PROMPT (ids of the check prompt, default fixtures/model.ids), UPSTREAM (a local copy of the checkpoint instead of the Hub),
 #   GATE_UP (gt1: gate and up GT1_XS, the default; gt2: both GT2_XS; up2: up alone GT2_XS),
 #   ENGRAM (the n-gram table the models ship with: gt1 GT1_E128, the default; gt2 GT2_E128; gt4 GT4_E128; stock keeps TABLE as it is).
+#   LITE=0 packs and checks Datum-GT alone, with no Lite (when only some layers have new overlays).
 #   STOP=layers ends the run after the overlays of LAYERS (a shard: tools/dg2_box.sh); collect every shard's
 #   WORK/dg2/layers/blk.L.* into one WORK/dg2/layers and run this again there to pack and check.
 # WORK may be G0's: the calibration ids, the source hash and G0's GT1 or GT2 table are reused. A step whose output
@@ -67,9 +68,10 @@ e=$work/dg2/engram    # the runs below are kept and reused, so one WORK/dg2 hold
 [ ! -f "$e" ] || [ "$(cat "$e")" = "$ENGRAM" ] || { echo "refused: WORK/dg2 has runs with ENGRAM=$(cat "$e"); move WORK/dg2/*.txt and $e away first" >&2; exit 2; }
 echo "$ENGRAM" > "$e"
 gt=$work/dg2/Qwen4-35B-A3B-Datum-GT.gguf; lite=$work/dg2/Qwen4-35B-A3B-Datum-GT-Lite.gguf
+[ "${LITE:-1}" != 0 ] || lite=
 if [ -z "$tt" ]; then tgt=$table; else tgt=$work/dg2/Qwen4-35B-A3B-engram-$(echo "$ENGRAM" | tr a-z A-Z).gguf_file; fi
 [ -f "$gt" ] || { stamp "pack $gt"; $PY "$here/tools/quant_gt.py" pack --model "$model" --overlays "$work/dg2/layers" --out "$gt.part" --source-sha256 "$src" && mv "$gt.part" "$gt"; }
-[ -f "$lite" ] || { stamp "pack $lite"; $PY "$here/tools/quant_gt.py" pack --model "$model" --overlays "$work/dg2/layers" --lite --out "$lite.part" --source-sha256 "$src" && mv "$lite.part" "$lite"; }
+[ -z "$lite" ] || [ -f "$lite" ] || { stamp "pack $lite"; $PY "$here/tools/quant_gt.py" pack --model "$model" --overlays "$work/dg2/layers" --lite --out "$lite.part" --source-sha256 "$src" && mv "$lite.part" "$lite"; }
 if [ ! -f "$tgt" ]; then
     g=$work/g0/table.$ENGRAM.gguf
     if [ -f "$g" ]; then ln "$g" "$tgt" 2>/dev/null || cp "$g" "$tgt"
@@ -80,7 +82,7 @@ run() {     # name, then the command; its output is WORK/dg2/NAME.txt once it su
     r=$work/dg2/$1.txt; shift
     [ -f "$r" ] || { "$@" > "$r.part" 2>&1 && mv "$r.part" "$r"; } || stamp "refused: $r.part"
 }
-for f in "$gt" "$lite"; do
+for f in "$gt" ${lite:+"$lite"}; do
     n=$(basename "$f" .gguf)
     run "$n.cpu" "$out/m2" --backend $be --threads "$threads" --ids "$prompt" --greedy 27 "$f" "$tgt"
     run "$n.cpu-mtp3" "$out/m2" --backend $be --threads "$threads" --ids "$prompt" --greedy 27 --mtp 3 "$f" "$tgt"
@@ -89,7 +91,7 @@ for f in "$gt" "$lite"; do
     run "$n.card-mtp3" "$out/m3" --ptx "$ptx" --ids "$prompt" --greedy 27 --mtp 3 "$f" "$tgt"
 done
 # ---- receipt ----
-for f in "$gt" "$lite" "$tgt"; do     # a hash is written only once it is whole: a missing file refuses the receipt
+for f in "$gt" ${lite:+"$lite"} "$tgt"; do     # a hash is written only once it is whole: a missing file refuses the receipt
     h=$work/dg2/$(basename "$f").sha256; [ -s "$h" ] && continue
     s=$(sha256sum "$f") || { echo "refused: no $f to hash" >&2; exit 1; }
     echo "${s%% *}" > "$h"
@@ -102,7 +104,7 @@ def digest(p):
     if not os.path.exists(p): return None
     return next((l.split()[2] for l in open(p) if l.startswith("logits digest")), None)
 files = {}
-for p in (os.path.join(d, "Qwen4-35B-A3B-Datum-GT.gguf"), os.path.join(d, "Qwen4-35B-A3B-Datum-GT-Lite.gguf"), tgt):
+for p in [os.path.join(d, "Qwen4-35B-A3B-Datum-GT.gguf")] + [os.path.join(d, "Qwen4-35B-A3B-Datum-GT-Lite.gguf")] * (os.environ.get("LITE", "1") != "0") + [tgt]:
     n = os.path.basename(p)
     files[n] = dict(bytes=os.path.getsize(p), sha256=open(os.path.join(d, n + ".sha256")).read().strip())
     if p != tgt:
@@ -121,7 +123,7 @@ rep = dict(unit="DG-2", commit=subprocess.run(["git", "-C", here, "rev-parse", "
            check_prompt=f"{prompt}, 27 greedy tokens", upstream=sorted({r["upstream"] for r in L.values()}),
            linalg=sorted({r.get("linalg", "not named") for r in L.values()}), taps=sorted({r["calibration"]["taps"] for r in L.values()}),
            layers_consistent=len(same) == 1 and next(iter(same))[0] == corpus_sha,
-           layers={l: dict(sha256=r["sha256"], lite_sha256=r.get("lite", {}).get("sha256"), tokens=r["calibration"]["tokens"],
+           layers={l: dict(sha256=r["sha256"], gate_up_types=r.get("gate_up_types", "gt1"), lite_sha256=r.get("lite", {}).get("sha256"), tokens=r["calibration"]["tokens"],
                            never_routed=r["calibration"]["never_routed"], gate=short(r["gate"]), up=short(r["up"]), down=short(r["down"]),
                            lite_down=short(r["lite"]["down"]) if "lite" in r else None) for l, r in L.items()})
 json.dump(rep, open(os.path.join(d, "receipt.json"), "w"), indent=1)
