@@ -134,6 +134,7 @@ try:
 
     # stop strings
     st, nt = call("POST", "/v1/chat/completions", dict(A, reasoning_effort="none"))
+    note("think_max" not in nt["datum"], "with reasoning off the receipt names no reasoning cap")
     whole = nt["choices"][0]["message"].get("content") or ""
     # three characters from the middle, none of them U+FFFD: that one stands for bytes that are not UTF-8, and the
     # server matches stop strings against the bytes
