@@ -1,6 +1,6 @@
 """G3 coding scores on Modal: evalplus 0.3.1 for HumanEval+ and MBPP+, and LiveCodeBench's own test runner
 (pinned commit) for its problems, on the samples tools/g3.py writes. The model's code runs only in the container.
-usage: modal run tools/g3_modal.py --dir OUT     (OUT holds he.jsonl, mbpp.jsonl and lcb.json)
+usage: modal run tools/g3_modal.py --dir OUT     (OUT holds he.jsonl, mbpp.jsonl and lcb.json, or any of them)
 writes OUT/score.json (counts and every task's result) and prints the counts. One CPU container, 8 cores,
 16 GiB, about half an hour (modal.com/pricing: CPU and memory by the second). Only this file runs here.
 """
@@ -16,11 +16,12 @@ image = (modal.Image.debian_slim(python_version="3.11").apt_install("git", "curl
 
 
 @app.function(image=image, cpu=8.0, memory=16384, timeout=3 * 3600)
-def score(he: bytes, mbpp: bytes, lcb: bytes) -> dict:
+def score(he: bytes = b"", mbpp: bytes = b"", lcb: bytes = b"") -> dict:
     import base64, glob, json, os, pickle, subprocess, sys, zlib
     os.chdir("/tmp")
     out = {}
     for name, data, ds in (("he", he, "humaneval"), ("mbpp", mbpp, "mbpp")):
+        if not data: continue
         open(f"{name}.jsonl", "wb").write(data)
         subprocess.run(["evalplus.sanitize", "--samples", f"{name}.jsonl"], check=True)
         subprocess.run(["evalplus.evaluate", "--dataset", ds, "--samples", f"{name}-sanitized.jsonl", "--parallel", "8",
@@ -29,6 +30,7 @@ def score(he: bytes, mbpp: bytes, lcb: bytes) -> dict:
         per = {t: (r[0]["base_status"], r[0]["plus_status"]) for t, r in res.items()}
         out[name] = dict(tasks=len(per), base=sum(b == "pass" for b, _ in per.values()),
                          plus=sum(b == "pass" and p == "pass" for b, p in per.values()), per_task=per)
+    if not lcb: return out
     sys.path.insert(0, "/lcb")
     from lcb_runner.evaluation.compute_code_generation_metrics import codegen_metrics
     gens = {r["question_id"]: r["code_list"] for r in json.loads(lcb)}
@@ -55,7 +57,10 @@ def score(he: bytes, mbpp: bytes, lcb: bytes) -> dict:
 @app.local_entrypoint()
 def main(dir: str):
     import json, os
-    r = score.remote(*(open(os.path.join(dir, f), "rb").read() for f in ("he.jsonl", "mbpp.jsonl", "lcb.json")))
+    got = {b: open(os.path.join(dir, f), "rb").read() for b, f in (("he", "he.jsonl"), ("mbpp", "mbpp.jsonl"), ("lcb", "lcb.json"))
+           if os.path.exists(os.path.join(dir, f))}
+    if not got: raise SystemExit(f"refused: no he.jsonl, mbpp.jsonl or lcb.json in {dir}")
+    r = score.remote(**got)
     json.dump(r, open(os.path.join(dir, "score.json"), "w"), indent=1, sort_keys=True)
-    for b in ("he", "mbpp", "lcb"):
+    for b in r:
         print(f"{b}: {r[b]['plus']}/{r[b]['tasks']}" + (f" (base {r[b]['base']})" if "base" in r[b] else ""))
