@@ -369,7 +369,8 @@ Metal refuses every mod until checked.
 | `tools/check_sample.py`: the five steps above written again in Python (binary32 by numpy, `fma` exact in fractions), on the plain run's logits | 41 of 41 draws equal |
 | `--temp 0`; `--temp 0.6 --top-k 1` with drafts D 3 | the greedy digest `1b1e3edb...2b875` |
 | `ask`, three copies of one prompt on one load with seed 5, against three lone runs with seeds 5, 6, 7 (scalar, AVX2, card) | equal, `15d7af01...dded80` |
-| CUDA emulation (`-DDF_EMU`): drafts D 3, and the drawn tokens as drafts with every fifth one wrong in passes of 7, against the CPU | equal at every position; `a96282b6...703227`. The card legs of `check.sh` (CUDA, Metal) are written; their receipts are to come |
+| CUDA emulation (`-DDF_EMU`): drafts D 3, and the drawn tokens as drafts with every fifth one wrong in passes of 7, against the CPU | equal at every position; `a96282b6...703227` |
+| CUDA on an RTX 3090 Ti (WSL) and an A100-SXM4-80GB, the card legs of `check.sh`: the drafts D 3 drawn on the card, kept and rolled back, steps and prefill; `ask` with three seeds on one load | the drafts' logits and the drawn tokens equal the CPU's; `ask` at `15d7af01...dded80`. The Metal leg is written; its receipt is to come |
 
 ## Evidence at M1
 
