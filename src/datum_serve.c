@@ -491,7 +491,7 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     if (ran) df_gen(s->r, ids, n, marks, nm, &o, &g);
     df_stream_end(j.st);
     db rc = {0};
-    datum_receipt(&rc, s->cfg, df_run_device(s->r), &p.s, p.effort, &g);
+    datum_receipt(&rc, s->cfg, df_run_device(s->r), &p.s, p.effort, o.think_max, &g);
     if (ran) write_receipt(s, &j, q, &rc, ids, n, &g);
     int n_st, restored; size_t st_bytes;
     df_run_stash_stats(s->r, &n_st, &st_bytes, &restored);

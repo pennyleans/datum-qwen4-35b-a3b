@@ -50,7 +50,7 @@ static const char *base(const char *p) {
     return b;
 }
 
-void datum_receipt(db *b, const datum_cfg *cfg, const char *device, const df_sampler *s, const char *effort, const df_gen_out *g) {
+void datum_receipt(db *b, const datum_cfg *cfg, const char *device, const df_sampler *s, const char *effort, int think_max, const df_gen_out *g) {
     db_s(b, "{\"datum\":\"" DATUM_VERSION "\",\"files\":[");
     for (int i = 0; i < cfg->n_paths; i++) {
         db_s(b, i ? ",{\"name\":" : "{\"name\":");
@@ -59,7 +59,7 @@ void datum_receipt(db *b, const datum_cfg *cfg, const char *device, const df_sam
     }
     db_s(b, "],\"device\":"); db_str(b, device, strlen(device));
     db_s(b, ",\"effort\":"); db_str(b, effort, strlen(effort));
-    if (cfg->think_max) db_printf(b, ",\"think_max\":%d", cfg->think_max);
+    if (think_max) db_printf(b, ",\"think_max\":%d", think_max);     /* the cap this answer ran under, if any */
     db_printf(b, ",\"sampler\":{\"temp\":%.6f,\"top_k\":%d,\"top_p\":%.6f,\"seed\":%llu}", (double)s->temp, s->top_k,
               (double)s->top_p / 1e6, (unsigned long long)s->seed);
     db_printf(b, ",\"prompt_ids\":%d,\"prompt_sha256\":\"%s\",\"reused_ids\":%d,\"answer_ids\":%d,\"answer_sha256\":\"%s\",\"finish\":\"%s\"}",
