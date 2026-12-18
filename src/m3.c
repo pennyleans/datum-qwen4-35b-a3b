@@ -76,9 +76,17 @@ static void on_cpu(void *user, const char *name, int layer, const float *x, int 
 static uint8_t chain[64];
 static int n_tok, *stops, n_stops, bad_pos = -1, picked;
 static int32_t *oracle; static int n_oracle;
+static double cb_s;     /* --mtp: time inside pick and draft (digests, argmax and printing on the host), which the generation's time holds */
 static void on_logits(void *user, int pos, const float *lg);
+static int pick_body(int pos, const float *lg);
 static int pick(void *user, int pos, const float *lg) {
     (void)user;
+    double t = now();
+    int r = pick_body(pos, lg);
+    cb_s += now() - t;
+    return r;
+}
+static int pick_body(int pos, const float *lg) {
     on_logits(NULL, pos, lg);
     picked = pos + 1;
     memcpy(chain + 32, lsha + 32 * (size_t)pos, 32);
@@ -98,8 +106,10 @@ static uint8_t dchain[64];      /* every draft's logits, chained: "draft digest"
 static int32_t draft(void *user, int pos, int32_t pick, const float *lg) {
     (void)user;
     int i = pos - n_tok;
+    double t = now();
     df_sha256(lg, (size_t)n_vocab * 4, dchain + 32);
     df_sha256(dchain, 64, dchain);
+    cb_s += now() - t;
     if (!oracle || i < 0 || i >= n_oracle) return pick;
     return pos % 5 == 0 ? (oracle[i] + 1) % n_vocab : oracle[i];
 }
@@ -319,8 +329,11 @@ int main(int argc, char **argv) {
         if (oracle) printf("ORACLE DRAFTS: a test of commit and rollback\n");
         t0 = now();
         if (df_card_generate(c, next, total - n_tok, mtp, pick, NULL, &nx, &ms)) { fprintf(stderr, "refused: generation with --mtp %d\n", mtp); return 3; }
-        card_s += now() - t0;
+        const double gen_s = now() - t0;
+        card_s += gen_s;
         printf("mtp %d: %ld trunk passes, %ld drafts, %ld accepted\n", mtp, ms.passes, ms.drafted, ms.accepted);
+        printf("mtp %d: %d tokens in %.3f s, of it %.3f s in this harness's digests, argmax and printing on the host: %.2f tok/s without them\n",
+               mtp, picked - n_tok, gen_s, cb_s, gen_s > cb_s ? (picked - n_tok) / (gen_s - cb_s) : 0.0);
         if (ms.drafted) { df_hex(dchain, 32, hex); printf("draft digest %s\n", hex); }
         total = picked;
         stepped += total - n_tok;
