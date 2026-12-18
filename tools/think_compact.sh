@@ -1,0 +1,87 @@
+#!/bin/sh
+# 05-think-compact on the card, from the base's own thinking: training prompts (nvidia/OpenScience four-choice
+# questions, scrubbed against every eval prompt), the base's thinking-on answers to them (tools/think.sh), the
+# points to train at (train_think.py plan), the last trunk layer's records at those points (gtcal tap-res-card) and
+# the mod (train_think.py train). With BASE_OUT, then the dev slices again with the mod in front, judged, graded
+# and paired with the base's (tools/mod_ratchet.py).
+# usage: sh tools/think_compact.sh WORK MODEL.dpf TABLE.dpf DATA EVAL_DIR [BASE_OUT]
+#   DATA holds osci.jsonl (fetched when missing: think.py fetch-train, 48 MB) and the eval datasets (for grading);
+#   EVAL_DIR the eval prompts (think.py prompts: the dev slices and --holdout), which no training prompt may hold
+#   (tools/mod_scrub.py), or the run stops; BASE_OUT the base's dev answers and grades (think.sh and think.py grade).
+# Environment: N (training prompts, 96), MAX (most answer ids of a training answer, 4096), DEV_MAX (8192) and
+#   DEV_SEED (0): the base's dev run values, TEMPERATURE (0.6), PY (python3, standard library), TORCH (python with
+#   torch and numpy), BATCH (taps a pass, 16), EXPERTS (16), STEPS (300), ALPHA (0.5), BASE_SHA (the model file's
+#   SHA-256, else hashed by the trainer), LAYER (39), CLOSE_ID (the id of </think>, else from the tokenizer), CC, CPU=1 (taps and training on the CPU).
+# Each step is skipped when its output exists, so a stopped run resumes.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+[ $# -eq 5 ] || [ $# -eq 6 ] || { echo "usage: sh tools/think_compact.sh WORK MODEL.dpf TABLE.dpf DATA EVAL_DIR [BASE_OUT]" >&2; exit 2; }
+work=$1; model=$2; table=$3; data=$4; eval=$5; base_out=${6:-}
+PY=${PY:-python3}; TORCH=${TORCH:-$PY}; n=${N:-96}; batch=${BATCH:-16}
+out=$work/build; plan=$work/plan; mod=$work/mod/05-think-compact.mod.dpf
+mkdir -p "$out" "$plan" "$work/mod"
+. "$here/tools/cc.sh"
+stamp() { echo "$(date -u +%H:%M:%SZ) $*"; }
+
+build_tok
+base="-std=c17 -ffp-contract=off -O2 -I$here/src"
+fl=""; extra=""
+grep -qw avx2 /proc/cpuinfo 2>/dev/null && { fl="-mavx2 -mfma -DDF_AVX2"; extra="$here/src/df_avx2.c"; }
+fwd="$here/src/df_model.c $here/src/df_mod.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
+if [ "${CPU:-0}" = 1 ]; then
+    $cc $base $fl -fopenmp "$here/src/gtcal.c" $fwd $extra -lm -o "$out/gtcal"
+    tap="tap-res"; arg=${THREADS:-$( (getconf _NPROCESSORS_ONLN || echo 1) 2>/dev/null | head -1)}; ptx=""; dev=cpu
+else
+    $cc $base $fl -fopenmp -DDF_CUDA "$here/src/gtcal.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/gtcal"
+    tap="tap-res-card"; arg=$batch; ptx=$here/ptx/df_fwd.ptx; dev=cuda
+fi
+close=${CLOSE_ID:-$(printf '%s' '</think>' | "$out/tok" "$model" encode --special)}
+case $close in *' '*|'') echo "the model file has no single token </think>" >&2; exit 1 ;; esac
+last=${LAYER:-39}      # the last trunk layer (Qwen4-35B-A3B: 40 trunk layers); the trainer refuses any other
+stamp "built (gtcal $tap, </think> = $close, last trunk layer $last)"
+
+# ---- the training prompts, scrubbed against every eval prompt ----
+[ -s "$data/osci.jsonl" ] || "$PY" "$here/tools/think.py" fetch-train "$data" 48
+[ -s "$work/osci-$n.ids" ] || "$PY" "$here/tools/think.py" prompts "$data" "$out/tok" "$model" "$work" --train "$n"
+set -- "$eval"/*.ids
+[ -f "$1" ] || { echo "refused: no eval prompts (*.ids) in $eval" >&2; exit 1; }
+"$PY" "$here/tools/mod_scrub.py" --eval "$@" --scan "$work/osci-$n.ids" --json "$work/scrub.json" ||
+    { echo "refused: a training prompt holds eval text (see $work/scrub.json)" >&2; exit 1; }
+stamp "scrub: no training prompt holds an eval prompt ($# eval files)"
+
+# ---- the base's answers to them (one load; resumes after the last whole line) ----
+[ "$(grep -c . "$work/osci-$n.answers" 2>/dev/null || echo 0)" = "$n" ] ||
+    MAX=${MAX:-4096} sh "$here/tools/think.sh" "$work" "osci-$n" "$model" "$table"
+stamp "answers: $work/osci-$n.answers"
+
+# ---- the points, their records, the mod ----
+[ -s "$plan/plan.json" ] || "$TORCH" "$here/tools/train_think.py" plan --tok "$out/tok" --model "$model" --out "$plan" "$work" "osci-$n"
+stamp "plan: $(cat "$plan/plan.json" | tr -d '\n ')"
+[ -s "$plan/taps.res" ] || { "$out/gtcal" $tap "$last" "$arg" "$plan/plan.ids" "$plan/plan.at" $ptx "$model" "$table" > "$plan/taps.res.part" &&
+    mv "$plan/taps.res.part" "$plan/taps.res"; }
+stamp "taps: $plan/taps.res ($(wc -c < "$plan/taps.res") bytes)"
+[ -s "$mod" ] || "$TORCH" "$here/tools/train_think.py" train --gtcal "$out/gtcal" --taps "$plan/taps.res" --kinds "$plan/plan.kinds" \
+    --close "$close" --out "$work/mod" --experts "${EXPERTS:-16}" --steps "${STEPS:-300}" --alpha "${ALPHA:-0.5}" --dev "$dev" \
+    ${BASE_SHA:+--base-sha "$BASE_SHA"} "$model" "$table" 2>&1 | tee "$work/mod/train.log"
+[ -s "$mod" ] || { echo "no mod written (see $work/mod/train.log)" >&2; exit 1; }
+stamp "mod: $mod $(sha256sum "$mod" | cut -c1-16)"
+[ -n "$base_out" ] || exit 0
+
+# ---- the dev slices with the mod in front, paired with the base's ----
+dev_out=$work/dev
+mkdir -p "$dev_out"
+for f in "$base_out"/*.grade.json; do
+    b=$(basename "$f" .grade.json)
+    cp -n "$base_out/$b.ids" "$base_out/$b.tasks" "$dev_out/"
+    [ "$(grep -c . "$dev_out/$b.answers" 2>/dev/null || echo 0)" = "$(grep -c . "$dev_out/$b.ids")" ] ||
+        SEED=${DEV_SEED:-0} MAX=${DEV_MAX:-8192} MODS="$mod" sh "$here/tools/think.sh" "$dev_out" "$b" "$model" "$table"
+done
+"$PY" "$here/tools/think.py" judge "$data" "$out/tok" "$model" "$dev_out"
+for f in "$dev_out"/*-judge.ids; do
+    [ -f "$f" ] || continue
+    b=$(basename "$f" .ids)
+    [ "$(grep -c . "$dev_out/$b.answers" 2>/dev/null || echo 0)" = "$(grep -c . "$f")" ] ||
+        TEMPERATURE=0 MAX=8 sh "$here/tools/think.sh" "$dev_out" "$b" "$model" "$table"
+done
+"$PY" "$here/tools/think.py" grade "$data" "$out/tok" "$model" "$dev_out"
+"$PY" "$here/tools/mod_ratchet.py" "$base_out" "$dev_out" --json "$work/ratchet.json"

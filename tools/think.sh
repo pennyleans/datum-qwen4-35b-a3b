@@ -6,6 +6,7 @@
 # Environment: SEED (default 0), TEMPERATURE (0.6; not TEMP, which often names the temporary folder), TOP_K (20), TOP_P (0.95), MAX (most answer ids, default 16384),
 #   FIRST and LAST (a shard: lines FIRST to LAST of BENCH.ids, from 1; default all), CC, CPU=1, STOPS (two stop ids),
 #   SEEDS (a file of one seed a line, one for each line of BENCH.ids, used instead of SEED + n).
+#   MODS (mod files, LAW L-9, loaded in front of the model in this order; paths without spaces).
 # Writes OUT/BENCH[.FIRST-LAST].answers (one line a prompt) and .log; a stopped run resumes after the last whole line.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -50,5 +51,5 @@ if [ -n "${SEEDS:-}" ]; then
 fi
 sed -n "${from},${last}p" "$o/$b.ids" |
     "$out/generate" --temp "${TEMPERATURE:-0.6}" --top-k "${TOP_K:-20}" --top-p "${TOP_P:-0.95}" $seeds \
-        "$target" 0 "${MAX:-16384}" $stop "$model" ${table:+"$table"} >> "$o/$name.answers" 2>> "$o/$name.log"
+        "$target" 0 "${MAX:-16384}" $stop ${MODS:-} "$model" ${table:+"$table"} >> "$o/$name.answers" 2>> "$o/$name.log"
 echo "$(date -u +%H:%M:%SZ) $name: $(wc -l < "$o/$name.answers") of $((last - first + 1)) answered"

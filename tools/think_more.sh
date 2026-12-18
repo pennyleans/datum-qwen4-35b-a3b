@@ -34,10 +34,11 @@ else:
     if not os.path.exists(tok):
         subprocess.run([cc, "-std=c17", "-O2", "-I" + os.path.join(here, "src"), os.path.join(here, "src/df_tok.c"),
                         os.path.join(here, "src/df_gguf.c"), os.path.join(here, "src/tok.c"), "-o", tok], check=True)
-    enc = lambda t: subprocess.run([tok, model, "encode", "--special"], input=t.encode(), capture_output=True, check=True).stdout.split()
+    enc = lambda t: subprocess.run([tok, model, "encode", "--special"], input=t.encode(), capture_output=True, check=True).stdout.decode().split()
     stops = {int(enc(t)[0]) for t in ("<|im_end|>", "<|endoftext|>")}
     close = enc("\n</think>\n\n"); think_end = int(enc("</think>")[0])
-    if str(think_end) not in close: sys.exit("refused: the close does not hold </think> as one id")
+if cut and (len(close) < 2 or str(think_end) not in close):
+    sys.exit("refused: the close does not hold </think> as one id (set CLOSE with STOPS)")
 bs = benches.split() or sorted(f[:-8] for f in os.listdir(o) if f.endswith(".answers") and not f[:-8].endswith("-judge"))
 ids, sds, idx = [], [], []
 for b in bs:

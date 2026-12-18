@@ -19,11 +19,12 @@ and the output matrix (GRAPH.md "Trunk").
   train_think.py plan --tok BUILD/tok --model MODEL --out DIR [--random R] OUT BENCH...
       The points to train at, from thinking-on answers of training slices (think.py prompts --train, never an
       evaluation's slice): DIR/plan.ids (prompt and answer, one a line), plan.at (the positions to tap) and
-      plan.kinds. A paragraph break inside the thinking (a piece of two or more newlines) of a correct
-      answer, after the thinking has named the answer it ends on, and followed by a doubt (Wait, But, Hmm,
-      Let me double-check ...) is a close point; a break before the thinking names its answer is a keep
-      point, as are R random thinking positions an answer (default 24). DIR/plan.json counts them and the
-      think ids a close at the first close point would have saved.
+      plan.kinds. At each paragraph break inside the thinking (a piece of two or more newlines), closed or
+      cut at the cap: when the letter the thinking named last is the reference's and a doubt follows (Wait,
+      But, Hmm, Let me double-check ...), a close point; when it is another letter and a doubt follows, or
+      no letter is named yet, a keep point; R random thinking positions an answer are keep points too
+      (default 24). DIR/plan.json counts them and the think ids a close at the first close point would have
+      saved.
   train_think.py train --gtcal BUILD/gtcal --taps FILE --kinds FILE --close ID --out DIR [--experts K]
                       [--steps N] [--lr X] [--alpha A] [--close-weight W] [--name NAME] [--base-sha HEX] SET...
       KINDS gives, per line of the tap file, one kind a record: 0 keep the base's next-token distribution
@@ -243,12 +244,18 @@ def kinds(path, recs):
 DOUBT = re.compile(r"\s*(Wait|But\b|Hmm|Actually|Alternatively|However|Hold on|Let me (double|re|check|verify|make sure|confirm|think again)|To be (sure|thorough|safe)|Double-check|Just to)")
 
 
-def named(text, L):
-    """the thinking has named letter L as its answer"""
-    L = re.escape(L)
-    return bool(re.search(r"answer\s*(is|would be|should be|must be|:)\s*(option\s*)?\**\(?" + L + r"\)?\b", text, re.I) or
-                re.search(r"\b(option|choice)\s*\(?" + L + r"\)?\s*(is|seems|looks)\s*(the\s*)?(correct|right|best)", text, re.I) or
-                re.search(r"\bso\s*(it'?s\s*|the\s*answer\s*is\s*)?\(?" + L + r"\)\s*[.\n]", text, re.I))
+NAMES = [re.compile(p, re.I) for p in (
+    r"answer\s*(?:is|would be|should be|must be|:)\s*(?:option\s*)?\**\(?(?-i:([ABCD]))\)?\b",
+    r"\b(?:option|choice)\s*\(?(?-i:([ABCD]))\)?\s*(?:is|seems|looks)\s*(?:the\s*)?(?:correct|right|best)",
+    r"\bso\s*(?:it'?s\s*|the\s*answer\s*is\s*)?\(?(?-i:([ABCD]))\)\s*[.\n]")]
+
+
+def last_named(text):
+    """the letter the thinking named last as its answer, or None (letters in capitals only)"""
+    best = (-1, None)
+    for p in NAMES:
+        for m in p.finditer(text): best = max(best, (m.end(), m.group(1)))
+    return best[1]
 
 
 def cmd_plan(a):
@@ -258,7 +265,7 @@ def cmd_plan(a):
     brk = {i for i, p in enumerate(A.pieces) if p.strip(b"\n") == b"" and p.count(b"\n") >= 2}
     os.makedirs(a.out, exist_ok=True)
     rng = random.Random(0)
-    lines, ats, kds, st = [], [], [], dict(answers=0, correct=0, with_close=0, close=0, keep=0, saved_ids=0, think_ids=0)
+    lines, ats, kds, st = [], [], [], dict(answers=0, correct=0, unclosed=0, with_close=0, with_close_unclosed=0, close=0, keep=0, keep_wrong=0, saved_ids=0, think_ids=0)
     for bench in a.benches:
         if not bench.startswith("osci-"): raise SystemExit(f"refused: {bench}: plan takes training slices (osci-N) only")
         P = [l.split() for l in open(os.path.join(a.dir, bench + ".ids")) if l.strip()]
@@ -267,19 +274,21 @@ def cmd_plan(a):
         Aid = [[int(x) for x in l.split()] for l in open(os.path.join(a.dir, bench + ".answers")) if l.strip()]
         for p, (_, gold), r, ans in zip(P, T, R, Aid):
             st["answers"] += 1
-            if not r["closed"]: continue
             k = r["think_ids"]
-            m = re.findall(r"Answer\s*:\s*\$?\(?([ABCD])\b", r["answer"])
-            ok = bool(m) and m[-1] == gold
-            mine = gold if ok else (m[-1] if m else None)
-            st["correct"] += ok; st["think_ids"] += k
+            if r["closed"]:
+                m = re.findall(r"Answer\s*:\s*\$?\(?([ABCD])\b", r["answer"])
+                st["correct"] += bool(m) and m[-1] == gold
+            else: st["unclosed"] += 1
+            st["think_ids"] += k
             at, kd, first = [], [], None
             for j in range(k):
                 if ans[j] not in brk: continue
-                before = A.text(ans[:j + 1]); nxt = A.text(ans[j + 1:j + 24])
-                if mine is None or not named(before, mine): at.append(j); kd.append(0)
-                elif ok and DOUBT.match(nxt):
-                    at.append(j); kd.append(1); first = j if first is None else first
+                L = last_named(A.text(ans[:j + 1]))
+                if L is None: at.append(j); kd.append(0); continue
+                if not DOUBT.match(A.text(ans[j + 1:j + 24])): continue
+                at.append(j); kd.append(int(L == gold))
+                if L == gold: first = j if first is None else first
+                else: st["keep_wrong"] += 1
             for j in rng.sample(range(k), min(a.random, k)):
                 if j not in at: at.append(j); kd.append(0)
             if not at: continue
@@ -287,7 +296,7 @@ def cmd_plan(a):
             lines.append(" ".join(p) + " " + " ".join(map(str, ans)))
             ats.append(" ".join(str(len(p) + at[i]) for i in o)); kds.append(" ".join(str(kd[i]) for i in o))
             st["close"] += sum(kd); st["keep"] += len(kd) - sum(kd)
-            if first is not None: st["with_close"] += 1; st["saved_ids"] += k - first
+            if first is not None: st["with_close"] += 1; st["with_close_unclosed"] += not r["closed"]; st["saved_ids"] += k - first
     for nm, rows in (("plan.ids", lines), ("plan.at", ats), ("plan.kinds", kds)):
         with open(os.path.join(a.out, nm), "w") as f: f.write("\n".join(rows) + "\n")
     st["saved_fraction"] = st["saved_ids"] / max(st["think_ids"], 1)
