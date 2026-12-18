@@ -2,10 +2,10 @@
 
 Status: edition 3, 2026-12-17 (draft). Edition 1 (2026-12-10) kept binary32 activations in every product;
 edition 2 (2026-12-11) changed L-5 only: products against coded weights are exact integer sums. Edition 3
-adds storage and changes nothing before it: four balanced ternary block types (L-2b), an exact
-Walsh-Hadamard rotation at the routed experts and the n-gram rows of a file that uses them (L-5b), and
-their refusals (L-8b). A file without edition 3 tensors gives its edition 2 bytes, and every edition 2
-digest stands. An earlier draft named edition 3 was withdrawn on 2026-12-13, before any release.
+adds storage and changes nothing before it: five block types (L-2b; four balanced ternary, one of 4-bit
+codes), an exact Walsh-Hadamard rotation at the routed experts and the n-gram rows of a file that uses
+them (L-5b), and their refusals (L-8b). A file without edition 3 tensors gives its edition 2 bytes, and every
+edition 2 digest stands. An earlier draft named edition 3 was withdrawn on 2026-12-13, before any release.
 Route: own runtime on the stock GGUF.
 The law fixes, for every operation a forward pass of Qwen4-35B-A3B needs, one result in bytes.
 `src/df_ref.c` is the definition; this page says what it does. Any backend (SIMD, threads, a card)
@@ -251,7 +251,7 @@ the host, as on the CPU. The Metal kernels run on an Apple M4 (see the evidence 
 | The same file with `routed_hadamard` or `engram_hadamard` false | other digests, so both rotations are on the path |
 | 15 byte patches: 12 of `tiny_gt.gguf` (`fixtures/tiny_gt.refuse`) and 3 of `tiny_gt_e4.gguf` (`fixtures/tiny_gt_e4.refuse`), one per refusal | each refused with its reason |
 | NEON as AArch64 code under qemu-user, gcc 13.3 at -O2: `src/m1gt.c`, and both synthetic models at 1 and 4 threads, token by token and layer by layer | the same digests (emulated arithmetic, so a check of the code, not of a chip) |
-| CUDA device kernels compiled for the CPU with the warp operations emulated (`-DDF_EMU`), `tiny_gt.gguf` in front of `tiny.gguf`, 300 positions x 8 layers, against scalar: token by token with `--fuse 0`, `5` and `7`, and layer by layer in passes of 7 and 33 positions | equal at every position and layer; logits digest `bb215928...743a86`, grid root `15b68175...1520a9`; with the GT2_E128 table, `092b9119...5f07d8`; with the GT4_E128 table, `9665ec4e...6b27f8` |
+| CUDA device kernels compiled for the CPU with the warp operations emulated (`-DDF_EMU`), `tiny_gt.gguf` in front of `tiny.gguf`, 300 positions x 8 layers, against scalar: token by token with `--fuse 0`, `5`, `8` and `13`, and layer by layer in passes of 7 and 33 positions on the tensor cores and of 33 without | equal at every position and layer; logits digest `bb215928...743a86`, grid root `15b68175...1520a9`; with the GT2_E128 table, `092b9119...5f07d8`; with the GT4_E128 table, `9665ec4e...6b27f8` |
 | The same emulation with the rotation of h before the routed down product left out | differs at position 0, layer 0 |
 | PTX law check on `ptx/df_fwd.ptx` with the GT decode and `k_fwht64` | every float instruction is on the list and carries `.rn` |
 | MTP synthetic model (`fixtures/tiny_mtp.gguf` in front of `tiny.gguf`, written by `tools/make_tiny_mtp.py`: layer 8 is the MTP block), 20 prompt ids and 40 greedy tokens: plain steps, and `df_generate` with D 1, 3 and 7, the block's own drafts and drafts that are the greedy tokens with every fifth one wrong, step and layer by layer, scalar and AVX2, 1 and 4 threads; NEON under qemu-user | one logits digest, `1b1e3edb...e72b875`; with forced drafts, D 3: 16 trunk passes for 40 tokens, D 7: 8 |
