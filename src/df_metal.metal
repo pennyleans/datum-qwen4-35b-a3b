@@ -2674,3 +2674,29 @@ DEF_K_MVT(k_mvt1, 1)
 DEF_K_MVT(k_mvt2, 2)
 DEF_K_MVT(k_mvt4, 4)
 DEF_K_MVT(k_mvt8, 8)
+
+/* A pass's hyper-connection mix after the tiled up product: pr[st E + i] holds aux * sigmoid(row . lo)
+   (mv_put's DF_POST_GATE, the tv of up_mix_body); a thread per (slot, i) sums the streams in order. */
+kernel void k_up_mix_t(constant u64 &g_p [[buffer(0)]], constant int &nslot [[buffer(1)]], constant u64 &slab [[buffer(2)]],
+                       constant u64 &pr_p [[buffer(3)]], uint gid [[thread_position_in_grid]]) {
+    device const df_dev *g0 = reinterpret_cast<device const df_dev *>(g_p);
+    const int E = g0->E, sb = (int)gid / E, i = (int)gid - sb * E;
+    if (sb >= nslot) return;
+    const u64 so = (u64)sb * slab;
+    device const df_dev *g = AT(device const df_dev *, g_p);
+    device const float *pr = AT(device const float *, pr_p);
+    float acc = pr[i];
+    for (int st = 1; st < g->hc; st++) acc = acc + pr[(u64)st * (u64)E + (u64)i];
+    MF(g->cur)[i] = acc * g->inv_hc;
+    if (i < g->hc) MF(g->injw)[i] = sigmoid1(CF(g->inj)[i]) * 2.0f;
+}
+/* A pass's residual add after a tiled output product (pr[i], out_res_body's v). */
+kernel void k_res_t(constant u64 &g_p [[buffer(0)]], constant int &nslot [[buffer(1)]], constant u64 &slab [[buffer(2)]],
+                    constant u64 &pr_p [[buffer(3)]], uint gid [[thread_position_in_grid]]) {
+    device const df_dev *g0 = reinterpret_cast<device const df_dev *>(g_p);
+    const int E = g0->E, sb = (int)gid / E, i = (int)gid - sb * E;
+    if (sb >= nslot) return;
+    const u64 so = (u64)sb * slab;
+    device const df_dev *g = AT(device const df_dev *, g_p);
+    res_add(g, i, AT(device const float *, pr_p)[i]);
+}

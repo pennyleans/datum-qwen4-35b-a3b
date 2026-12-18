@@ -679,8 +679,8 @@ struct df_card {
          k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64;
     cu_ptr xr; /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
     void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b;
-    void *f_mvt[4], *f_ffx_t, *f_ffd_t, *f_ffn_cnt_t, *f_ffn_grp_t, *f_ffn_mix_t;   /* v0.3.2 tiled pass products */
-    cu_ptr cnt, perm, grp; int tile;
+    void *f_mvt[4], *f_ffx_t, *f_ffd_t, *f_ffn_cnt_t, *f_ffn_grp_t, *f_ffn_mix_t, *f_up_mix_t, *f_res_t;   /* v0.3.2 tiled pass products */
+    cu_ptr cnt, perm, grp, pr; int tile;   /* pr: [hcd] a pass's tiled up or output product, a slot buffer (0 with one slot) */
     /* The recurrent state of every layer (GDN st and cs, the n-gram history ph) in one region, so a
        snapshot of it is one block and goes back in one copy. */
     cu_ptr rec, rec_n;          /* the region; its bytes */
@@ -964,6 +964,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 #undef X
             c->xr = m->gt ? off : 0; off += m->gt ? (4 * (size_t)E + 255) & ~(size_t)255 : 0;
             c->mp = m->mtp ? off : 0; off += m->mtp ? (8 * (size_t)hcd + 255) & ~(size_t)255 : 0;
+            c->pr = opt_slots > 1 ? off : 0; off += opt_slots > 1 ? (4 * (size_t)hcd + 255) & ~(size_t)255 : 0;
             c->slab = (off + 4095) & ~(size_t)4095;
             c->slab0 = dev_alloc((size_t)c->n_slot * c->slab);
             dev_zero(c->slab0, (size_t)c->n_slot * c->slab);
@@ -973,6 +974,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 #undef X
             if (m->gt) c->xr += c->slab0;
             if (m->mtp) c->mp += c->slab0;
+            if (opt_slots > 1) c->pr += c->slab0;
         }
         g->in = g->res + 4 * (cu_ptr)hcd;
         cu_ptr step_ptr = g->in + 4 * (cu_ptr)(E + 128);
@@ -1071,7 +1073,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
                     decode_next = opt_f32_down; job(c, y->hc_inject[b], 0, hcd, hc, g->xn, g->inj, DF_POST_SCALE);
                 }
                 L->down[b] = stage(c, "down", 1);
-                j = job(c, y->hc_up[b], 0, lr, hcd, g->lo, 0, DF_POST_GATE); j->aux = g->xn;
+                j = job(c, y->hc_up[b], 0, lr, hcd, g->lo, c->pr, DF_POST_GATE); j->aux = g->xn;    /* y: a pass's tiled product (the step's k_up_mix writes none) */
                 L->up[b] = stage(c, "up", 0);
             }
             if (!m->recr[il]) {
@@ -1087,7 +1089,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
                 j = job(c, y->wv, 0, E, hd * nkv, g->cur, d.vc, DF_POST_NONE); j->y_step = nkv * hd;
                 decode_next = 1; job(c, y->idx_q, 0, E, ih * id, g->cur, g->qi, DF_POST_NONE);
                 L->attn_in = stages(c, "attn_in");
-                job(c, y->wo, 0, hd * nh, E, g->att, g->cur, DF_POST_NONE);
+                job(c, y->wo, 0, hd * nh, E, g->att, c->pr, DF_POST_NONE);     /* y: a pass's tiled product (k_out_res writes none) */
                 L->attn_out = stage(c, "attn_out", 0);
             } else {
                 int nvh = m->ssm_v_heads;
@@ -1103,7 +1105,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
                 decode_next = 1; job(c, tb, 0, E, nvh, g->cur, g->beta, DF_POST_SIGMOID);
                 decode_next = 1; j = job(c, ta, y->ssm_ba ? (size_t)nvh : 0, E, nvh, g->cur, g->eg, DF_POST_DECAY); j->aux = dt; j->aux2 = sa;
                 L->attn_in = stages(c, "attn_in");
-                job(c, y->ssm_out, 0, vd, E, g->b, g->cur, DF_POST_NONE);
+                job(c, y->ssm_out, 0, vd, E, g->b, c->pr, DF_POST_NONE);
                 L->attn_out = stage(c, "attn_out", 0);
             }
             if (il == m->ple_layer) {
@@ -1223,6 +1225,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             ok &= fits(c->f_ffx_t, 128) && fits(c->f_ffd_t, 128);
             c->f_ffn_cnt_t = kget(c, "k_ffn_cnt_t", &BXW, 0).f; c->f_ffn_grp_t = kget(c, "k_ffn_grp_t", &BXW, 0).f;
             c->f_ffn_mix_t = kget(c, "k_ffn_mix_t", &BXW, 0).f;
+            c->f_up_mix_t = kget(c, "k_up_mix_t", &BXW, 0).f; c->f_res_t = kget(c, "k_res_t", &BXW, 0).f;
             c->tile = ok;
             if (ok && U > 0) {
                 size_t groups = ((size_t)c->n_slot * (size_t)U + 31) / 32 + (size_t)m->n_expert;
@@ -1441,6 +1444,14 @@ static void out_res(df_card *c, stage_t s) {
     void *a[] = {&G, &jobs};
     if (s.n != 1 || s.rows != c->g.E) refuse("attention output stage is not one product of n_embd rows", 0);
     codes(c, s);
+    if (c->nb && c->tile && s.tile) {    /* a pass: the product into pr by tiles, then each slot's streams */
+        cu_ptr P = at(c, c->pr);
+        void *r[] = {&G, &c->nb, &c->slab, &P};
+        mv_only(c, s, 0);
+        DIAG(c->tag = "res_t");
+        fire(c, c->f_res_t, (size_t)c->nb * (size_t)c->g.E, BXW, r);
+        return;
+    }
     DIAG(c->tag = s.tag);
     kick(c, s.fam == 8 ? c->k_out_res_q8 : c->k_out_res, (size_t)s.rows * 32, a, 2);
 }
@@ -1452,6 +1463,15 @@ static void hc_mix(df_card *c, stage_t down, stage_t up) {
     void *a[] = {&G, &jobs, &xq};
     mv(c, down, 0);
     codes(c, up);
+    if (c->nb && c->tile && up.tile && up.n == 1) {    /* a pass: the gated product into pr by tiles, then each slot's mix */
+        cu_ptr P = at(c, c->pr);
+        void *u[] = {&G, &c->nb, &c->slab, &P};
+        mv_only(c, up, 0);
+        DIAG(c->tag = "up_mix_t");
+        fire(c, c->f_up_mix_t, (size_t)c->nb * (size_t)g->E, BXW, u);
+        mark(c, P_HC);
+        return;
+    }
     DIAG(c->tag = up.tag);
     if (k.bar) xq = made(c, 4, g->cur, g->E);
     if (xq) k.bx = &BX32W;
