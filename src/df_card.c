@@ -29,7 +29,8 @@ static int opt_place = 1;
 static int opt_regs;        /* a measurement: a cap on the registers of the tensor-core module (df_card_regs) */
 #endif
 /* the experts' gate and up tensors go up place by place (iq4_hd in df_fwd.cu): what a pass's tile kernels read next lies next */
-static int opt_fuse;        /* in a step the kernel that writes a vector writes its L-5 codes too: 1 the mixer's norm, 2 its down product, 4 its up product */
+static int opt_fuse;        /* in a step the kernel that writes a vector writes its L-5 codes too: 1 the mixer's norm, 2 its down product, 4 its up product,
+                               8 the edition 3 turns (k_fwht64 codes H_64 cur; k_act64r turns the picked experts' vectors and codes the down inputs) */
 static int opt_last;
 static int opt_slots = 1;   /* positions a prefill pass can hold */
 static int opt_tensor = 1;  /* a prefill pass runs its coded products on the integer tensor cores (_m kernels) where the card has them */
@@ -75,8 +76,9 @@ typedef struct { stage_t s[5]; int n; } stages_t;       /* a stage as one launch
 typedef struct {
     stage_t down[2], up[2], attn_out, ffn_exp, ffn_down, ple_in;
     stages_t attn_in, ffn_in;
-    int down_qk8;                                  /* ffn_down: experts in a 4 or 5 bit K type, the shared expert in Q8_0 */
+    int down_qk8, down_gt8, down_gt;               /* ffn_down: experts in a 4 or 5 bit K type (in GT1_XS or GT2_XS), the shared expert in Q8_0; experts in GT1_XS or GT2_XS */
     int ffn_m;                                     /* a pass can take the experts' products on the tensor cores, pairs grouped by expert */
+    int rot_in, rot_mid;                           /* edition 3, L-5b: the routed experts read H_64 cur (xr) and H_64 h (in place) */
     cu_ptr L, hc_norm[2];
 } clayer;
 enum { GTIERS = 16 };       /* 4 tiers of kept cells (steps that keep every cell), then tiers of visible pools (steps that select) */
@@ -137,14 +139,33 @@ struct df_card {
                                                       do not depend on each other, what the group waits for and its members */
     int n_gdep, n_gbase, n_gnew, par;
     kern k_act32, k_mv, k_mv_q8, k_mv_qk, k_mv_q6, k_mv_iq4, k_mv_deep, k_mv_q8_deep, k_rms, k_out_res, k_out_res_q8, k_up_mix, k_up_mix_q6,
-         k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route, k_ffn_out, k_ffn_out_qk8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
-         k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv;
+         k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route, k_ffn_out, k_ffn_out_qk8, k_mv_gt, k_ffn_out_gt8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
+         k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64, k_act64r;
+    cu_ptr xr;                  /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
     void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b;
+    /* The recurrent state of every layer (GDN st and cs, the n-gram history ph) in one region, so a
+       snapshot of it is one block and goes back in one copy. */
+    cu_ptr rec, rec_n;          /* the region; its bytes */
+    /* MTP (GRAPH.md "MTP block"; m->mtp): the block is layer n_layer of L */
+    int mtp_on, snap_on;        /* the block's caches follow the trunk; the running pass writes snapshots */
+    cu_ptr sd;                  /* snapshot b of live address x is at x + sd + b rec_n (df_card_mtp; 0: none) */
+    cu_ptr mp;                  /* [hc][2 E] the block's pairs, the input of eh_proj, a slot buffer */
+    cu_ptr mh;                  /* [hc][E] the trunk's residual streams at the last fed position */
+    cu_ptr mtp_hnorm, mtp_enorm, mtp_head_norm;
+    stage_t mtp_eh, mtp_down, mtp_up;
+    void *f_copy, *f_mtp_pair;
+#ifndef DF_INFERENCE
+    df_draft_fn draft; void *draft_user;
+    df_ffn_tap_fn ffn_tap; void *ffn_tap_user;     /* converter taps (df_card_ffn_tap) */
+    uint8_t tap_want[DF_MAX_LAYER];
+    float *tap_buf;
+#endif
 #ifdef DF_PACKED_EXPERT
     cu_ptr group_codes;
     void *f_ff_pack;
 #endif
     void *f_ffn_cnt, *f_ffn_grp, *f_ffx, *f_ffx_iq4, *f_ffd, *f_ffd_qk;   /* a pass's FFN by expert (tensor-core module) */
+    void *f_ffx_gt, *f_ffd_gt, *f_ff_pack_gt;   /* the same for GT1_XS and GT2_XS experts (edition 3; packed codes only) */
     kern k_ffn_mix, k_ffn_mix_q8;
     cu_ptr cnt, perm, grp;      /* pairs per expert; the pass's (position, pick) pairs by expert; their groups of at most 32 */
     int mma;                    /* the tensor-core kernels are loaded */
@@ -177,6 +198,8 @@ static cu_ptr put(df_card *c, const void *host, size_t bytes) {
     return p;
 }
 static cu_ptr fvec(df_card *c, const float *v, size_t n) { return v ? put(c, v, 4 * n) : 0; }
+/* The next n floats of the recurrent state's region (c->rec), rounded up to 256 bytes as room gives them. */
+static cu_ptr carve(df_card *c, size_t *off, size_t n) { cu_ptr p = c->rec + *off; *off += (4 * n + 255) & ~(size_t)255; return p; }
 
 /* The block formats on the card (L-5 edition 2; df_fwd.cu lane_int reads them): the codes a run of
    32 weights at a time, the 4 low bits of each in 16 bytes with element i in the low half of byte i
@@ -298,7 +321,7 @@ static cu_ptr codes_of(df_card *c, cu_ptr x, int n) {
 /* ---- job tables ---- */
 
 /* The storage family a kernel can be compiled for (TYPE_OF in df_fwd.cu), or -1. */
-static int fam(int type) { return type == 13 ? 12 : type == 8 || type == 12 || type == 14 || type == 23 ? type : -1; }
+static int fam(int type) { return type == 13 ? 12 : type == 1002 ? 1001 : type == 8 || type == 12 || type == 14 || type == 23 || type == 1001 ? type : -1; }
 static df_job JB[64];
 static int nJ, rowsJ, decode_next, place_next;   /* place_next: the next job's tensor goes up place by place if it is IQ4_XS */
 /* The inputs whose codes the launches gathered so far already write (k_act32 runs once per input and
@@ -313,6 +336,7 @@ static df_job *job(df_card *c, const df_tensor *t, size_t first_row, int n_in, i
     j->x = x; j->y = y;
     /* the rows as the decoder gives them, the same binary32 values: on request, and for coded rows of
        a length the exact form does not cover (the CPU pass takes those through the decoder too) */
+    if (DF_IS_GT(t->type) && !df_int_covers(t->type, n_in) && !decode_next) refuse("an edition 3 product the card has no kernel for (GT1_XS and GT2_XS rows of whole blocks only)", 0);   /* L-8 */
     if (t->type != 0 && !df_int_covers(t->type, n_in) && (decode_next || fam(t->type) >= 0)) {
         float *h = (float *)xalloc((size_t)n_out * (size_t)n_in, sizeof(float));
         for (int r = 0; r < n_out; r++) df_row_decode(t->type, t->data + (first_row + (size_t)r) * rb, n_in, h + (size_t)r * (size_t)n_in);
@@ -349,7 +373,7 @@ static void second(df_card *c, df_job *j, const df_tensor *t, size_t first_row) 
 }
 static const df_job *jobs_of(const df_card *c, stage_t s) { return (const df_job *)(c->img + (s.jobs - c->slab0)); }
 /* a product the tensor-core kernels take: a coded type with codes for its input */
-static int mcoded(const df_job *j) { return (j->type == 8 || j->type == 12 || j->type == 13 || j->type == 14 || j->type == 23) && j->xq; }
+static int mcoded(const df_job *j) { return (j->type == 8 || j->type == 12 || j->type == 13 || j->type == 14 || j->type == 23 || j->type == 1001 || j->type == 1002) && j->xq; }
 /* a product k_mvf_b takes in a pass: rows held as binary32 or BF16, no pick */
 static int fl32(const df_job *j) { return (j->type == 0 || j->type == 30) && !j->pick; }
 /* One launch of the jobs gathered so far. Its kernel is that of the storage family all its jobs
@@ -538,9 +562,10 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     X(sd, (size_t)ih * n_pool) X(score, n_pool) X(beta, m->ssm_v_heads) X(eg, m->ssm_v_heads) X(gated, hcd) X(nrm, hcd) \
     X(logits, c->last_only ? 0 : m->n_vocab) X(injw, hc) X(sel, n_pool) X(qa, qa_floats) X(dn, opt_slots > 1 ? (size_t)U * E : 1)
     /* the code arena: under 2 bytes per element of every vector a coded product reads, and room to round each record up */
-    size_t qa_floats = ((size_t)hcd + (size_t)lr + 2 * (size_t)E + (size_t)hd * nh + (size_t)cd + (size_t)vd + (size_t)U * F + (size_t)Fs) / 2 + 64 * ((size_t)U + 24);
+    size_t qa_floats = ((size_t)hcd + (size_t)lr + (m->gt ? 3 : 2) * (size_t)E + (size_t)hd * nh + (size_t)cd + (size_t)vd + (size_t)U * F + (size_t)Fs
+                        + (m->mtp ? 2 * (size_t)hcd : 0)) / 2 + 64 * ((size_t)U + 24 + (m->mtp ? (size_t)hc : 0));
     n_qreg = 0; qa_used = 0; qa_cap = 4 * qa_floats;
-    c->n_slot = opt_slots; c->job_cap = m->n_layer * 48 + 8;
+    c->n_slot = opt_slots; c->job_cap = (m->n_layer + m->mtp) * 48 + 8 + (m->mtp ? hc + 2 : 0);
     c->host_all = (float *)host_alloc(sizeof(float) * ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot);
     c->stage = floats(c, ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot);
     c->head = HEAD_G + sizeof(df_job) * (size_t)c->job_cap;
@@ -550,6 +575,8 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 #define X(f, n) g->f = off; off += (4 * (size_t)(n) + 255) & ~(size_t)255;
         SLOT_BUFS(X)
 #undef X
+        c->xr = m->gt ? off : 0; off += m->gt ? (4 * (size_t)E + 255) & ~(size_t)255 : 0;
+        c->mp = m->mtp ? off : 0; off += m->mtp ? (8 * (size_t)hcd + 255) & ~(size_t)255 : 0;
         c->slab = (off + 4095) & ~(size_t)4095;
         c->slab0 = dev_alloc((size_t)c->n_slot * c->slab);
         dev_zero(c->slab0, (size_t)c->n_slot * c->slab);
@@ -557,6 +584,8 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 #define X(f, n) g->f += c->slab0;
         SLOT_BUFS(X)
 #undef X
+        if (m->gt) c->xr += c->slab0;
+        if (m->mtp) c->mp += c->slab0;
     }
     g->in = g->res + 4 * (cu_ptr)hcd;
     c->step = g->in + 4 * (cu_ptr)(E + 128);
@@ -573,8 +602,17 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     g->inv_hc = 1.0f / (float)hc; g->isn = 1.0f / sqrtf((float)S); g->epsn = m->eps / (float)S;
     g->idx_w = 1.0f / sqrtf((float)id); g->ik = 1.0f / (float)m->kpool; g->isq = 1.0f / sqrtf((float)E);
     c->G = c->slab0;
+    {   /* the recurrent state's region: each part rounded up to 256 bytes, as room gives them */
+        size_t n = 0;
+        for (int il = 0; il < m->n_layer; il++) if (m->recr[il])
+            n += ((4 * (size_t)(m->ssm_conv_k - 1) * cd + 255) & ~(size_t)255) + ((4 * (size_t)m->ssm_v_heads * S * S + 255) & ~(size_t)255);
+        if (m->ple_layer >= 0) n += (4 * (size_t)((m->ple_kern - 1) * m->ple_ngram) * hcd + 255) & ~(size_t)255;
+        c->rec_n = n;
+        c->rec = room(c, n);
+    }
+    size_t rec_off = 0;
 
-    for (int il = 0; il < m->n_layer; il++) {
+    for (int il = 0; il < m->n_layer + m->mtp; il++) {
         const df_layer *y = &m->L[il];
         clayer *L = &c->L[il];
         df_dlayer d;
@@ -612,7 +650,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             int nvh = m->ssm_v_heads;
             cu_ptr dt = fvec(c, y->ssm_dt, (size_t)nvh), sa = fvec(c, y->ssm_a, (size_t)nvh);
             d.ssm_conv = fvec(c, y->ssm_conv, (size_t)m->ssm_conv_k * cd); d.ssm_norm = fvec(c, y->ssm_norm, (size_t)S);
-            d.cs = floats(c, (size_t)(m->ssm_conv_k - 1) * (size_t)cd); d.st = floats(c, (size_t)nvh * S * S);
+            d.cs = carve(c, &rec_off, (size_t)(m->ssm_conv_k - 1) * (size_t)cd); d.st = carve(c, &rec_off, (size_t)nvh * S * S);
             if (y->wqkv_z) job(c, y->wqkv_z, 0, E, cd + vd, g->cur, g->a, DF_POST_NONE);
             else {
                 job(c, y->wqkv, 0, E, cd, g->cur, g->a, DF_POST_NONE);
@@ -628,7 +666,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         if (il == m->ple_layer) {
             d.ple_norm_key = fvec(c, y->ple_norm_key, (size_t)hcd); d.ple_norm_query = fvec(c, y->ple_norm_query, (size_t)hcd);
             d.ple_norm_conv = fvec(c, y->ple_norm_conv, (size_t)hcd); d.ple_conv = fvec(c, y->ple_conv, (size_t)m->ple_kern * hcd);
-            d.ph = floats(c, (size_t)((m->ple_kern - 1) * m->ple_ngram) * (size_t)hcd);
+            d.ph = carve(c, &rec_off, (size_t)((m->ple_kern - 1) * m->ple_ngram) * (size_t)hcd);
             job(c, y->ple_key, 0, E, hcd, g->in, g->a, DF_POST_NONE);
             job(c, y->ple_value, 0, E, E, g->in, g->b, DF_POST_NONE);
             L->ple_in = stage(c, "ple_in", 0);
@@ -642,18 +680,21 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         for (int a = 0; a < U; a++) {
             const df_tensor *tg = y->gate_up_exps ? y->gate_up_exps : y->gate_exps, *tu = y->gate_up_exps ? y->gate_up_exps : y->up_exps;
             int per = y->gate_up_exps ? 2 * F : F;
-            place_next = opt_place; j = job(c, tg, 0, E, F, g->cur, g->g + 4 * (cu_ptr)(a * F), DF_POST_SWIGLU);
+            place_next = opt_place; j = job(c, tg, 0, E, F, y->rot_in ? c->xr : g->cur, g->g + 4 * (cu_ptr)(a * F), DF_POST_SWIGLU);
             j->pick = g->pick; j->pick_i = a; j->pick_rows = per;
             second(c, j, tu, y->gate_up_exps ? (size_t)F : 0);
         }
-        q_carry = 1;        /* the stage before (ffn_in) read cur, and nothing writes it in between */
+        q_carry = !y->rot_in;   /* the stage before (ffn_in) read cur, and nothing writes it in between; H_64 cur has codes of its own */
         L->ffn_exp = stage(c, "ffn_exp", 0);
+        L->rot_in = y->rot_in; L->rot_mid = y->rot_mid;
         for (int a = 0; a < U; a++) {
             j = job(c, y->down_exps, 0, F, E, g->g + 4 * (cu_ptr)(a * F), 0, DF_POST_NONE);
             j->pick = g->pick; j->pick_i = a; j->pick_rows = E;
         }
         job(c, y->down_shexp, 0, Fs, E, g->g + 4 * (cu_ptr)(U * F), 0, DF_POST_NONE);
         L->down_qk8 = fam(y->down_exps->type) == 12 && y->down_shexp->type == 8;
+        L->down_gt8 = fam(y->down_exps->type) == 1001 && y->down_shexp->type == 8;
+        L->down_gt = fam(y->down_exps->type) == 1001;
         L->ffn_down = stage(c, "ffn_down", 0);
         L->ffn_m = U > 0;
         for (int a = 0; a < U; a++) L->ffn_m &= mcoded(jobs_of(c, L->ffn_exp) + a) && mcoded(jobs_of(c, L->ffn_down) + a);
@@ -667,6 +708,17 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     c->head_up = stage(c, "head_up", 0);
     job(c, m->output, 0, E, m->n_vocab, g->cur, g->logits, DF_POST_NONE);
     c->head_out = stage(c, "head_out", 0);
+    if (m->mtp) {   /* the MTP block's own products: eh_proj stream by stream, its head mixer; the output is the trunk's */
+        c->mtp_hnorm = fvec(c, m->mtp_hnorm, (size_t)hcd); c->mtp_enorm = fvec(c, m->mtp_enorm, (size_t)E);
+        c->mtp_head_norm = fvec(c, m->mtp_head_norm, (size_t)hcd);
+        for (int s = 0; s < hc; s++) job(c, m->mtp_eh, 0, 2 * E, E, c->mp + 8 * (cu_ptr)E * (cu_ptr)s, g->res + 4 * (cu_ptr)E * (cu_ptr)s, DF_POST_NONE);
+        c->mtp_eh = stage(c, "mtp_eh", 0);
+        decode_next = opt_f32_down; job(c, m->mtp_head_down, 0, hcd, lr, g->xn, g->lo, DF_POST_SCALE_SILU);
+        c->mtp_down = stage(c, "mtp_head_down", 1);
+        { df_job *j = job(c, m->mtp_head_up, 0, lr, hcd, g->lo, 0, DF_POST_GATE); j->aux = g->xn; }
+        c->mtp_up = stage(c, "mtp_head_up", 0);
+        c->mh = floats(c, (size_t)hcd);
+    }
 
 #define K(name, bx) c->name = kget(c, #name, &bx, 1)
 #define KM(name, bx) c->name = kget(c, #name, &bx, 2)
@@ -696,6 +748,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     K(k_qsa_val, BXW);
 #endif
     K(k_ple_gate, BXW);
+    if (m->gt) { K(k_fwht64, BXW); K(k_act64r, BXW); K(k_mv_gt, BXF); K(k_ffn_out_gt8, BXF); }
 #undef K
 #undef KM
     c->k_ple_conv = kget(c, "k_ple_conv", &BXW, 1);
@@ -703,11 +756,13 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     c->f_in_b = kget(c, "k_in_b", &BXW, 0).f;
     c->f_gdn_hist_b = kget(c, "k_gdn_hist_b", &BXW, 0).f;
     c->f_mvf_b = kget(c, "k_mvf_b", &BXW, 0).f;
+    if (m->mtp) { c->f_copy = kget(c, "k_copy", &BXW, 0).f; c->f_mtp_pair = kget(c, "k_mtp_pair_b", &BXW, 0).f; }
     c->f_ffn_cnt = kget_m(c, "k_ffn_cnt"); c->f_ffn_grp = kget_m(c, "k_ffn_grp");
     c->f_ffx = kget_m(c, "k_ffx"); c->f_ffd = kget_m(c, "k_ffd");
 #ifdef DF_PACKED_EXPERT
     c->f_ff_pack = kget_m(c, "k_ff_pack");
     c->f_ffx_iq4 = kget_m(c, "k_ffx_iq4_packed"); c->f_ffd_qk = kget_m(c, "k_ffd_qk_packed");
+    if (m->gt) { c->f_ff_pack_gt = kget_m(c, "k_ff_pack_gt"); c->f_ffx_gt = kget_m(c, "k_ffx_gt_packed"); c->f_ffd_gt = kget_m(c, "k_ffd_gt_packed"); }
 #else
     c->f_ffx_iq4 = kget_m(c, "k_ffx_iq4"); c->f_ffd_qk = kget_m(c, "k_ffd_qk");
 #endif
@@ -917,7 +972,7 @@ static void mv_only(df_card *c, stage_t s, int at_pos) {     /* at_pos: the outp
     cu_ptr jobs = at(c, s.jobs), pp = at(c, c->step + 4 * (cu_ptr)(at_pos ? DF_ST_POS : DF_ST_ZERO)), xq = 0;
     void *a[] = {&jobs, &s.n, &pp, &xq, (void *)&j->n_out};
     kern k = s.deep ? (s.fam == 8 ? c->k_mv_q8_deep : c->k_mv_deep) : s.fam == 8 ? c->k_mv_q8 : s.fam == 12 ? c->k_mv_qk : s.fam == 14 ? c->k_mv_q6 :
-             s.fam == 23 ? c->k_mv_iq4 : c->k_mv;
+             s.fam == 23 ? c->k_mv_iq4 : s.fam == 1001 ? c->k_mv_gt : c->k_mv;
     DIAG(c->tag = s.tag);
     if (s.deep && !c->nb) {     /* a few-row launch of a step: the codes of its first job's outputs too, if the next stage reads them */
         if (k.bar && !at_pos) xq = made(c, 2, j->y, j->n_out);
@@ -1001,7 +1056,8 @@ static void linear(df_card *c, clayer *L) {
     mvs(c, &L->attn_in, 0);
     kick(c, c->k_gdn_conv, (size_t)(2 * g->nk + g->nvh) * 32, a, 2);
     if (c->nb) {    /* a pass: the history moves once, after every position's conv; one launch takes each state row through the positions in order */
-        void *h[] = {&G, &L->L, &c->nb, &c->slab};
+        cu_ptr sd = c->snap_on ? c->sd : 0;
+        void *h[] = {&G, &L->L, &c->nb, &c->slab, &sd, &c->rec_n};
         fire(c, c->f_gdn_hist_b, (size_t)(2 * g->nk + g->nvh) * g->S, BXW, h);
         fire(c, c->k_gdn_ab.b, (size_t)g->nvh * (size_t)((g->S + DF_GR - 1) / DF_GR) * 32, 256, h);     /* a warp takes DF_GR rows; shared memory is laid out for blocks of 256 threads */
     } else kick(c, c->k_gdn_ab, (size_t)g->nvh * g->S * 32, a, 2);
@@ -1085,11 +1141,73 @@ static void sparse(df_card *c, clayer *L) {
 }
 
 #ifdef DF_PACKED_EXPERT
-static void pack_group(df_card *c, cu_ptr G, cu_ptr jobs, int groups, int down) {
+static void pack_group(df_card *c, cu_ptr G, cu_ptr jobs, int groups, int down, int gt) {
     void *a[] = {&G, &jobs, &c->perm, &c->grp, &groups, &c->slab, &c->group_codes, &down};
     const int width = down ? c->g.F : c->g.E;
-    fire(c, c->f_ff_pack, (size_t)groups * (size_t)width, BXP, a);
+    fire(c, gt ? c->f_ff_pack_gt : c->f_ff_pack, (size_t)groups * (size_t)width, BXP, a);
 }
+#endif
+
+/* Edition 3, L-5b: y = (1/8) H_64 x on n elements (y may be x). y0: y's address in slot 0. In a step
+   with --fuse 8 the launch writes y's codes too, if a stage reads them (made), and the next stage
+   that reads y alone needs no launch for them; else that stage codes y again. */
+static void fwht(df_card *c, cu_ptr x, cu_ptr y, cu_ptr y0, int n) {
+    cu_ptr q = made(c, 8, y0, n);
+    void *a[] = {&x, &y, &n, &q};
+    DIAG(c->tag = "fwht64");
+    kick(c, c->k_fwht64, (size_t)(n / 64) * 32, a, 4);
+    wrote(c, q, y0, n);
+}
+/* In a step with --fuse 8: L-5b's turn of the U picked experts' vectors (g, U F elements in place) and
+   the codes of the down stage's inputs in one launch (k_act64r), where the stage's coded inputs are
+   the U vectors g + a F (jobs 0 .. U - 1) and others, each a multiple of 64 elements from an even run. */
+static int act64r(df_card *c, stage_t s) {
+    const df_dev *g = &c->g;
+    const df_job *j = jobs_of(c, s);
+    int U = g->n_used, nj = s.n;
+    if (c->nb || !(opt_fuse & 8) || !s.qw || s.n < U || g->F % 64) return 0;
+    for (int i = 0; i < s.n; i++) {
+        if (i < U && (j[i].x != g->g + 4 * (cu_ptr)i * (cu_ptr)g->F || j[i].n_in != g->F || j[i].q0 < 0)) return 0;
+        if (j[i].q0 >= 0 && (j[i].q0 % 2 || j[i].n_in % 64)) return 0;
+    }
+    cu_ptr jobs = at(c, s.jobs);
+    void *a[] = {&jobs, &nj, &U};
+    DIAG(c->tag = "act64r");
+    kick(c, c->k_act64r, (size_t)(s.qw / 2) * 32, a, 3);
+    wrote(c, 0, 0, 0);
+    return 1;
+}
+
+#ifndef DF_INFERENCE
+/* The converter's record of layer il for each position of the running launches (gtcal's layout):
+   cur, then per routed expert its id, its weight (k_ffn_out's: the probability over the picks' sum,
+   then expert_scale) and its SwiGLU output, before any H_64. */
+static void ffn_tap(df_card *c, int il) {
+    const df_model *m = c->m; const df_dev *g = &c->g;
+    int E = g->E, U = g->n_used, F = g->F, n = c->nb ? c->nb : 1, nr = E + U * (2 + F), pick[32];
+    float pw[32];
+    wait_all();
+    for (int b = 0; b < n; b++) {
+        cu_ptr so = c->so + (cu_ptr)b * c->slab;
+        float p[DF_STRIPES] = {0.0f}, ws, *rec = c->tap_buf;
+        dtoh(rec, g->cur + so, 4 * (size_t)E);
+        dtoh(pick, g->pick + so, 4 * (size_t)U);
+        dtoh(pw, g->pw + so, 4 * (size_t)U);
+        for (int a = 0; a < U; a++) p[a & 31] = p[a & 31] + pw[a];
+        ws = df_tree32(p);
+        if (ws < 6.103515625e-5f) ws = 6.103515625e-5f;
+        for (int a = 0; a < U; a++) {
+            float *r = rec + E + (size_t)a * (size_t)(2 + F), w = pw[a] / ws;
+            if (m->expert_scale != 0.0f && m->expert_scale != 1.0f) w = w * m->expert_scale;
+            r[0] = (float)pick[a]; r[1] = w;
+            dtoh(r + 2, g->g + so + 4 * (cu_ptr)a * (cu_ptr)F, 4 * (size_t)F);
+        }
+        c->ffn_tap(c->ffn_tap_user, c->pos + b, il, rec, nr);
+    }
+}
+#define TAPPED(c, L) ((c)->ffn_tap && (c)->tap_want[(L) - (c)->L])
+#else
+#define TAPPED(c, L) 0
 #endif
 
 static void ffn(df_card *c, clayer *L) {
@@ -1103,54 +1221,64 @@ static void ffn(df_card *c, clayer *L) {
 #else
     kick(c, c->k_route, (size_t)g->n_expert * 32, r, 3);
 #endif
-    if (c->nb && c->mma && c->pq && L->ffn_m) {     /* the pass's (position, pick) pairs expert by expert: a tile's weights serve up to 32 of them */
+    if (c->nb && c->mma && c->pq && L->ffn_m && !TAPPED(c, L)) {     /* the pass's (position, pick) pairs expert by expert: a tile's weights serve up to 32 of them */
         int gmax = (c->nb * g->n_used + 31) / 32 + g->n_expert, perx = (g->F + 15) / 16 * 32, perd = (g->E + 15) / 16 * 32;
         cu_ptr xj = at(c, L->ffn_exp.jobs), qa0 = at(c, g->qa);
         void *n[] = {&G, &c->cnt, &c->perm, &c->grp, &c->nb, &c->slab, &gmax};
         cu_ptr px = c->pq, pd = c->pq;
-        int iq4 = L->ffn_exp.fam == 23, qk = L->down_qk8;
+        int iq4 = L->ffn_exp.fam == 23, qk = L->down_qk8, gx = 0, gd = 0;     /* gx, gd: GT experts, packed */
         void *x[] = {&xj, &G, &c->perm, &c->grp, &perx, &gmax, &c->slab, &qa0, &px, &c->qcap};
         void *d[] = {&G, &jobs, &c->perm, &c->grp, &perd, &gmax, &c->slab, &qa0, &pd, &c->qcap};
         DIAG(c->tag = "ffn_grp");
         fire(c, c->f_ffn_cnt, (size_t)g->n_expert * 32, BXW, n);
         fire(c, c->f_ffn_grp, (size_t)g->n_expert * 32, BXW, n);
+        if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), c->xr, g->E);       /* edition 3 (L-5b): as the path below */
         codes(c, L->ffn_exp);
 #ifdef DF_PACKED_EXPERT
         iq4 = iq4 && g->E == 2048;
-        if (iq4) {
-            pack_group(c, G, xj, gmax, 0);
+        gx = L->ffn_exp.fam == 1001 && g->E == 2048;
+        gd = L->down_gt && g->F == 512;       /* ffn_down holds the shared expert too, so its family may be mixed */
+        if (iq4 || gx) {
+            pack_group(c, G, xj, gmax, 0, gx);
             px = c->group_codes;
         }
 #endif
         DIAG(c->tag = L->ffn_exp.tag);
-        fire(c, iq4 ? c->f_ffx_iq4 : c->f_ffx, (size_t)perx * (size_t)gmax, BXP, x);
+        fire(c, iq4 ? c->f_ffx_iq4 : gx ? c->f_ffx_gt : c->f_ffx, (size_t)perx * (size_t)gmax, BXP, x);
+        if (L->rot_mid) fwht(c, at(c, g->g), at(c, g->g), g->g, g->n_used * g->F);
         codes(c, L->ffn_down);
 #ifdef DF_PACKED_EXPERT
         qk = qk && g->F == 512;
-        if (qk) {
-            pack_group(c, G, jobs, gmax, 1);
+        if (qk || gd) {
+            pack_group(c, G, jobs, gmax, 1, gd);
             pd = c->group_codes;
         }
 #endif
         DIAG(c->tag = L->ffn_down.tag);
-        fire(c, qk ? c->f_ffd_qk : c->f_ffd, (size_t)perd * (size_t)gmax, BXP, d);
+        fire(c, qk ? c->f_ffd_qk : gd ? c->f_ffd_gt : c->f_ffd, (size_t)perd * (size_t)gmax, BXP, d);
         DIAG(c->tag = "ffn_mix");
-        kick_m(c, L->down_qk8 ? c->k_ffn_mix_q8 : c->k_ffn_mix, (g->E + 15) / 16, o, 2);
+        kick_m(c, L->down_qk8 || L->down_gt8 ? c->k_ffn_mix_q8 : c->k_ffn_mix, (g->E + 15) / 16, o, 2);     /* k_ffn_mix_q8: the shared expert in Q8_0 */
         mark(c, P_FFN);
         return;
     }
+    if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), c->xr, g->E);
     mv(c, L->ffn_exp, 0);
-    codes(c, L->ffn_down);
+#ifndef DF_INFERENCE
+    if (TAPPED(c, L)) ffn_tap(c, (int)(L - c->L));
+#endif
+    if (!L->rot_mid) codes(c, L->ffn_down);
+    else if (!act64r(c, L->ffn_down)) { fwht(c, at(c, g->g), at(c, g->g), g->g, g->n_used * g->F); codes(c, L->ffn_down); }
     DIAG(c->tag = L->ffn_down.tag);
-    kick(c, L->down_qk8 && g->F <= 512 && g->Fs <= 512 ? c->k_ffn_out_qk8 : c->k_ffn_out, (size_t)g->E * 32, o, 2);     /* k_ffn_out_qk8 takes rows of at most 16 runs */
+    const int short_rows = g->F <= 512 && g->Fs <= 512;     /* k_ffn_out_qk8 and k_ffn_out_gt8 take rows of at most 16 runs */
+    kick(c, short_rows && L->down_qk8 ? c->k_ffn_out_qk8 : short_rows && L->down_gt8 ? c->k_ffn_out_gt8 : c->k_ffn_out, (size_t)g->E * 32, o, 2);
     mark(c, P_FFN);
 }
 
-/* Every layer, for the position of a step or the positions of a prefill pass. */
-static void layers(df_card *c) {
+/* Layer il, for the position of a step or the positions of a prefill pass (il = n_layer: the MTP block's layer). */
+static void one_layer(df_card *c, int il) {
     const df_model *m = c->m;
     int hcd = m->hc * m->n_embd;
-    for (int il = 0; il < m->n_layer; il++) {
+    {
         clayer *L = &c->L[il];
         if (il == m->ple_layer) {
             cu_ptr G = at(c, c->G);
@@ -1159,7 +1287,8 @@ static void layers(df_card *c) {
             kick(c, c->k_ple_gate, (size_t)m->hc * 32, q, 2);
             kick(c, c->k_ple_conv, (size_t)hcd, q, 2);
             if (c->nb) {    /* a pass: the conv's history moves once, after every position's conv */
-                void *h[] = {&G, &L->L, &c->nb, &c->slab};
+                cu_ptr sd = c->snap_on ? c->sd : 0;
+                void *h[] = {&G, &L->L, &c->nb, &c->slab, &sd, &c->rec_n};
                 fire(c, c->f_ple_hist_b, (size_t)hcd, BXW, h);
             }
             mark(c, P_NGRAM);
@@ -1171,7 +1300,7 @@ static void layers(df_card *c) {
         hc_mix(c, L->down[1], L->up[1]);
         ffn(c, L);
 #ifndef DF_INFERENCE
-        if (c->trace) {
+        if (c->trace && il < m->n_layer) {
             int n = c->nb ? c->nb : 1;
             wait_all();
             for (int b = 0; b < n; b++) {
@@ -1183,11 +1312,29 @@ static void layers(df_card *c) {
 #endif
     }
 }
-static void head(df_card *c) {
-    rms(c, c->head_norm);
-    hc_mix(c, c->head_down, c->head_up);
+/* Every layer of the trunk. */
+static void layers(df_card *c) {
+    for (int il = 0; il < c->m->n_layer; il++) one_layer(c, il);
+}
+/* A head: its mixer, then the shared output product (the trunk's, or the MTP block's own mixer). */
+static void head_with(df_card *c, cu_ptr norm, stage_t down, stage_t up) {
+    rms(c, norm);
+    hc_mix(c, down, up);
     mv(c, c->head_out, 0);
 }
+static void head(df_card *c) { head_with(c, c->head_norm, c->head_down, c->head_up); }
+
+/* ---- MTP (GRAPH.md "MTP block") ---- */
+
+/* y = x, n words. */
+static void copy(df_card *c, cu_ptr y, cu_ptr x, size_t n) {
+    int k = (int)n;
+    void *a[] = {&y, &x, &k};
+    DIAG(c->tag = "copy");
+    fire(c, c->f_copy, n, BXW, a);
+}
+/* The recurrent state as it was after position b of the last pass that wrote snapshots. */
+static void restore(df_card *c, int b) { copy(c, c->rec, c->rec + c->sd + (cu_ptr)b * c->rec_n, c->rec_n / 4); }
 
 /* ---- step ---- */
 
@@ -1202,19 +1349,14 @@ static int rope_tables(df_card *c, int p) {
     if (!c->rope_bad && (p + 1) % kp == 0) c->rope_bad = df_rope_table(m, p - kp + 1, c->rope + 64, c->rope + 96);
     return c->rope_bad;
 }
-/* The host part of position p (its token is in c->tok), into h: the token row in every stream, the
-   n-gram rows, the RoPE tables, the step integers. Nonzero on refusal. A step takes the tables from
-   the card's cache (rope_tables); the positions of a pass are filled side by side by several
-   threads, each with tables of its own. */
-static int host_in(df_card *c, int p, float *h, int pass) {
+/* The tail of a slot's n-gram input (in) for position p: the RoPE tables, the step integers.
+   Nonzero on refusal. A step takes the tables from the card's cache (rope_tables); the positions of
+   a pass are filled side by side by several threads, each with tables of its own. */
+static int pos_in(df_card *c, int p, float *in, int pass) {
     const df_model *m = c->m;
-    int E = m->n_embd, hc = m->hc, hcd = hc * E, kp = m->kpool;
-    float *in = h + hcd, rope[128] = {0.0f};
+    int E = m->n_embd, kp = m->kpool;
+    float rope[128] = {0.0f};
     int *st = (int *)(in + E + 128);
-    size_t rb = df_row_bytes(m->tok_embd->type, E);
-    df_row_decode(m->tok_embd->type, m->tok_embd->data + (size_t)c->tok[p] * rb, E, h);
-    for (int s = 1; s < hc; s++) memcpy(h + s * E, h, sizeof(float) * (size_t)E);
-    if (m->ple_layer >= 0) df_ple_rows(m, c->tok, p, in);
     if (pass) {
         if (df_rope_table(m, p, rope, rope + 32) || ((p + 1) % kp == 0 && df_rope_table(m, p - kp + 1, rope + 64, rope + 96))) return 1;
         memcpy(in + E, rope, sizeof rope);
@@ -1226,6 +1368,55 @@ static int host_in(df_card *c, int p, float *h, int pass) {
     st[DF_ST_POS] = p; st[DF_ST_KEEP] = keep_of(m, p); st[DF_ST_IDENT] = !selects(m, p); st[DF_ST_NEXP] = m->n_expert; st[DF_ST_NV] = pools_of(m, p);
     return 0;
 }
+/* The host part of position p (its token is in c->tok), into h: the token row in every stream, the
+   n-gram rows, then pos_in. */
+static int host_in(df_card *c, int p, float *h, int pass) {
+    const df_model *m = c->m;
+    int E = m->n_embd, hc = m->hc, hcd = hc * E;
+    size_t rb = df_row_bytes(m->tok_embd->type, E);
+    df_row_decode(m->tok_embd->type, m->tok_embd->data + (size_t)c->tok[p] * rb, E, h);
+    for (int s = 1; s < hc; s++) memcpy(h + s * E, h, sizeof(float) * (size_t)E);
+    if (m->ple_layer >= 0) df_ple_rows(m, c->tok, p, h + hcd);
+    return pos_in(c, p, h + hcd, pass);
+}
+/* The host part of MTP index i (its pair's token), into the layout of a slot's n-gram input: the
+   token row where the n-gram rows go (the block has none), then pos_in at i. */
+static int host_mtp(df_card *c, int i, int32_t token, float *in) {
+    const df_model *m = c->m;
+    size_t rb = df_row_bytes(m->tok_embd->type, m->n_embd);
+    df_row_decode(m->tok_embd->type, m->tok_embd->data + (size_t)token * rb, m->n_embd, in);
+    return pos_in(c, i, in, 1);
+}
+/* The MTP host parts of the c->nb positions of the running launches (a step: one), indices i0 ..
+   with tokens tok[0] ..: into the slots' n-gram inputs. Nonzero on refusal. */
+static int mtp_in(df_card *c, int i0, const int32_t *tok) {
+    int nw = c->m->n_embd + 128 + DF_ST_N, n = c->nb ? c->nb : 1, bad = 0;
+    cu_ptr in = c->g.in;
+    void *a[] = {&c->stage, &in, &nw, &n, &c->slab};
+    for (int b = 0; b < n; b++) bad |= host_mtp(c, i0 + b, tok[b], c->host_all + (size_t)b * (size_t)nw);
+    if (bad) return 1;
+    htod(c->stage, c->host_all, 4 * (size_t)nw * (size_t)n);
+    fire(c, c->f_in_b, (size_t)nw * (size_t)n, BXW, a);
+    return 0;
+}
+/* The MTP block at indices i0 .. on the c->nb positions of the running launches (a step: one; slot
+   0 first), their token rows in place (mtp_in): each pair from the residual streams `back` slots
+   before (mh for a slot before the first), eh_proj into the streams, then layer n_layer at those
+   indices. keep >= 0: the trunk's streams of slot keep go to mh once the pairs have read it. */
+static void mtp_block(df_card *c, int i0, int back, int keep) {
+    const df_model *m = c->m;
+    int W = DF_RMS_W, per = 32 * W, n = c->nb ? c->nb : 1, p0 = c->pos, hcd = m->hc * m->n_embd;
+    cu_ptr mp = c->mp;
+    void *a[] = {&c->G, &c->mtp_hnorm, &c->mtp_enorm, &c->mh, &mp, &back, &W, &per, &n, &c->slab};
+    DIAG(c->tag = "mtp_pair");
+    fire(c, c->f_mtp_pair, (size_t)per * (size_t)n, BXW, a);
+    if (keep >= 0) copy(c, c->mh, c->g.res + (cu_ptr)keep * c->slab, (size_t)hcd);
+    mv(c, c->mtp_eh, 0);
+    c->pos = i0;
+    one_layer(c, m->n_layer);
+    c->pos = p0;
+    { void *f[] = {&c->G}; kick(c, c->k_finite, (size_t)hcd, f, 1); }
+}
 
 int df_card_step(df_card *c, int32_t token, float *logits) {
     const df_model *m = c->m; const df_dev *g = &c->g;
@@ -1233,8 +1424,12 @@ int df_card_step(df_card *c, int32_t token, float *logits) {
     if (c->bad || token < 0 || token >= m->n_vocab || p >= c->n_ctx) return c->bad = 1;
     DIAG(if (c->profile) c->t_last = now());
     c->tok[p] = token;
-    if (host_in(c, p, c->host, 0)) return c->bad = 1;
     c->gmode = 0;
+    if (c->mtp_on && p > 0) {       /* the MTP block's caches at index p - 1: the pair (trunk streams at p - 1, this token) */
+        if (mtp_in(c, p - 1, &token)) return c->bad = 1;
+        mtp_block(c, p - 1, 1, -1);
+    }
+    if (host_in(c, p, c->host, 0)) return c->bad = 1;
 #ifndef DF_EMU
     graph_slot *slot = NULL;
     int graph = c->graph;
@@ -1242,6 +1437,7 @@ int df_card_step(df_card *c, int32_t token, float *logits) {
     long l0 = c->launches;
     if (c->trace || c->profile || c->kprof) graph = 0;
 #endif
+    if (c->mtp_on) graph = 0;       /* the block's launches follow the tiers of index p - 1, which a step's graph does not key */
     if (graph) {
         int t = 0;
         if (selects(m, p)) t = 4 + pool_tier(pools_of(m, p));
@@ -1259,6 +1455,7 @@ int df_card_step(df_card *c, int32_t token, float *logits) {
     if (c->gmode != 2) {
         layers(c);
         if (logits) head(c);
+        if (m->mtp) copy(c, c->mh, g->res, (size_t)hcd);
         void *a[] = {&c->G};
         kick(c, c->k_finite, (size_t)hcd, a, 1);
     }
@@ -1331,7 +1528,16 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
         layers(c);
         { void *a[] = {&c->G}; kick(c, c->k_finite, (size_t)hcd, a, 1); }
         if (w0 < n) { c->so = (cu_ptr)w0 * c->slab; c->nb = n - w0; head(c); }
-        c->nb = 0; c->so = 0;
+        c->so = 0;
+        if (m->mtp) {   /* the MTP block's caches at indices q - 1 for the pass's positions q: pairs (trunk streams at q - 1, token q); then mh */
+            int back = c->pos > 0, k = n - !back;
+            if (c->mtp_on && k > 0) {
+                c->nb = k;
+                if (mtp_in(c, c->pos - back, c->tok + c->pos + !back)) return c->bad = 1;
+                mtp_block(c, c->pos - back, back, n - 1);
+            } else copy(c, c->mh, g->res + (cu_ptr)(n - 1) * c->slab, (size_t)hcd);
+        }
+        c->nb = 0;
         wait_all();
         mark(c, P_HEAD);
         dtoh(&flag, g->flag, 4);
@@ -1349,6 +1555,127 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
 #endif
     }
     return 0;
+}
+
+void df_card_reset(df_card *c) {
+    if (c->rec_n) dev_zero(c->rec, (size_t)c->rec_n);
+    c->pos = 0; c->bad = 0;
+}
+#ifndef DF_INFERENCE
+void df_card_ffn_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *user) {
+    const df_model *m = c->m;
+    memcpy(c->tap_want, want, sizeof c->tap_want);
+    c->ffn_tap = fn; c->ffn_tap_user = user;
+    if (!c->tap_buf) c->tap_buf = (float *)xalloc((size_t)(m->n_embd + m->n_used * (2 + m->n_ff_exp)), sizeof(float));
+}
+#endif
+
+/* ---- generation with MTP drafts ---- */
+
+int df_card_mtp(df_card *c, int on) {
+    if (!on) { c->mtp_on = 0; return 0; }
+    if (!c->m->mtp) return 1;
+    if (!c->sd) c->sd = room(c, (size_t)DF_MTP_MAX * (size_t)c->rec_n) - c->rec;     /* a snapshot per draft */
+    c->mtp_on = 1;
+    return 0;
+}
+#ifndef DF_INFERENCE
+void df_card_draft(df_card *c, df_draft_fn fn, void *user) { c->draft = fn; c->draft_user = user; }
+#endif
+
+/* L-7: the largest value, the lower id on a tie. */
+static int32_t argmax(const float *lg, int n) {
+    int32_t best = 0;
+    for (int j = 1; j < n; j++) if (lg[j] > lg[best]) best = j;
+    return best;
+}
+/* The logits of slot b into lg; nonzero if one is not finite (L-1). */
+static int logits_of(df_card *c, int b, float *lg) {
+    size_t V = (size_t)c->m->n_vocab;
+    dtoh(lg, c->g.logits + (cu_ptr)b * c->slab, 4 * V);
+    return df_nonfinite(lg, V);
+}
+static int flagged(df_card *c) {
+    int flag = 0;
+    wait_all();
+    dtoh(&flag, c->g.flag, 4);
+    return flag;
+}
+
+/* df_generate on the card, the same bytes (df_model.c). A cycle at position p, y not yet fed: the
+   block at index p - 1 on (mh, y) gives draft 1 and writes the block's caches there for good; each
+   further draft is the block on its own streams and the draft before. Then one pass of the trunk on
+   y and the drafts with a snapshot after each position but the last; the prefix the trunk itself
+   picks is kept, and the state goes back to the snapshot after it. Last, the block's caches at the
+   kept indices p .. p + a - 1, and mh = the trunk's streams at p + a. Cells the drafts wrote past
+   those are written again before anything reads them, as in the CPU pass. */
+int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
+    const df_model *m = c->m; const df_dev *g = &c->g;
+    int E = m->n_embd, hcd = m->hc * E, V = m->n_vocab, nw = hcd + E + 128 + DF_ST_N, done = 0;
+    if (c->bad || n < 0 || D < 0 || D > DF_MTP_MAX || y0 < 0 || y0 >= V || c->pos + n > c->n_ctx) return c->bad = 1;
+    if (D > 0 && (!c->mtp_on || c->last_only || c->n_slot < D + 1)) return c->bad = 1;
+    float *lg = (float *)xalloc((size_t)(D + 1) * (size_t)V, sizeof(float));
+    int32_t y = y0, tok[DF_MTP_MAX + 1];
+    for (int fed = 0; fed < n && !done && !c->bad;) {
+        int p = c->pos, Dc = n - fed - 1 < D ? n - fed - 1 : D, a = 0;
+        if (p == 0 || pass_size(m, p, Dc + 1) < Dc + 1) Dc = 0;     /* no trunk state yet to seed a draft */
+        tok[0] = y;
+        if (!Dc) {
+            if (df_card_step(c, y, lg)) break;
+        } else {
+            c->nb = 0; c->so = 0; c->gmode = 0;
+            for (int d = 1; d <= Dc; d++) {
+                if (mtp_in(c, p + d - 2, tok + d - 1)) { c->bad = 1; break; }
+                mtp_block(c, p + d - 2, d == 1, -1);
+                head_with(c, c->mtp_head_norm, c->mtp_down, c->mtp_up);
+                if (flagged(c) || logits_of(c, 0, lg)) { c->bad = 1; break; }
+                tok[d] = argmax(lg, V);
+#ifndef DF_INFERENCE
+                if (c->draft) tok[d] = c->draft(c->draft_user, p + d, tok[d], lg);
+                if (tok[d] < 0 || tok[d] >= V) { c->bad = 1; break; }
+#endif
+            }
+            if (c->bad) break;
+            int T = Dc + 1, bad = 0;
+            cu_ptr res = g->res;
+            void *in[] = {&c->stage, &res, &nw, &T, &c->slab}, *f[] = {&c->G};
+            memcpy(c->tok + p, tok, sizeof(int32_t) * (size_t)T);
+            for (int b = 0; b < T; b++) bad |= host_in(c, p + b, c->host_all + (size_t)b * (size_t)nw, 1);
+            if (bad) { c->bad = 1; break; }
+            htod(c->stage, c->host_all, 4 * (size_t)nw * (size_t)T);
+            fire(c, c->f_in_b, (size_t)nw * (size_t)T, BXW, in);
+            c->nb = T; c->snap_on = 1;
+            layers(c);
+            c->snap_on = 0;
+            kick(c, c->k_finite, (size_t)hcd, f, 1);
+            head(c);
+            c->nb = 0;
+            if (flagged(c)) { c->bad = 1; break; }
+            for (int t = 0; t < T && !bad; t++) bad = logits_of(c, t, lg + (size_t)t * (size_t)V);
+            if (bad) { c->bad = 1; break; }
+            while (a < Dc && tok[a + 1] == argmax(lg + (size_t)a * (size_t)V, V)) a++;
+        }
+        for (int t = 0; t <= a; t++)
+            if (fn && fn(user, p + t, lg + (size_t)t * (size_t)V)) { a = t; done = 1; break; }
+        if (Dc) {
+            if (a < Dc && c->rec_n) restore(c, a);
+            if (a > 0) {
+                c->nb = a;
+                if (mtp_in(c, p, tok + 1)) { c->bad = 1; break; }
+                mtp_block(c, p, 0, a);
+                c->nb = 0;
+            } else copy(c, c->mh, g->res, (size_t)hcd);
+            if (flagged(c)) { c->bad = 1; break; }
+            c->pos = p + a + 1;
+        }
+        y = argmax(lg + (size_t)a * (size_t)V, V);
+        fed += a + 1;
+        if (st) { st->passes++; st->drafted += Dc; st->accepted += a; }
+    }
+    c->nb = 0; c->snap_on = 0;
+    if (next) *next = y;
+    free(lg);
+    return c->bad;
 }
 
 #ifndef DF_INFERENCE

@@ -103,6 +103,19 @@ static void q4k_exact(const uint8_t *w, int n_in, int n_out, const df_act *a, fl
 int df_int_block(int type, const uint8_t *blk, const int8_t *q, const int32_t *sub, int32_t s32[8], int32_t m32[8], float *d, float *dmin) {
     *dmin = 0.0f;
     for (int j = 0; j < 8; j++) m32[j] = 0;
+    if (type == 1001 || type == 1002) {   /* edition 3: s = ls * sum(w * q), w = t or 3 t_hi + t_lo; |s| <= 2,064,512 */
+        *d = df_half_to_f32(rd16(blk));
+        for (int ib = 0; ib < 8; ib++) {
+            int32_t s = 0;
+            for (int r = 0; r < 32; r++) {
+                int j = 32 * ib + r, v = df_pt5_trit(blk[12 + j / 5], j % 5);
+                if (type == 1002) v += 3 * df_pt5_trit(blk[64 + j / 5], j % 5);
+                s += v * q[j];
+            }
+            s32[ib] = (int8_t)blk[4 + ib] * s;
+        }
+        return 0;
+    }
     if (type == 23) {
         const uint8_t *qs = blk + 8;
         *d = df_half_to_f32(rd16(blk));

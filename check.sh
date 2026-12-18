@@ -1,9 +1,11 @@
 #!/bin/sh
 # One command: build with the local C compiler, run, and compare with the pinned digests (DIGESTS).
-#   1. the 11 kernels on the fixtures                                  (seconds, any machine)
-#   2. the forward pass on the small synthetic model                   (needs tiny.gguf, see below)
+#   1. the 11 kernels on the fixtures, and the 4 of edition 3          (seconds, any machine)
+#   2. the forward pass on the small synthetic model                   (needs tiny.gguf, see below),
+#      the same with edition 3 experts and n-gram table (fixtures/tiny_gt*.gguf), and the L-8b refusals
 #   3. the same on this machine's NVIDIA card, from the committed PTX  (when the driver library is present)
-#   4. the real model, when its two files are given: the tokenizer, the CPU, then the card
+#   4. the real model, when its two files are given: the tokenizer, the CPU, then the card; the stock pair
+#      (model_file, table_file) or the GT1 pair (gt_model_file, gt_table_file), each with its own logits pin
 # usage: sh check.sh [MODEL.gguf TABLE.gguf_file]
 # Environment: CC (compiler), OUT (work directory, default a temporary one), THREADS (default: all),
 #   TINY (another path for the small model fixtures/tiny.gguf; when neither exists tools/make_tiny.py writes it,
@@ -75,6 +77,22 @@ if [ "$card" = 1 ] && [ "$card_be" = metal ]; then
 fi
 [ $kern_ok = 1 ] && note PASS "11 kernels equal the pinned digests ($kern_list)"
 
+# ---- 1b. edition 3 kernels (L-2b, L-5b): H_64, the block decoders, the exact products ----
+gt_ok=1
+for b in ref $be; do
+    [ "$b" = ref ] && { f=""; e=""; } || { f=$fl; e=$extra; }
+    [ "$b" = ref ] || [ -n "$extra" ] || continue
+    $cc $base $f $core "$here/src/m1gt.c" $e -lm -o "$out/m1gt-$b"
+    "$out/m1gt-$b" $b | sed 1d > "$out/m1gt-$b.txt"
+    while read -r k d; do
+        [ "$d" = "$(pin "$k")" ] || { note FAIL "edition 3 kernel $k ($b) gave $d, pinned $(pin "$k")"; gt_ok=0; }
+    done < "$out/m1gt-$b.txt"
+    [ "$(wc -l < "$out/m1gt-$b.txt")" -eq 4 ] || { note FAIL "backend $b printed $(wc -l < "$out/m1gt-$b.txt") edition 3 digests, not 4"; gt_ok=0; }
+    cp "$out/m1gt-$b.txt" "$out/gtkernels.txt"
+done
+cat "$out/gtkernels.txt" >> "$out/kernels.txt"
+[ $gt_ok = 1 ] && note PASS "4 edition 3 kernels equal the pinned digests ($kern_list)"
+
 # IDs 999 and 998 cannot stop generation because the tiny model has only 512 tokens.
 check_ask() {
     "$out/generate" "$1" 5 8 999 998 "$tiny" < "$out/start.ids" > "$out/got.ids" &&
@@ -84,6 +102,14 @@ check_ask() {
     "$out/generate" "$1" 5 8 999 "$(cat "$out/first.ids")" "$tiny" < "$out/start.ids" > "$out/got.ids" &&
     cmp -s "$out/got.ids" "$out/first.ids" &&
     note PASS "greedy IDs, one-token limit and stop token ($2)" || note FAIL "greedy generation ($2)"
+    # PROMPT_COUNT 0: the prompt, its first 3 IDs, the prompt again, on one model load; each line as if alone
+    head -3 "$out/start.ids" > "$out/start3.ids"
+    { tr '\n' ' ' < "$out/start.ids"; echo; tr '\n' ' ' < "$out/start3.ids"; echo; tr '\n' ' ' < "$out/start.ids"; echo; } > "$out/many.ids"
+    "$out/generate" "$1" 3 8 999 998 "$tiny" < "$out/start3.ids" > "$out/got3.ids" &&
+    { for f in want got3 want; do tr '\n' ' ' < "$out/$f.ids" | sed 's/ $//'; echo; done; } > "$out/many.want" &&
+    "$out/generate" "$1" 0 8 999 998 "$tiny" < "$out/many.ids" > "$out/many.got" 2> /dev/null &&
+    cmp -s "$out/many.got" "$out/many.want" &&
+    note PASS "three prompts on one load, each answered as if alone ($2)" || note FAIL "prompts on one load ($2)"
 }
 
 # ---- 2. synthetic model ----
@@ -123,10 +149,108 @@ else
     note SKIP "synthetic model: no tiny.gguf (take it from the release, or install numpy and gguf for python3)"
 fi
 
+# ---- 2b. edition 3 synthetic model: tiny_gt.gguf (and tiny_gt_e2.gguf, tiny_gt_e4.gguf) in front of tiny.gguf ----
+gt_logits=""; gt_e2_logits=""; gt_e4_logits=""; gt_refused=0
+gtf=$here/fixtures/tiny_gt.gguf; gte=$here/fixtures/tiny_gt_e2.gguf; gt4=$here/fixtures/tiny_gt_e4.gguf
+if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ]; then
+    if [ "$(sum "$gtf")" != "$(pin tiny_gt_file)" ] || [ "$(sum "$gte")" != "$(pin tiny_gt_e2_file)" ] || [ "$(sum "$gt4")" != "$(pin tiny_gt_e4_file)" ]; then
+        note FAIL "edition 3 synthetic model: fixtures/tiny_gt*.gguf are not the pinned files"
+    else
+        ok=1
+        for b in ref $be; do
+            [ "$b" = ref ] || [ -n "$extra" ] || continue
+            d=$("$out/m2" --backend $b --threads 1 --ids "$here/fixtures/tiny.ids" "$gtf" "$tiny" | awk '/^logits digest/ {print $3}')
+            [ "$d" = "$(pin tiny_gt_logits)" ] || { note FAIL "edition 3 synthetic model ($b) gave $d, pinned $(pin tiny_gt_logits)"; ok=0; }
+            gt_logits=$d
+        done
+        d=$("$out/m2" --backend $be --threads $threads --prefill --ids "$here/fixtures/tiny.ids" "$gtf" "$tiny" | awk '/^logits digest/ {print $3}')
+        [ "$d" = "$(pin tiny_gt_logits)" ] || { note FAIL "edition 3 synthetic model, prompt fed layer by layer, gave $d"; ok=0; }
+        gt_e2_logits=$("$out/m2" --backend $be --threads $threads --ids "$here/fixtures/tiny.ids" "$gte" "$gtf" "$tiny" | awk '/^logits digest/ {print $3}')
+        [ "$gt_e2_logits" = "$(pin tiny_gt_e2_logits)" ] || { note FAIL "edition 3 synthetic model, GT2_E128 table, gave $gt_e2_logits"; ok=0; }
+        gt_e4_logits=$("$out/m2" --backend $be --threads $threads --ids "$here/fixtures/tiny.ids" "$gt4" "$gtf" "$tiny" | awk '/^logits digest/ {print $3}')
+        [ "$gt_e4_logits" = "$(pin tiny_gt_e4_logits)" ] || { note FAIL "edition 3 synthetic model, GT4_E128 table, gave $gt_e4_logits"; ok=0; }
+        [ $ok = 1 ] && note PASS "edition 3 synthetic model: logits digest $gt_logits (token by token and layer by layer), $gt_e2_logits (GT2_E128 table), $gt_e4_logits (GT4_E128 table)"
+        # L-8b: every case of fixtures/tiny_gt.refuse is a byte patch of tiny_gt.gguf that the loader must refuse, with its reason
+        n_case=0
+        { sed "s#^#tiny_gt.gguf #" "$here/fixtures/tiny_gt.refuse"; sed "s#^#tiny_gt_e4.gguf #" "$here/fixtures/tiny_gt_e4.refuse"; } > "$out/refuse.cases"
+        while read -r rfile name off bytes want; do
+            n_case=$((n_case + 1))
+            cp "$here/fixtures/$rfile" "$out/refuse.gguf"
+            i=0
+            for v in $(echo "$bytes" | tr ',' ' '); do
+                printf "\\$(printf '%03o' "$v")" | dd of="$out/refuse.gguf" bs=1 seek=$((off + i)) conv=notrunc 2>/dev/null
+                i=$((i + 1))
+            done
+            rest=$tiny; [ "$rfile" = tiny_gt.gguf ] || rest="$gtf $tiny"      # a table file goes in front of the experts
+            if "$out/m2" --backend ref --threads 1 --ids "$here/fixtures/tiny.ids" "$out/refuse.gguf" $rest > /dev/null 2> "$out/refuse.err"; then
+                note FAIL "edition 3 refusal $name: the loader accepted the file"
+            elif grep -Fq "$want" "$out/refuse.err"; then gt_refused=$((gt_refused + 1))
+            else note FAIL "edition 3 refusal $name: $(head -1 "$out/refuse.err"), not '$want'"; fi
+        done < "$out/refuse.cases"
+        [ "$(sum "$here/fixtures/tiny_gt.refuse")" = "$(pin tiny_gt_refuse)" ] || note FAIL "fixtures/tiny_gt.refuse is not the pinned file"
+        [ "$(sum "$here/fixtures/tiny_gt_e4.refuse")" = "$(pin tiny_gt_e4_refuse)" ] || note FAIL "fixtures/tiny_gt_e4.refuse is not the pinned file"
+        [ $gt_refused = $n_case ] && note PASS "edition 3 refusals: $gt_refused of $n_case patched files refused with their reason"
+    fi
+fi
+
+# ---- 2c. MTP synthetic model: tiny_mtp.gguf (layer 8 = the MTP block) in front of tiny.gguf ----
+# 20 prompt ids and 40 greedy tokens. df_generate with the block's own drafts, and with drafts that are
+# the greedy tokens with every fifth one wrong (--oracle: each pass keeps 0 .. D drafts and rolls back
+# the rest), must give the tokens and the logits of plain steps. The drafts' logits (draft digest) of two
+# runs are kept for the card.
+mtp_logits=""; mtp_d3=""; mtp_d3o=""
+mtpf=$here/fixtures/tiny_mtp.gguf
+if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ]; then
+    if [ "$(sum "$mtpf")" != "$(pin tiny_mtp_file)" ]; then
+        note FAIL "MTP synthetic model: fixtures/tiny_mtp.gguf is not the pinned file"
+    else
+        ok=1
+        awk '{for (i = 1; i <= NF; i++) {print $i; if (++n == 20) exit}}' "$here/fixtures/tiny.ids" > "$out/mtp.ids"
+        "$out/m2" --backend $be --ids "$out/mtp.ids" --greedy 40 "$mtpf" "$tiny" > "$out/mtp-plain.log"
+        mtp_logits=$(awk '/^logits digest/ {print $3}' "$out/mtp-plain.log")
+        [ "$mtp_logits" = "$(pin tiny_mtp_logits)" ] || { note FAIL "MTP synthetic model, plain steps, gave $mtp_logits, pinned $(pin tiny_mtp_logits)"; ok=0; }
+        awk '/^pos / {print $7}' "$out/mtp-plain.log" > "$out/mtp-oracle.ids"
+        for run in "--mtp 3" "--mtp 1 --oracle $out/mtp-oracle.ids" "--mtp 3 --oracle $out/mtp-oracle.ids" "--mtp 7 --oracle $out/mtp-oracle.ids --prefill" "--mtp 3 --oracle $out/mtp-oracle.ids --backend ref --threads $threads"; do
+            "$out/m2" --backend $be --ids "$out/mtp.ids" --greedy 40 $run "$mtpf" "$tiny" > "$out/mtp-run.log"
+            d=$(awk '/^logits digest/ {print $3}' "$out/mtp-run.log")
+            [ "$d" = "$mtp_logits" ] || { note FAIL "MTP synthetic model, $run, gave $d"; ok=0; }
+            case "$run" in
+                "--mtp 3") mtp_d3=$(awk '/^draft digest/ {print $3}' "$out/mtp-run.log") ;;
+                "--mtp 3 --oracle $out/mtp-oracle.ids") mtp_d3o=$(awk '/^draft digest/ {print $3}' "$out/mtp-run.log") ;;
+            esac
+        done
+        [ $ok = 1 ] && note PASS "MTP synthetic model: logits digest $mtp_logits, plain steps and df_generate with drafts (D 1, 3, 7; kept and rolled back)"
+    fi
+fi
+
+# ---- 2d. converter: gtcal table (C) writes the n-gram table bytes of tools/quant_gt.py table (numpy) ----
+# A seeded Q8_0 table of 20,000 rows of 128 (one all-zero row), converted to GT1, GT2 and GT4_E128 both ways.
+if python3 -c "import numpy" 2>/dev/null; then
+    $cc $base $fl $omp "$here/src/gtcal.c" $fwd $extra -lm -o "$out/gtcal-cpu"
+    python3 -c 'import sys, numpy as np; sys.path.insert(0, sys.argv[1]); import gguf_lite as G
+r = np.random.default_rng(1); x = r.standard_normal((20000, 4, 32)) * np.exp(r.normal(-4, 1.5, (20000, 4, 1))); x[0] = 0
+d = (np.abs(x).max(-1, keepdims=True) / 127).astype(np.float16); df = d.astype(np.float32)
+q = np.clip(np.rint(np.where(df > 0, x / np.where(df > 0, df, 1), 0)), -127, 127).astype(np.int8)
+G.Writer(sys.argv[2], 64).tensor("per_layer_token_embd.weight", [128, 20000], 8, np.concatenate([d.view(np.uint8), q.view(np.uint8)], -1).tobytes()).close()' \
+        "$here/tools" "$out/q8-table.gguf"
+    ok=1
+    for t in 1003 1004 1005; do
+        python3 "$here/tools/quant_gt.py" table --type $t --threads 2 --model /dev/null --source-sha256 0 \
+            --table "$out/q8-table.gguf" --out "$out/table-py.$t" > "$out/table-py.$t.log" 2>&1 &&
+        python3 "$here/tools/quant_gt.py" table --type $t --threads 2 --gtcal "$out/gtcal-cpu" --model /dev/null --source-sha256 0 \
+            --table "$out/q8-table.gguf" --out "$out/table-c.$t" > "$out/table-c.$t.log" 2>&1 &&
+        cmp -s "$out/table-py.$t" "$out/table-c.$t" || ok=0
+    done
+    [ $ok = 1 ] && note PASS "converter: gtcal table writes the bytes of quant_gt.py table (GT1, GT2 and GT4_E128, 20,000 rows)" ||
+        note FAIL "converter: gtcal table and quant_gt.py table differ (see $out/table-*.log)"
+else
+    note SKIP "converter: no numpy for python3"
+fi
+
 # ---- 3. card ----
 ptx=$here/ptx/df_fwd.ptx; metal=$here/src/df_metal.metal
 ptx_sha=$(sum "$ptx"); ptx80_sha=$(sum "$here/ptx/df_fwd80.ptx"); metal_sha=$(sum "$metal")
-device=""; card_logits=""; card_root=""; tensor=""; prefill_root=""; mod_arg=""; mod_sha=""; mod_file=""
+device=""; card_logits=""; card_root=""; tensor=""; prefill_root=""; mod_arg=""; mod_sha=""; mod_file=""; card_gt=""; card_mtp=""
 [ "$ptx_sha" = "$(pin ptx_fwd)" ] || note FAIL "ptx/df_fwd.ptx is $ptx_sha, pinned $(pin ptx_fwd)"
 [ "$ptx80_sha" = "$(pin ptx_fwd80)" ] || note FAIL "ptx/df_fwd80.ptx is $ptx80_sha, pinned $(pin ptx_fwd80)"
 [ "$metal_sha" = "$(pin metal_fwd)" ] || note FAIL "src/df_metal.metal is $metal_sha, pinned $(pin metal_fwd)"
@@ -137,6 +261,31 @@ check_card() {
         grep -q "^check: the card's bytes equal the CPU's" "$log" &&
         [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$(pin tiny_logits)" ] &&
         [ "$(awk '/^grid root/ {print $3}' "$log")" = "$(pin tiny_root)" ]
+}
+# edition 3: tiny_gt.gguf in front of tiny.gguf, every layer and the logits against the CPU
+check_card_gt() {
+    log=$1; shift
+    "$out/m3" $mod_arg "$mod_file" --ids "$here/fixtures/tiny.ids" --grid --check ref "$@" "$gtf" "$tiny" > "$log" 2>&1 &&
+        grep -Fq ", ptx $mod_sha" "$log" &&
+        grep -q "^check: the card's bytes equal the CPU's" "$log" &&
+        [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$(pin tiny_gt_logits)" ] &&
+        [ "$(awk '/^grid root/ {print $3}' "$log")" = "$(pin tiny_gt_root)" ]
+}
+# MTP (CUDA and Metal): tiny_mtp.gguf in front of tiny.gguf, 40 greedy tokens; the logits must be those of plain steps
+# and the drafts' logits those of the CPU's run with the same flags (arguments: log, the CPU's draft digest, flags)
+check_card_mtp() {
+    log=$1; want=$2; shift 2
+    "$out/m3" $mod_arg "$mod_file" --ids "$out/mtp.ids" --greedy 40 "$@" "$mtpf" "$tiny" > "$log" 2>&1 &&
+        grep -Fq ", ptx $mod_sha" "$log" &&
+        [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$mtp_logits" ] &&
+        [ -n "$want" ] && [ "$(awk '/^draft digest/ {print $3}' "$log")" = "$want" ]
+}
+# converter taps (CUDA): gtcal tap-card's records equal gtcal tap's, 9 sequences of 32 tokens (arguments: log, layers, batch, files)
+check_card_taps() {
+    log=$1; layers=$2; batch=$3; shift 3
+    "$out/gtcal" tap "$layers" 32 1 "$here/fixtures/tiny.ids" "$@" > "$out/taps-cpu.bin" 2> "$log" &&
+        "$out/gtcal" tap-card "$layers" 32 "$batch" "$here/fixtures/tiny.ids" "$ptx" "$@" > "$out/taps-card.bin" 2>> "$log" &&
+        cmp "$out/taps-cpu.bin" "$out/taps-card.bin" >> "$log" 2>&1
 }
 if [ "$card" = 1 ] && [ -z "$card_be" ]; then
     note FAIL "CARD=1 and no supported GPU (NVIDIA CUDA or Apple Metal) on this machine"
@@ -170,6 +319,32 @@ elif [ "$card" = 1 ]; then
         else
             tail -5 "$out/card-prefill.log"; note FAIL "card: synthetic prefill differs (log: $out/card-prefill.log)"
         fi
+        if check_card_gt "$out/card-gt.log" && check_card_gt "$out/card-gt-prefill.log" --prefill --batch 33; then
+            card_gt=$(awk '/^logits digest/ {print $3}' "$out/card-gt.log")
+            note PASS "card: edition 3 synthetic model matches the CPU at every layer and in the logits, step and prefill ($card_gt)"
+        else
+            note FAIL "card: edition 3 synthetic model differs (logs: $out/card-gt.log, $out/card-gt-prefill.log)"
+        fi
+        if [ -n "$mtp_logits" ]; then
+            if check_card_mtp "$out/card-mtp.log" "$mtp_d3" --mtp 3 &&
+               check_card_mtp "$out/card-mtp-oracle.log" "$mtp_d3o" --mtp 3 --oracle "$out/mtp-oracle.ids" --prefill --batch 7 --grid --check ref &&
+               grep -q "^check: the card's bytes equal the CPU's" "$out/card-mtp-oracle.log"; then
+                card_mtp=$mtp_logits
+                note PASS "card: MTP synthetic model, the drafts' logits and the tokens equal the CPU's (D 3: the block's drafts; drafts kept and rolled back, prefill)"
+            else
+                note FAIL "card: MTP synthetic model differs (logs: $out/card-mtp.log, $out/card-mtp-oracle.log)"
+            fi
+        fi
+        if [ "$card_be" = cuda ]; then
+            $cc $base $fl $omp -DDF_CUDA "$here/src/gtcal.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/gtcal"
+            if check_card_taps "$out/card-taps.log" 0,3,5 7 "$tiny" &&
+               check_card_taps "$out/card-taps-gt.log" 1,2,7 32 "$gtf" "$tiny" &&
+               { [ -z "$mtp_logits" ] || check_card_taps "$out/card-taps-mtp.log" 8 7 "$mtpf" "$tiny"; }; then
+                note PASS "card: converter taps (gtcal tap-card) equal the CPU's, edition 2, edition 3 and the MTP block"
+            else
+                note FAIL "card: converter taps differ (logs: $out/card-taps*.log)"
+            fi
+        fi
     else
         note SKIP "card: synthetic model not run (no tiny.gguf)"
     fi
@@ -180,10 +355,13 @@ fi
 # ---- 4. real model ----
 model_sha=""; table_sha=""; model_logits=""; model_card=""; tok_ids=""; tok_bytes=""
 if [ $# -ge 2 ]; then
-    echo "hashing $1 and $2 (about 42 GB; minutes)"
-    model_sha=$(sum "$1"); table_sha=$(sum "$2")
-    if [ "$model_sha" != "$(pin model_file)" ] || [ "$table_sha" != "$(pin table_file)" ]; then
-        note FAIL "model files are not the pinned ones: $model_sha, $table_sha"
+    echo "hashing $1 and $2 (27 to 42 GB; minutes)"
+    model_sha=$(sum "$1"); table_sha=$(sum "$2"); want=""
+    if [ "$model_sha" = "$(pin model_file)" ] && [ "$table_sha" = "$(pin table_file)" ]; then want=model_logits
+    elif [ "$model_sha" = "$(pin gt_model_file)" ] && [ "$table_sha" = "$(pin gt_table_file)" ]; then want=gt_model_logits
+    fi
+    if [ -z "$want" ]; then
+        note FAIL "model files are not a pinned pair: $model_sha, $table_sha"
     else
         # text in: the ids of every case of fixtures/tok.cases (control tokens off, then on), and the bytes of every token
         build_tok
@@ -199,18 +377,18 @@ if [ $# -ge 2 ]; then
         [ "$ask_ids" = "$(cat "$here/fixtures/ask.ids")" ] && note PASS "chat layout: the pinned question gives the pinned $(wc -w < "$here/fixtures/ask.ids" | tr -d ' ') prompt ids" ||
             note FAIL "chat layout: ask.sh -p gave '$ask_ids'"
         model_logits=$("$out/m2" --backend $be --threads $threads --ids "$here/fixtures/model.ids" --greedy 27 "$1" "$2" | tee "$out/model-cpu.log" | awk '/^logits digest/ {print $3}')
-        if [ -z "$(pin model_logits)" ]; then note SKIP "real model on the CPU ($be): no pinned edition 2 digest yet; this run gave $model_logits"
-        elif [ "$model_logits" = "$(pin model_logits)" ]; then note PASS "real model on the CPU ($be): logits digest $model_logits"
-        else note FAIL "real model on the CPU gave $model_logits, pinned $(pin model_logits)"; fi
+        if [ -z "$(pin $want)" ]; then note SKIP "real model on the CPU ($be): no pinned edition 2 digest yet; this run gave $model_logits"
+        elif [ "$model_logits" = "$(pin $want)" ]; then note PASS "real model on the CPU ($be): logits digest $model_logits"
+        else note FAIL "real model on the CPU gave $model_logits, pinned $(pin $want)"; fi
         if [ "$card" = 1 ] && [ -n "$card_be" ]; then
             "$out/m3" $mod_arg "$mod_file" --ids "$here/fixtures/model.ids" --prefill --batch 33 --greedy 27 "$1" "$2" > "$out/model-card.log" 2>&1 ||
                 note FAIL "real model on the card failed (log: $out/model-card.log)"
             model_card=$(awk '/^logits digest/ {print $3}' "$out/model-card.log")
             [ -n "$device" ] || device=$(awk '/^device / {sub(/^device /, ""); sub(/, ptx .*/, ""); print; exit}' "$out/model-card.log" | tr -d '"\\')
-            if [ -n "$model_card" ] && [ "$model_card" = "$model_logits" ] && [ -z "$(pin model_logits)" ]; then
+            if [ -n "$model_card" ] && [ "$model_card" = "$model_logits" ] && [ -z "$(pin $want)" ]; then
                 note SKIP "real model on the card ($device): equal to this machine's CPU ($model_card), no pinned edition 2 digest yet; $(grep '^card time' "$out/model-card.log")"
-            elif [ -n "$model_card" ] && [ "$model_card" = "$(pin model_logits)" ]; then note PASS "real model on the card ($device): logits digest $model_card; $(grep '^card time' "$out/model-card.log")"
-            else tail -5 "$out/model-card.log"; note FAIL "real model on the card gave $model_card; the CPU gave $model_logits, pinned $(pin model_logits)"; fi
+            elif [ -n "$model_card" ] && [ "$model_card" = "$(pin $want)" ]; then note PASS "real model on the card ($device): logits digest $model_card; $(grep '^card time' "$out/model-card.log")"
+            else tail -5 "$out/model-card.log"; note FAIL "real model on the card gave $model_card; the CPU gave $model_logits, pinned $(pin $want)"; fi
         fi
     fi
 elif [ $# -eq 1 ]; then
@@ -225,7 +403,9 @@ commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/
     printf ' "machine": {"os": "%s", "arch": "%s", "compiler": "%s", "backend": "%s", "threads": %s},\n' "$os" "$arch" "$ccv" "$be" "$threads"
     printf ' "kernels": {'; awk '{printf "%s\"%s\": \"%s\"", (NR > 1 ? ", " : ""), $1, $2}' "$out/kernels.txt"; printf '},\n'
     printf ' "synthetic": {"file_sha256": "%s", "logits": "%s"},\n' "$tiny_sha" "$tiny_logits"
-    printf ' "card": {"device": "%s", "backend": "%s", "ptx_sha256": "%s", "ptx80_sha256": "%s", "metal_sha256": "%s", "tensor_module": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "prefill_grid_root": "%s", "model_logits": "%s"},\n' "$device" "$card_be" "$ptx_sha" "$ptx80_sha" "$metal_sha" "$tensor" "$card_logits" "$card_root" "$prefill_root" "$model_card"
+    printf ' "edition3": {"synthetic_logits": "%s", "synthetic_e2_logits": "%s", "synthetic_e4_logits": "%s", "refusals": %s},\n' "$gt_logits" "$gt_e2_logits" "$gt_e4_logits" "$gt_refused"
+    printf ' "mtp": {"synthetic_logits": "%s"},\n' "$mtp_logits"
+    printf ' "card": {"device": "%s", "backend": "%s", "ptx_sha256": "%s", "ptx80_sha256": "%s", "metal_sha256": "%s", "tensor_module": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "prefill_grid_root": "%s", "synthetic_gt_logits": "%s", "synthetic_mtp_logits": "%s", "model_logits": "%s"},\n' "$device" "$card_be" "$ptx_sha" "$ptx80_sha" "$metal_sha" "$tensor" "$card_logits" "$card_root" "$prefill_root" "$card_gt" "$card_mtp" "$model_card"
     printf ' "tokenizer": {"cases_sha256": "%s", "ids": "%s", "bytes": "%s"},\n' "$(pin tok_cases)" "$tok_ids" "$tok_bytes"
     printf ' "model": {"file_sha256": "%s", "table_sha256": "%s", "logits": "%s"}\n}\n' "$model_sha" "$table_sha" "$model_logits"
 } > "$out/receipt.json"

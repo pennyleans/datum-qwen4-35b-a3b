@@ -1,0 +1,623 @@
+[
+{
+"repo": "python/cpython",
+"commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+"license": "PSF-2.0",
+"category": "code",
+"extract": "text",
+"files": [
+{
+"path": "Lib/shlex.py",
+"bytes": 13353,
+"sha256": "f927227de5ba5b1b2bdd75e3d9c8cb72b602b3bba3cc8edbf8fb554de0dc1fd7"
+},
+{
+"path": "Lib/fnmatch.py",
+"bytes": 6180,
+"sha256": "95391dac2ce9f60084d65eba2f4b9d9735e28136d55b684e1fde7d6342555963"
+},
+{
+"path": "Lib/pprint.py",
+"bytes": 24158,
+"sha256": "1585c8d74d7f485590db2af46680ae0a73737ca9fb66022b2bcbbc4c4925e203"
+},
+{
+"path": "Lib/colorsys.py",
+"bytes": 4062,
+"sha256": "65e3dfbf7bad61d4d7d7731a69dd7e75a347fd350d91327a51010a94e6fd2f1d"
+},
+{
+"path": "Lib/calendar.py",
+"bytes": 26077,
+"sha256": "519c59b7a52e45f9c8056ed8cc8cede5be4bfa16d2179c1db1b01688ac1935b3"
+},
+{
+"path": "Lib/ipaddress.py",
+"bytes": 81134,
+"sha256": "fd268e3a43df6f428868b3c4c865f510380b49058a796bcc30763788e0a74686"
+},
+{
+"path": "Lib/sched.py",
+"bytes": 6351,
+"sha256": "56588f00a68ef953014f41baf36e0dbb7ed7793f8aa883ebcb1a8bd3787c06a6"
+},
+{
+"path": "Lib/queue.py",
+"bytes": 13481,
+"sha256": "15d3d5e1acaa7cb3a2f836ff2c9001f6a9272107e73b9c6f4e71fee62cb654a1"
+},
+{
+"path": "Lib/glob.py",
+"bytes": 19720,
+"sha256": "3399f242a9bfb4e0b2b8bbbcdc0231487e453a861f4a4ca109c2a560e05698e8"
+},
+{
+"path": "Lib/csv.py",
+"bytes": 19178,
+"sha256": "bd242c88ac4fd905cc64121e6fc9714c32b9e6031f52a03296aa8d28b32903df"
+},
+{
+"path": "Lib/base64.py",
+"bytes": 21630,
+"sha256": "274592a15ae8fbe6c7136537b649e129898036ee19fa84efac83803a42de22c4"
+}
+]
+},
+{
+"repo": "lua/lua",
+"commit": "1ab3208a1fceb12fca8f24ba57d6e13c5bff15e3",
+"license": "MIT",
+"category": "code",
+"extract": "text",
+"files": [
+{
+"path": "lstring.c",
+"bytes": 7580,
+"sha256": "b6162f3a65735a902911ffafcafe1db0994c3b0df441581dcbb04dca6bc0b71d"
+},
+{
+"path": "ltm.c",
+"bytes": 8268,
+"sha256": "7cbe645ed7e1161d31eb32ea467d8220b592c0acfa6107f0194487f0ddbf954b"
+},
+{
+"path": "ltablib.c",
+"bytes": 13227,
+"sha256": "3d430a6f9cde66d0b791444c6164e7559ccf62b7cdc3a6325882408c6806e26c"
+},
+{
+"path": "lmathlib.c",
+"bytes": 19616,
+"sha256": "da5c7d74cffce22f0a9eb468e6e7e80b543ea6bec5c21aefb8cf285a3556722a"
+},
+{
+"path": "lbaselib.c",
+"bytes": 15478,
+"sha256": "5dc9a64468c1ac31e59066c7d3597eeb8ea4ac8fc19a257a74c431624300b487"
+},
+{
+"path": "lauxlib.c",
+"bytes": 33543,
+"sha256": "50ef12f21926fa3b80d1e9e611c5e4669012efe792b5a3515fd5a7ee1cc796e3"
+},
+{
+"path": "ldebug.c",
+"bytes": 29338,
+"sha256": "a7e5abf6aadacbbe45e1d31f9ab3bae5cd9a4390086e18f3396dadca50658254"
+},
+{
+"path": "lfunc.c",
+"bytes": 8423,
+"sha256": "38809428b76fafa79db9f65b7248cc0c02c9b696e7410fc4ab1699940768f1b2"
+},
+{
+"path": "lstate.c",
+"bytes": 11387,
+"sha256": "d7c9380de9388dcbafff6139b1bf1020eb99e3a62f41508a0c2cbe02e301ab44"
+},
+{
+"path": "lundump.c",
+"bytes": 7976,
+"sha256": "7f7b078026e162161d402feba73a69cbe66a98558ec0745a445a595f42eac688"
+},
+{
+"path": "ldump.c",
+"bytes": 4879,
+"sha256": "3c05402c5e282e06c2218f2469b1f38e1b84c783b9387aec7740c60b287d82c9"
+},
+{
+"path": "lutf8lib.c",
+"bytes": 8148,
+"sha256": "ed24c3faa8abda78ee6df53f011475ab9565a2e3ace64e714bd412c90160742c"
+},
+{
+"path": "lcorolib.c",
+"bytes": 4856,
+"sha256": "5408ccec737678d045d421f84a56e1ce03192a42c55440ffef07bec356aaec89"
+},
+{
+"path": "loslib.c",
+"bytes": 11825,
+"sha256": "474f2a3ee7ca8083e4552177da426ea159be82b4b34f3bd2151239810b57bb0e"
+}
+]
+},
+{
+"repo": "DaveGamble/cJSON",
+"commit": "acc76239bee01d8e9c858ae2cab296704e52d916",
+"license": "MIT",
+"category": "code",
+"extract": "text",
+"files": [
+{
+"path": "test.c",
+"bytes": 7711,
+"sha256": "9073e70d626d83f202768c3a486aa5496ac33277b7f265fdba200888fc93941e"
+},
+{
+"path": "tests/parse_examples.c",
+"bytes": 8699,
+"sha256": "e1d1e69d69377eb01050cc85f4f10218cd7c0cef9e63418c21c39abced5dc373"
+},
+{
+"path": "tests/print_number.c",
+"bytes": 4447,
+"sha256": "e548a3d5010c5325a451148af05b7ab7b663800e06914cd0547b0e6b1308cd38"
+},
+{
+"path": "tests/parse_string.c",
+"bytes": 4679,
+"sha256": "d665ea70b7cb94eb2e370268355bbdb9ab19a7d7e8a4f66c761d36dd134773d1"
+},
+{
+"path": "tests/misc_tests.c",
+"bytes": 29805,
+"sha256": "abd9769b0f6a1e5606d9f5fce2ffefe42042756efeb343112b0f996f04f5afdb"
+},
+{
+"path": "tests/cjson_add.c",
+"bytes": 12775,
+"sha256": "99eb90e198cb8e3ff2d55d4269add9145f2b79869dfe5f17285e1b998f61d518"
+},
+{
+"path": "tests/compare_tests.c",
+"bytes": 8588,
+"sha256": "c7d38712a8346763b40e836d9a1c6519e3e2c3ee1510c7493597308594ca1198"
+},
+{
+"path": "tests/parse_value.c",
+"bytes": 3302,
+"sha256": "7c675a2840915d5bda6cb70bf8ea793ae2969c83a6450c21acaa45470d854c8d"
+},
+{
+"path": "tests/print_string.c",
+"bytes": 2822,
+"sha256": "0f495b80145aca503ffcdc5ff0d18eff87cc33a06a7e398ce251c56407bfb7cf"
+},
+{
+"path": "tests/parse_number.c",
+"bytes": 3902,
+"sha256": "e395d32ffe49cc4cab7e3bfb414727e13a8881370c653aa3e0402f139a60ebb5"
+}
+]
+},
+{
+"repo": "rust-lang/regex",
+"commit": "9870c06e6c772daaad7ab612faab29130753e41c",
+"license": "MIT OR Apache-2.0",
+"category": "code",
+"extract": "text",
+"files": [
+{
+"path": "regex-automata/src/dfa/dense.rs",
+"bytes": 215120,
+"sha256": "ecce2b872370c2cce051be7c2ca264a94aec749cd1af896fbed7b3b4b80a146e"
+},
+{
+"path": "regex-automata/src/dfa/sparse.rs",
+"bytes": 101876,
+"sha256": "6babcf1536224ea20f742c44fefe5fdbcc598690fa4521d0cd9aefbcd5b03918"
+},
+{
+"path": "regex-automata/src/meta/strategy.rs",
+"bytes": 75716,
+"sha256": "c882c5c261de5fe58bc65251d2d407e4cb483b9b80c2bec5eba958ef90e0072d"
+},
+{
+"path": "regex-automata/src/hybrid/dfa.rs",
+"bytes": 189547,
+"sha256": "a6ed6d3268e4008f88c1469029a84391edfee7851df2912640763e4ba2188635"
+},
+{
+"path": "regex-lite/src/lib.rs",
+"bytes": 36169,
+"sha256": "c65397d4493e2292c3e22e7412a41768d403415de5703ea89e00c71083712108"
+},
+{
+"path": "src/regex/string.rs",
+"bytes": 95396,
+"sha256": "d0f866f56ddd6f81517a4688767751ca9d22da705685305f5514870aa9059ea6"
+},
+{
+"path": "regex-automata/src/util/prefilter/mod.rs",
+"bytes": 26488,
+"sha256": "b171a46c74678c77d659174284819939c656ccb3cc7661246fdeb47a042048f7"
+}
+]
+},
+{
+"repo": "TheAlgorithms/Python",
+"commit": "9059f70e80e3be3c987b9e7c20d63f5053b0d440",
+"license": "MIT",
+"category": "math",
+"extract": "text",
+"files": [
+{
+"path": "linear_algebra/src/lib.py",
+"bytes": 14473,
+"sha256": "004ad6fa1f82805be01c8d37e26aa92fb4f86d9c1e84581020a483a875dea2b0"
+},
+{
+"path": "linear_algebra/gaussian_elimination.py",
+"bytes": 2643,
+"sha256": "b672ddb27c6413fc61aff5a2b138e89f3e40e2ee5595b26f404560e9003dc1bb"
+},
+{
+"path": "linear_algebra/lu_decomposition.py",
+"bytes": 3944,
+"sha256": "6e260d71d747b754a6893be163028a4ca57f60d3b90a4d6ec2ba0b16549004af"
+},
+{
+"path": "linear_algebra/jacobi_iteration_method.py",
+"bytes": 6453,
+"sha256": "73e92c0fdc8786ae9c8692ea7deb6d92d63db8156394b4834c36c6f7b9849785"
+},
+{
+"path": "linear_algebra/src/polynom_for_points.py",
+"bytes": 4647,
+"sha256": "784e41eb5ab5e479570a3e63fe1f6200a1ef29b9c90cf0a3dd49a232571a60c9"
+},
+{
+"path": "linear_algebra/src/power_iteration.py",
+"bytes": 4541,
+"sha256": "ac3ba0cf54d54c6e48a38cd0126009ec8a4bae3fc63aa996e3b0bd8f310596cc"
+},
+{
+"path": "linear_algebra/src/schur_complement.py",
+"bytes": 2831,
+"sha256": "db7eb1516331a30fe5c08ff72f3f11a4fe46f0771c855f9cacd31a565221b401"
+},
+{
+"path": "linear_algebra/src/conjugate_gradient.py",
+"bytes": 5150,
+"sha256": "8b34e4fc0dca72c4b6408a99b2e2e4ba80d4814b2379f689c26307d4ae87fe10"
+},
+{
+"path": "matrix/matrix_class.py",
+"bytes": 11418,
+"sha256": "488352b340e618e59f6210abf56c8dfd0d713adebe77f867706200ea452f8950"
+},
+{
+"path": "matrix/matrix_operation.py",
+"bytes": 6467,
+"sha256": "01066228d8ae29e202a17a68f81fb5f39beb2d993ec6a461a908e339bd029736"
+},
+{
+"path": "matrix/inverse_of_matrix.py",
+"bytes": 6305,
+"sha256": "a093c39b51c3f91bb8bc1a1ec1ac47b91d6ed2187ec3ea5c349117d73212ccf3"
+},
+{
+"path": "matrix/sherman_morrison.py",
+"bytes": 8278,
+"sha256": "fca3b58248349bc2c0066b0b516f608d115ca4fc387e4f1a4ccf759f8eda45af"
+},
+{
+"path": "matrix/count_paths.py",
+"bytes": 2146,
+"sha256": "f86a3453cb02dec79ced16c856f1fa23233c5388a9f09c3bd88f64b6fc564216"
+},
+{
+"path": "matrix/spiral_print.py",
+"bytes": 3571,
+"sha256": "d89d80d219b51b88736a539906e775a59d2ec2d18ec9d1178b4b7f72782e037d"
+},
+{
+"path": "ciphers/rsa_cipher.py",
+"bytes": 4977,
+"sha256": "cf2075321311b56393740c60ea8815fff2f447a870dce94c8d6b3a3dd6c228be"
+},
+{
+"path": "ciphers/affine_cipher.py",
+"bytes": 3457,
+"sha256": "d33fafea38dcb23ffcaf36103c49fce7b957d4f66e55e8a07c418276e85258da"
+},
+{
+"path": "ciphers/elgamal_key_generator.py",
+"bytes": 2168,
+"sha256": "5a89b8ae65f024555fb555253acebdb890ee2e3f5f8e759d61d30b4f57b49ffb"
+},
+{
+"path": "ciphers/diffie_hellman.py",
+"bytes": 12147,
+"sha256": "256cf7b0afb25e3de10cf8585040127fec7f7d1f749a1fded650a4178a3e1fa1"
+},
+{
+"path": "ciphers/hill_cipher.py",
+"bytes": 7333,
+"sha256": "a7c838d826011d8de3587f78745f69119ae0236c005a27a0e13b7da715672191"
+},
+{
+"path": "geometry/geometry.py",
+"bytes": 13819,
+"sha256": "89a4b2c1fd8305dc98e4f166e000dbc3ddbc71338c685526c6e26bd0f876a35b"
+},
+{
+"path": "physics/n_body_simulation.py",
+"bytes": 11787,
+"sha256": "b91bbc978fbbf1939fe0bbe6f9e5e7a51efa27f560aade3dd0d6f700d5fd9636"
+},
+{
+"path": "physics/horizontal_projectile_motion.py",
+"bytes": 4380,
+"sha256": "23381b1116a746dce073753011a50a64aa999d262ea30e48286bdc7078325371"
+},
+{
+"path": "physics/lorentz_transformation_four_vector.py",
+"bytes": 6417,
+"sha256": "9006331cd1aecc926d80abe01bfdfc1e08ae677d3e484cf3d922070df3925ff3"
+}
+]
+},
+{
+"repo": "TheAlgorithms/C-Plus-Plus",
+"commit": "51625c11398caaa4ebcecf14e1f4e49dc1c9088e",
+"license": "MIT",
+"category": "math",
+"extract": "text",
+"files": [
+{
+"path": "numerical_methods/gaussian_elimination.cpp",
+"bytes": 2161,
+"sha256": "83c4e17ee5a6083529b3378fb85083a11b71672d775fa2e81aee22d739dd9fb5"
+},
+{
+"path": "numerical_methods/false_position.cpp",
+"bytes": 3986,
+"sha256": "946bcfe5649d66362c597a8366b858a3098ea0aa9ee1414f830c06dc955343a2"
+},
+{
+"path": "numerical_methods/rungekutta.cpp",
+"bytes": 4088,
+"sha256": "f62952f657a421ec6ba60bbcf9773bca8ae10b5bf2067bd0d94a00b22057f1fc"
+},
+{
+"path": "numerical_methods/brent_method_extrema.cpp",
+"bytes": 5718,
+"sha256": "b1d9f510ddb244ffc2befa57f6244db1e07c208b4a9f556c0398921565895914"
+},
+{
+"path": "numerical_methods/fast_fourier_transform.cpp",
+"bytes": 5223,
+"sha256": "8a08fc34fe8837bc953483be4f40b2012bb9b3613ad5e9b4c327cc1c38c1cae6"
+},
+{
+"path": "numerical_methods/golden_search_extrema.cpp",
+"bytes": 4107,
+"sha256": "6bcc23cb9ccf699a9d156d4e9d67a28bef6e14fcaeb3c1af19efca282536cb7c"
+},
+{
+"path": "numerical_methods/inverse_fast_fourier_transform.cpp",
+"bytes": 4860,
+"sha256": "5679516ee06a48f40de89a6078e582703bd2f554785ee8776226ebf98bf4df50"
+},
+{
+"path": "numerical_methods/ode_forward_euler.cpp",
+"bytes": 6783,
+"sha256": "2d6ac49b6610ba697f3a0b2cd9f8feec0ff5bf39380b8a5f47040a84689e809b"
+},
+{
+"path": "numerical_methods/ode_midpoint_euler.cpp",
+"bytes": 6645,
+"sha256": "bb9bfe6c9e12765936d0aab059190c54310590b6ab88fc691dc9ac7ab1a27630"
+},
+{
+"path": "ciphers/hill_cipher.cpp",
+"bytes": 18887,
+"sha256": "61e168042b407cdf709d4b3db86d5227860a5ea2b0810a1e87f3d752c3782ce2"
+},
+{
+"path": "ciphers/uint128_t.hpp",
+"bytes": 35230,
+"sha256": "8f9a127fdb671cd25613b51d3a05316aae79bc015ab7eec4da1e5d3bc986e2ff"
+},
+{
+"path": "ciphers/uint256_t.hpp",
+"bytes": 33929,
+"sha256": "dc5f7998efe8b8062b739bcc023c056fa1495bb6848c8755c51aafad5c98971c"
+},
+{
+"path": "ciphers/elliptic_curve_key_exchange.cpp",
+"bytes": 11507,
+"sha256": "cd0188990f84fd8e6197c927b279d000395b80ea2a68c11f88d3b839157252af"
+}
+]
+},
+{
+"repo": "sympy/sympy",
+"commit": "b4ce69ad5d40e4e545614b6c76ca9b0be0b98f0b",
+"license": "BSD-3-Clause",
+"category": "math",
+"extract": "text",
+"files": [
+{
+"path": "doc/src/guides/solving/solve-equation-algebraically.md",
+"bytes": 11148,
+"sha256": "5f3fe5e41718de39c6359f6d5b70edeff4705e59ba1b86fdc100ecb38cec84eb"
+},
+{
+"path": "doc/src/guides/solving/solve-ode.md",
+"bytes": 18727,
+"sha256": "61f83d28becd52d9d32fe8ec4f58ca805f27119a1fe3ce1e89a88bbb4a1bd3bb"
+},
+{
+"path": "doc/src/guides/solving/solve-system-of-equations-algebraically.md",
+"bytes": 6330,
+"sha256": "02bb19c60d578b4ea743210c7021a76bfa04d1480e52af81a634c753c525e281"
+},
+{
+"path": "doc/src/guides/solving/solving-guidance.md",
+"bytes": 10720,
+"sha256": "d15dc0ad068bf603e48e1827ce73e2c858433097211991c2c292d1224d699aa4"
+},
+{
+"path": "doc/src/guides/solving/find-roots-polynomial.md",
+"bytes": 21371,
+"sha256": "9a252fa01e75b1f40d0ba28ae46e6e4f4d5ece5462858e00adc69513f47a49c1"
+},
+{
+"path": "doc/src/guides/solving/reduce-inequalities-algebraically.md",
+"bytes": 8682,
+"sha256": "beb14468e2e635d13804d8f255326dc1fa30124e6c8de15053c2d0cf13289f64"
+},
+{
+"path": "doc/src/guides/solving/solve-numerically.md",
+"bytes": 7217,
+"sha256": "8d6701d9ac397fb97599831dfd35c73110016477cdb2bcc4167db95a9af0aa5c"
+},
+{
+"path": "doc/src/guides/solving/solve-matrix-equation.md",
+"bytes": 11275,
+"sha256": "2d9a4275b79e36aa0adbcacf9576fda62ec6faad9cc8abd50ed557fefa4d5111"
+},
+{
+"path": "doc/src/modules/integrals/integrals.rst",
+"bytes": 12970,
+"sha256": "dc8eb8b3d3f36d2196229c1e2c06a667185758da7587a58bd071c661a9b1cc26"
+},
+{
+"path": "doc/src/modules/polys/basics.rst",
+"bytes": 21499,
+"sha256": "7235576181e1a720e441db46e6f301e6d161346f6588ba445b0967a090b362d8"
+},
+{
+"path": "doc/src/modules/polys/wester.rst",
+"bytes": 15857,
+"sha256": "7765a8bb98f487484712d732b867682dd2bcec76ac28ef590a1b0b010c84de2d"
+},
+{
+"path": "doc/src/modules/solvers/solvers.rst",
+"bytes": 2883,
+"sha256": "9ad43c8ede8aa36dc66b5e310644c1088194c5695c61e7ddd6f5796f0a842ba1"
+}
+]
+},
+{
+"repo": "python/cpython",
+"commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+"license": "PSF-2.0",
+"category": "prose",
+"extract": "text",
+"files": [
+{
+"path": "Doc/howto/sorting.rst",
+"bytes": 12749,
+"sha256": "c0e38a56c301e6968f5630a01e27048f07ca1288ffec45d37e6335fd909d2e4d"
+},
+{
+"path": "Doc/howto/functional.rst",
+"bytes": 49510,
+"sha256": "305cd09fcfb7da6b0b4a1ed4a66a9085eb7a6677a57a3ea0c9dfe3c896795115"
+},
+{
+"path": "Doc/howto/regex.rst",
+"bytes": 62724,
+"sha256": "69fd30034444ac74f456b3e9c14e852b6f127f08c9620bf703915450457c729b"
+},
+{
+"path": "Doc/howto/unicode.rst",
+"bytes": 31886,
+"sha256": "c5cf5081618e2b06a519d2ede00fb52a53922c5a8d636c4be337810fed2bd17c"
+},
+{
+"path": "Doc/howto/logging.rst",
+"bytes": 50342,
+"sha256": "7259bee51523be4fb21db259425b9766b8fbc05a4e24b8e9475a604eb5759b00"
+},
+{
+"path": "Doc/howto/descriptor.rst",
+"bytes": 55123,
+"sha256": "933f80ca3a9bbe22c832a64e6ffbeb80042f087e217bcb021f95b5ea6bbcb8bc"
+},
+{
+"path": "Doc/howto/argparse.rst",
+"bytes": 27883,
+"sha256": "5287242ef954fe8b151b5be0f78df1fccfe177ac7db5858b6cbff3ea92257aab"
+},
+{
+"path": "Doc/howto/enum.rst",
+"bytes": 46977,
+"sha256": "272d2ca1725daad7e0773e719c2630aeb529eda3682a3c08d63ff6da23935a12"
+},
+{
+"path": "Doc/howto/ipaddress.rst",
+"bytes": 11731,
+"sha256": "b709a6233364441fd0a651f32e26bb148b303db9706012aa2c2a43aeda6f5b12"
+}
+]
+},
+{
+"repo": "python/python-docs-fr",
+"commit": "dda0482a5960c8ede02857231a94aa8c61be35e8",
+"license": "PSF-2.0 (translations CC0-1.0)",
+"category": "prose",
+"extract": "po",
+"files": [
+{
+"path": "howto/sorting.po",
+"bytes": 21662,
+"sha256": "434a420d201ac5bc449aa4aa06e09779b3d62e04d4c4a04abaf9fbca7c6d874e"
+},
+{
+"path": "howto/functional.po",
+"bytes": 95001,
+"sha256": "c192ab5ec71025f658407d2fa57b46c09edec9ca1457a53c4611aff5a02bd4af"
+},
+{
+"path": "howto/regex.po",
+"bytes": 126039,
+"sha256": "5ccff57e7d87b8385f451dc097f6b3652bd7f0f0227027070119ac247158d56c"
+},
+{
+"path": "howto/unicode.po",
+"bytes": 64454,
+"sha256": "f367fab59c7349f4d584d9ed286e65dac02a9b8ee1a97b064694a3a88a8bbc73"
+},
+{
+"path": "howto/logging.po",
+"bytes": 99045,
+"sha256": "e662e514644091dcb4b90ac7d5e8d148d4ad6a9c2d1b52c7056af177d0dc9d1e"
+},
+{
+"path": "howto/descriptor.po",
+"bytes": 65927,
+"sha256": "cb8efba827cd1c3200e33f2e84d190a0c1e1d0a4cb919cc04abdeda0a7337d23"
+},
+{
+"path": "howto/argparse.po",
+"bytes": 28982,
+"sha256": "9ad11af21c4b7b35b400a4587b52f1edc1c08bf8efc8c4142f2e813dd2bfb904"
+},
+{
+"path": "howto/enum.po",
+"bytes": 67257,
+"sha256": "3279f933ca2e6ba5ba8aa07ae49852afeb5f2648efa58b53f81c3a272c1fd992"
+},
+{
+"path": "howto/ipaddress.po",
+"bytes": 19044,
+"sha256": "8d184d007ad8285ea011ae993304196e37b3ee8133ddcf1a8698e49f94235bee"
+}
+]
+}
+]

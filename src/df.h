@@ -9,6 +9,11 @@
 #define DF_Q4K_BYTES 144
 #define DF_Q5K_BYTES 176
 #define DF_Q6K_BYTES 210
+#define DF_GT1_BYTES 64      /* edition 3: 256 trits, d, ls[8] */
+#define DF_GT2_BYTES 116     /* edition 3: 256 weights 3 t_hi + t_lo, d, ls[8] */
+#define DF_GTE1_BYTES 32     /* edition 3: one 128-wide n-gram row, d, ls[4] */
+#define DF_GTE2_BYTES 60     /* edition 3: the same, two planes */
+#define DF_GTE4_BYTES 72     /* edition 3: the same, a nibble per weight */
 
 /* Activations quantized by L-5: one scale per 256 elements. */
 typedef struct {
@@ -90,6 +95,17 @@ void df_q6k_decode(const uint8_t *blk, float *w256);
 void df_q8_decode(const uint8_t *blk, float *w32);
 void df_row_decode(int type, const uint8_t *row, int n, float *w);
 size_t df_row_bytes(int type, int n);
+
+/* Edition 3 (L-2b, L-5b, L-8b). */
+int df_pt5_trit(uint8_t b, int slot);              /* trit `slot` (0..4) of a valid PT5 byte: -1, 0 or +1 */
+void df_gt_decode(int type, const uint8_t *blk, float *w);   /* one block: 256 weights, or 128 for E128 */
+void df_gt_unpack(int type, const uint8_t *blk, int8_t w[256]);  /* GT1_XS, GT2_XS: the integer weights t or 3 t_hi + t_lo */
+/* 0 when the block is canonical, else the number of the L-8b rule it breaks (1..6). */
+int df_gt_check(int type, const uint8_t *blk);
+const char *df_gt_rule(int rule);
+/* y = (1/8) H_64 x on each run of 64 (n a multiple of 64): stages s = 1, 2, 4, 8, 16, 32, binary32 add
+   and subtract, then the exact * 0.125f. y may be x. */
+void df_fwht64_f32(float *y, const float *x, int n);
 
 /* df_math.c, df_trig.c: L-6 functions */
 float df_sigmoid1(float x);

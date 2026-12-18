@@ -57,6 +57,117 @@ static uint64_t key_u(ld_t *l, const char *key, int required, uint64_t dflt) {
     return v;
 }
 
+static int ends(const char *s, const char *t) { size_t a = strlen(s), b = strlen(t); return a >= b && !strcmp(s + a - b, t); }
+
+/* Edition 3 (L-8b). DF_GT1_XS and DF_GT2_XS hold routed expert banks only, DF_GT1_E128, DF_GT2_E128 and
+   DF_GT4_E128 the n-gram table only. Any such tensor needs datum.gt.law_edition 3 and the other datum.gt keys, data at a
+   multiple of 4 bytes, and every block canonical (df_gt_check). Gate and up of a layer are both edition 3
+   or neither, since they read one rotated input. */
+static void gt_load(ld_t *l, df_model *m) {
+    char msg[192];
+    const df_gguf *g = m->g;
+    for (int i = 0; i < df_gguf_n_tensors(g) && !l->bad; i++) {
+        const df_tensor *t = df_gguf_tensor_at(g, i);
+        if (!DF_IS_GT(t->type)) continue;
+        m->gt = 1;
+        int xs = t->type == DF_GT1_XS || t->type == DF_GT2_XS;
+        int routed = !strncmp(t->name, "blk.", 4) && (ends(t->name, ".ffn_gate_exps.weight") || ends(t->name, ".ffn_up_exps.weight")
+                     || ends(t->name, ".ffn_gate_up_exps.weight") || ends(t->name, ".ffn_down_exps.weight"));
+        if (xs ? !routed : strcmp(t->name, "per_layer_token_embd.weight")) { fail(l, "tensor %s: an edition 3 type outside the routed experts and the n-gram table", t->name); return; }
+        if ((uintptr_t)t->data % 4) { fail(l, "tensor %s: edition 3 data does not start at a multiple of 4 bytes", t->name); return; }
+        int el, bb = df_type_block(t->type, &el);
+        for (size_t b = 0; b < t->bytes / (size_t)bb; b++) {
+            int r = df_gt_check(t->type, t->data + b * (size_t)bb);
+            if (r) {
+                snprintf(msg, sizeof msg, "tensor %s block %zu: %s (L-8b rule %d)", t->name, b, df_gt_rule(r), r);
+                fail(l, "%s", msg); return;
+            }
+        }
+    }
+    if (!m->gt) return;
+    uint64_t ed = key_u(l, "datum.gt.law_edition", 1, 0), hb = key_u(l, "datum.gt.hadamard_block", 1, 0);
+    uint64_t rr = key_u(l, "datum.gt.routed_hadamard", 1, 0), re = key_u(l, "datum.gt.engram_hadamard", 1, 0);
+    const char *src; size_t sn;
+    if (df_gguf_str(g, "datum.gt.source_sha256", &src, &sn)) fail(l, "missing key %s", "datum.gt.source_sha256");
+    if (l->bad) return;
+    if (ed != 3) { fail(l, "%s", "edition 3 tensors and datum.gt.law_edition is not 3"); return; }
+    if (hb != 64 || m->n_embd % 64 || m->n_ff_exp % 64) { fail(l, "%s", "datum.gt.hadamard_block is not 64, or a width is not a multiple of 64"); return; }
+    for (int il = 0; il < m->n_layer + m->mtp; il++) {
+        df_layer *y = &m->L[il];
+        int gu = y->gate_up_exps ? DF_IS_GT(y->gate_up_exps->type) : DF_IS_GT(y->gate_exps->type);
+        if (!y->gate_up_exps && gu != DF_IS_GT(y->up_exps->type)) { fail(l, "%s", "gate and up of a layer: one is edition 3 and the other is not"); return; }
+        y->rot_in = (uint8_t)(rr && gu);
+        y->rot_mid = (uint8_t)(rr && DF_IS_GT(y->down_exps->type));
+    }
+    m->rot_engram = (uint8_t)(re && m->ple_table && DF_IS_GT(m->ple_table->type));
+}
+
+/* The tensors of layer il: trunk layers, and the MTP block at index n_layer (a QSA layer). */
+static void load_layer(ld_t *l, df_model *m, int il) {
+    static const char *blk[2] = {"attn", "ffn"};
+    int E = m->n_embd, hc = m->hc, hcd = hc * E, lr = m->hc_lr;
+    df_layer *y = &m->L[il];
+    char f[96];
+    for (int b = 0; b < 2; b++) {
+        snprintf(f, sizeof f, "blk.%%d.hc_%s_norm.weight", blk[b]); y->hc_norm[b] = vec(l, f, il, hcd);
+        snprintf(f, sizeof f, "blk.%%d.hc_%s_up.weight", blk[b]); y->hc_up[b] = mat(l, f, il, lr, hcd);
+        snprintf(f, sizeof f, "blk.%%d.hc_%s_down_inject.weight", blk[b]);
+        if (opt(l, f, il)) y->hc_down_inject[b] = mat(l, f, il, hcd, lr + hc);
+        else {
+            snprintf(f, sizeof f, "blk.%%d.hc_%s_down.weight", blk[b]); y->hc_down[b] = mat(l, f, il, hcd, lr);
+            snprintf(f, sizeof f, "blk.%%d.hc_%s_inject.weight", blk[b]); y->hc_inject[b] = mat(l, f, il, hcd, hc);
+        }
+    }
+    if (!m->recr[il]) {
+        int hd = m->head_dim;
+        y->wq = mat(l, "blk.%d.attn_q.weight", il, E, 2 * hd * m->n_head);
+        y->wk = mat(l, "blk.%d.attn_k.weight", il, E, hd * m->n_head_kv);
+        y->wv = mat(l, "blk.%d.attn_v.weight", il, E, hd * m->n_head_kv);
+        y->wo = mat(l, "blk.%d.attn_output.weight", il, hd * m->n_head, E);
+        y->q_norm = vec(l, "blk.%d.attn_q_norm.weight", il, hd);
+        y->k_norm = vec(l, "blk.%d.attn_k_norm.weight", il, hd);
+        y->idx_q = mat(l, "blk.%d.indexer.q_proj.weight", il, E, m->idx_heads * m->idx_dim);
+        y->idx_k = mat(l, "blk.%d.indexer.k_proj.weight", il, E, m->idx_dim);
+        y->idx_q_norm = vec(l, "blk.%d.indexer.q_norm.weight", il, m->idx_dim);
+        y->idx_k_norm = vec(l, "blk.%d.indexer.k_norm.weight", il, m->idx_dim);
+    } else {
+        int S = m->ssm_state, kd = S * m->ssm_k_heads, vd = S * m->ssm_v_heads, cd = 2 * kd + vd;
+        if (opt(l, "blk.%d.attn_qkv_gate.weight", il)) y->wqkv_z = mat(l, "blk.%d.attn_qkv_gate.weight", il, E, cd + vd);
+        else {
+            y->wqkv = mat(l, "blk.%d.attn_qkv.weight", il, E, cd);
+            y->wqkv_gate = mat(l, "blk.%d.attn_gate.weight", il, E, vd);
+        }
+        if (opt(l, "blk.%d.ssm_beta_alpha.weight", il)) y->ssm_ba = mat(l, "blk.%d.ssm_beta_alpha.weight", il, E, 2 * m->ssm_v_heads);
+        else {
+            y->ssm_beta = mat(l, "blk.%d.ssm_beta.weight", il, E, m->ssm_v_heads);
+            y->ssm_alpha = mat(l, "blk.%d.ssm_alpha.weight", il, E, m->ssm_v_heads);
+        }
+        y->ssm_conv = vec(l, "blk.%d.ssm_conv1d.weight", il, (int64_t)m->ssm_conv_k * cd);
+        y->ssm_dt = vec(l, "blk.%d.ssm_dt.bias", il, m->ssm_v_heads);
+        y->ssm_a = vec(l, "blk.%d.ssm_a", il, m->ssm_v_heads);
+        y->ssm_norm = vec(l, "blk.%d.ssm_norm.weight", il, S);
+        y->ssm_out = mat(l, "blk.%d.ssm_out.weight", il, vd, E);
+    }
+    if (il == m->ple_layer) {
+        y->ple_key = mat(l, "blk.%d.ple_key.weight", il, E, hcd);
+        y->ple_value = mat(l, "blk.%d.ple_value.weight", il, E, E);
+        y->ple_norm_key = vec(l, "blk.%d.ple_norm_key.weight", il, hcd);
+        y->ple_norm_query = vec(l, "blk.%d.ple_norm_query.weight", il, hcd);
+        y->ple_norm_conv = vec(l, "blk.%d.ple_norm_conv.weight", il, hcd);
+        y->ple_conv = vec(l, "blk.%d.ple_conv1d.weight", il, (int64_t)m->ple_kern * hcd);
+    }
+    y->gate_inp = mat(l, "blk.%d.ffn_gate_inp.weight", il, E, m->n_expert);
+    y->down_exps = mat(l, "blk.%d.ffn_down_exps.weight", il, m->n_ff_exp, (int64_t)E * m->n_expert);
+    if (opt(l, "blk.%d.ffn_gate_up_exps.weight", il)) y->gate_up_exps = mat(l, "blk.%d.ffn_gate_up_exps.weight", il, E, (int64_t)2 * m->n_ff_exp * m->n_expert);
+    else {
+        y->gate_exps = mat(l, "blk.%d.ffn_gate_exps.weight", il, E, (int64_t)m->n_ff_exp * m->n_expert);
+        y->up_exps = mat(l, "blk.%d.ffn_up_exps.weight", il, E, (int64_t)m->n_ff_exp * m->n_expert);
+    }
+    y->gate_inp_shexp = mat(l, "blk.%d.ffn_gate_inp_shexp.weight", il, E, 1);
+    y->gate_shexp = mat(l, "blk.%d.ffn_gate_shexp.weight", il, E, m->n_ff_shexp);
+    y->up_shexp = mat(l, "blk.%d.ffn_up_shexp.weight", il, E, m->n_ff_shexp);
+    y->down_shexp = mat(l, "blk.%d.ffn_down_shexp.weight", il, m->n_ff_shexp, E);
+}
 
 df_model *df_model_load(const char **paths, int n_paths, char *err, int cap) {
     df_gguf *g = NULL;
@@ -184,70 +295,26 @@ df_model *df_model_load(const char **paths, int n_paths, char *err, int cap) {
             if ((int64_t)m->ple_off[h] + m->ple_vocab[h] > m->ple_table->ne[1] || m->ple_vocab[h] == 0) fail(&l, "%s: PLE head range past the table", paths[0]);
         if (opt(&l, "per_layer_token_embd.scale", 0)) fail(&l, "%s: scaled PLE table is outside the law", paths[0]);
     }
-    static const char *blk[2] = {"attn", "ffn"};
-    for (int il = 0; il < m->n_layer && !l.bad; il++) {
-        df_layer *y = &m->L[il];
-        char f[96];
-        for (int b = 0; b < 2; b++) {
-            snprintf(f, sizeof f, "blk.%%d.hc_%s_norm.weight", blk[b]); y->hc_norm[b] = vec(&l, f, il, hcd);
-            snprintf(f, sizeof f, "blk.%%d.hc_%s_up.weight", blk[b]); y->hc_up[b] = mat(&l, f, il, lr, hcd);
-            snprintf(f, sizeof f, "blk.%%d.hc_%s_down_inject.weight", blk[b]);
-            if (opt(&l, f, il)) y->hc_down_inject[b] = mat(&l, f, il, hcd, lr + hc);
-            else {
-                snprintf(f, sizeof f, "blk.%%d.hc_%s_down.weight", blk[b]); y->hc_down[b] = mat(&l, f, il, hcd, lr);
-                snprintf(f, sizeof f, "blk.%%d.hc_%s_inject.weight", blk[b]); y->hc_inject[b] = mat(&l, f, il, hcd, hc);
-            }
-        }
-        if (!m->recr[il]) {
-            int hd = m->head_dim;
-            y->wq = mat(&l, "blk.%d.attn_q.weight", il, E, 2 * hd * m->n_head);
-            y->wk = mat(&l, "blk.%d.attn_k.weight", il, E, hd * m->n_head_kv);
-            y->wv = mat(&l, "blk.%d.attn_v.weight", il, E, hd * m->n_head_kv);
-            y->wo = mat(&l, "blk.%d.attn_output.weight", il, hd * m->n_head, E);
-            y->q_norm = vec(&l, "blk.%d.attn_q_norm.weight", il, hd);
-            y->k_norm = vec(&l, "blk.%d.attn_k_norm.weight", il, hd);
-            y->idx_q = mat(&l, "blk.%d.indexer.q_proj.weight", il, E, m->idx_heads * m->idx_dim);
-            y->idx_k = mat(&l, "blk.%d.indexer.k_proj.weight", il, E, m->idx_dim);
-            y->idx_q_norm = vec(&l, "blk.%d.indexer.q_norm.weight", il, m->idx_dim);
-            y->idx_k_norm = vec(&l, "blk.%d.indexer.k_norm.weight", il, m->idx_dim);
-        } else {
-            int S = m->ssm_state, kd = S * m->ssm_k_heads, vd = S * m->ssm_v_heads, cd = 2 * kd + vd;
-            if (opt(&l, "blk.%d.attn_qkv_gate.weight", il)) y->wqkv_z = mat(&l, "blk.%d.attn_qkv_gate.weight", il, E, cd + vd);
-            else {
-                y->wqkv = mat(&l, "blk.%d.attn_qkv.weight", il, E, cd);
-                y->wqkv_gate = mat(&l, "blk.%d.attn_gate.weight", il, E, vd);
-            }
-            if (opt(&l, "blk.%d.ssm_beta_alpha.weight", il)) y->ssm_ba = mat(&l, "blk.%d.ssm_beta_alpha.weight", il, E, 2 * m->ssm_v_heads);
-            else {
-                y->ssm_beta = mat(&l, "blk.%d.ssm_beta.weight", il, E, m->ssm_v_heads);
-                y->ssm_alpha = mat(&l, "blk.%d.ssm_alpha.weight", il, E, m->ssm_v_heads);
-            }
-            y->ssm_conv = vec(&l, "blk.%d.ssm_conv1d.weight", il, (int64_t)m->ssm_conv_k * cd);
-            y->ssm_dt = vec(&l, "blk.%d.ssm_dt.bias", il, m->ssm_v_heads);
-            y->ssm_a = vec(&l, "blk.%d.ssm_a", il, m->ssm_v_heads);
-            y->ssm_norm = vec(&l, "blk.%d.ssm_norm.weight", il, S);
-            y->ssm_out = mat(&l, "blk.%d.ssm_out.weight", il, vd, E);
-        }
-        if (il == m->ple_layer) {
-            y->ple_key = mat(&l, "blk.%d.ple_key.weight", il, E, hcd);
-            y->ple_value = mat(&l, "blk.%d.ple_value.weight", il, E, E);
-            y->ple_norm_key = vec(&l, "blk.%d.ple_norm_key.weight", il, hcd);
-            y->ple_norm_query = vec(&l, "blk.%d.ple_norm_query.weight", il, hcd);
-            y->ple_norm_conv = vec(&l, "blk.%d.ple_norm_conv.weight", il, hcd);
-            y->ple_conv = vec(&l, "blk.%d.ple_conv1d.weight", il, (int64_t)m->ple_kern * hcd);
-        }
-        y->gate_inp = mat(&l, "blk.%d.ffn_gate_inp.weight", il, E, m->n_expert);
-        y->down_exps = mat(&l, "blk.%d.ffn_down_exps.weight", il, m->n_ff_exp, (int64_t)E * m->n_expert);
-        if (opt(&l, "blk.%d.ffn_gate_up_exps.weight", il)) y->gate_up_exps = mat(&l, "blk.%d.ffn_gate_up_exps.weight", il, E, (int64_t)2 * m->n_ff_exp * m->n_expert);
+    for (int il = 0; il < m->n_layer && !l.bad; il++) load_layer(&l, m, il);
+    /* MTP (GRAPH.md "MTP block"): loaded when the set holds it; a file without it runs as before */
+    if (!l.bad && n_mtp == 1 && opt(&l, "blk.%d.nextn.eh_proj.weight", m->n_layer)) {
+        int il = m->n_layer;
+        int et; uint64_t cnt; const uint8_t *p;
+        if (il + 1 > DF_MAX_LAYER) fail(&l, "%s: no room for the MTP block", paths[0]);
+        else if (!df_gguf_arr(g, "qwen4exp.attention.compress_ratios", &et, &cnt, &p) && (uint64_t)il < cnt && (int)df_gguf_arr_u64(et, p, (uint64_t)il) != m->kpool)
+            fail(&l, "%s: compress ratio of the MTP block outside the law", paths[0]);
         else {
-            y->gate_exps = mat(&l, "blk.%d.ffn_gate_exps.weight", il, E, (int64_t)m->n_ff_exp * m->n_expert);
-            y->up_exps = mat(&l, "blk.%d.ffn_up_exps.weight", il, E, (int64_t)m->n_ff_exp * m->n_expert);
+            m->mtp = 1; m->recr[il] = 0;
+            load_layer(&l, m, il);
+            m->mtp_eh = mat(&l, "blk.%d.nextn.eh_proj.weight", il, 2 * E, E);
+            m->mtp_enorm = vec(&l, "blk.%d.nextn.enorm.weight", il, E);
+            m->mtp_hnorm = vec(&l, "blk.%d.nextn.hnorm.weight", il, hcd);
+            m->mtp_head_norm = vec(&l, "blk.%d.nextn.hc_head_norm.weight", il, hcd);
+            m->mtp_head_down = mat(&l, "blk.%d.nextn.hc_head_down.weight", il, hcd, lr);
+            m->mtp_head_up = mat(&l, "blk.%d.nextn.hc_head_up.weight", il, lr, hcd);
         }
-        y->gate_inp_shexp = mat(&l, "blk.%d.ffn_gate_inp_shexp.weight", il, E, 1);
-        y->gate_shexp = mat(&l, "blk.%d.ffn_gate_shexp.weight", il, E, m->n_ff_shexp);
-        y->up_shexp = mat(&l, "blk.%d.ffn_up_shexp.weight", il, E, m->n_ff_shexp);
-        y->down_shexp = mat(&l, "blk.%d.ffn_down_shexp.weight", il, m->n_ff_shexp, E);
     }
+    if (!l.bad) gt_load(&l, m);
 out:
     m->own = l.own; m->n_own = l.n_own;
     if (l.bad) { df_model_free(m); return NULL; }
@@ -287,6 +354,12 @@ struct df_ctx {
     float *vp;                    /* 32 stripes of the attention value sum [32][head_dim] */
     int32_t *cells, *pick;
     float *score;
+    int mtp_on;                   /* MTP: the block's caches follow the trunk */
+    float *mres, *mh, *mrot;      /* MTP: its residual streams [hc * n_embd]; h_norm [hc * n_embd] and the pair [2 n_embd]; RoPE */
+    float *snap; size_t snap_n;   /* the trunk's recurrent state after each position of a pass: [DF_MTP_MAX][snap_n] */
+#ifndef DF_INFERENCE
+    df_draft_fn draft; void *draft_user;
+#endif
 };
 
 static void *zalloc(size_t n, size_t sz) { void *p = calloc(n ? n : 1, sz); if (!p) { fprintf(stderr, "Datum: out of memory\n"); exit(3); } return p; }
@@ -333,7 +406,8 @@ void df_ctx_free(df_ctx *c) {
     for (int il = 0; il < DF_MAX_LAYER; il++) { free(c->kc[il]); free(c->vc[il]); free(c->ir[il]); free(c->ip[il]); free(c->cs[il]); free(c->st[il]); }
     free(c->tok); free(c->res); free(c->ph); free(c->rc); free(c->rs);
     free(c->t0); free(c->t1); free(c->t2); free(c->t3);
-    free(c->sel_k); free(c->sel_v); free(c->att); free(c->vp); free(c->cells); free(c->pick); free(c->score); free(c);
+    free(c->sel_k); free(c->sel_v); free(c->att); free(c->vp); free(c->cells); free(c->pick); free(c->score);
+    free(c->mres); free(c->mh); free(c->mrot); free(c->snap); free(c);
 }
 int df_ctx_pos(const df_ctx *c) { return c->pos; }
 #ifdef DF_INFERENCE
@@ -341,6 +415,7 @@ int df_ctx_pos(const df_ctx *c) { return c->pos; }
 #else
 void df_ctx_tap(df_ctx *c, df_tap_fn fn, void *user) { c->tap = fn; c->tap_user = user; }
 void df_ctx_edition1(df_ctx *c, int on) { c->ed1 = on; }
+void df_ctx_draft(df_ctx *c, df_draft_fn fn, void *user) { c->draft = fn; c->draft_user = user; }
 #define TAP(name, il, x, n) do { if (c->tap) c->tap(c->tap_user, name, il, x, n); } while (0)
 #endif
 
@@ -468,6 +543,7 @@ void df_ple_rows(const df_model *m, const int32_t *tok, int p, float *emb) {
             int h = (n - 2) * m->ple_per_gram + g;
             uint64_t row = mixed % m->ple_vocab[h] + m->ple_off[h];
             df_row_decode(m->ple_table->type, m->ple_table->data + (size_t)row * rb, m->ple_head_dim, emb + h * m->ple_head_dim);
+            if (m->rot_engram) df_fwht64_f32(emb + h * m->ple_head_dim, emb + h * m->ple_head_dim, m->ple_head_dim);
         }
     }
 }
@@ -691,12 +767,22 @@ static void ffn(df_ctx *c, int il, float *cur) {
         w[a] = w[a] / ws;
         if (m->expert_scale != 0.0f && m->expert_scale != 1.0f) w[a] = w[a] * m->expert_scale;
     }
+    /* edition 3, L-5b: the routed experts read H_64 cur and H_64 h; the router and the shared expert read cur */
+    const float *xin = cur, *hin = g;
+    float *xr = c->t0 + 2 * NE, *hr = xr + E;
+    if (y->rot_in) { df_fwht64_f32(xr, cur, E); xin = xr; }
+    if (y->rot_mid) hin = hr;
+    TAP("ffn_inp", il, cur, E);
     for (int a = 0; a < U; a++) {
         size_t e = (size_t)pick[a];
-        if (y->gate_up_exps) { mv(c, y->gate_up_exps, e * 2 * (size_t)F, E, F, cur, g); mv(c, y->gate_up_exps, e * 2 * (size_t)F + (size_t)F, E, F, cur, u); }
-        else { mv(c, y->gate_exps, e * (size_t)F, E, F, cur, g); mv(c, y->up_exps, e * (size_t)F, E, F, cur, u); }
+        if (y->gate_up_exps) { mv(c, y->gate_up_exps, e * 2 * (size_t)F, E, F, xin, g); mv(c, y->gate_up_exps, e * 2 * (size_t)F + (size_t)F, E, F, xin, u); }
+        else { mv(c, y->gate_exps, e * (size_t)F, E, F, xin, g); mv(c, y->up_exps, e * (size_t)F, E, F, xin, u); }
         for (int i = 0; i < F; i++) g[i] = df_silu1(g[i]) * u[i];
-        mv(c, y->down_exps, e * (size_t)E, F, E, g, ye);
+        if (y->rot_mid) df_fwht64_f32(hr, g, F);
+#ifndef DF_INFERENCE
+        if (c->tap) { float ew[2] = { (float)e, w[a] }; c->tap(c->tap_user, "ffn_pick", il, ew, 2); c->tap(c->tap_user, "ffn_swiglu", il, g, F); }
+#endif
+        mv(c, y->down_exps, e * (size_t)E, F, E, hin, ye);
         if (a == 0) for (int i = 0; i < E; i++) acc[i] = ye[i] * w[a];
         else for (int i = 0; i < E; i++) acc[i] = acc[i] + ye[i] * w[a];
     }
@@ -756,15 +842,68 @@ static int finish(df_ctx *c, float *xn, float *cur, float *logits) {
     return 0;
 }
 
+/* MTP block at index i (GRAPH.md "MTP block"): h_norm = rms_norm(h over all streams) * hnorm,
+ * e_norm = rms_norm(tok_embd[token]) * enorm, stream s = eh_proj . [e_norm ; h_norm_s], then layer
+ * n_layer (a QSA layer, its caches at cell i), then its own head mixer and the shared output. h_out
+ * (or NULL): the block's residual streams; logits (or NULL). Leaves the trunk's state as it was. */
+static int mtp_block(df_ctx *c, int i, const float *h, int32_t token, float *xn, float *cur, float *logits, float *h_out) {
+    const df_model *m = c->m;
+    int E = m->n_embd, hc = m->hc, hcd = hc * E, il = m->n_layer, bad;
+    float *hn = c->mh, *pair = c->mh + hcd, *res0 = c->res, *rc0 = c->rc, *rs0 = c->rs;
+    int pos0 = c->pos;
+    c->K->rmsnorm(h, m->mtp_hnorm, hcd, m->eps, hn);
+    size_t rb = df_row_bytes(m->tok_embd->type, E);
+    df_row_decode(m->tok_embd->type, m->tok_embd->data + (size_t)token * rb, E, pair);
+    c->K->rmsnorm(pair, m->mtp_enorm, E, m->eps, pair);
+    for (int s = 0; s < hc; s++) {
+        memcpy(pair + E, hn + (size_t)s * E, sizeof(float) * (size_t)E);
+        mv(c, m->mtp_eh, 0, 2 * E, E, pair, c->mres + (size_t)s * E);
+    }
+    TAP("mtp_eh_proj", il, c->mres, hcd);
+    c->res = c->mres; c->pos = i; c->rc = c->mrot; c->rs = c->mrot + m->n_rot / 2;
+    bad = rope_table(c, i) || layer(c, il, xn, cur);
+    for (int k = 0; k < hcd && !bad; k++) if (!(c->res[k] - c->res[k] == 0.0f)) bad = 1;
+    if (!bad && h_out) memcpy(h_out, c->res, sizeof(float) * (size_t)hcd);
+    if (!bad && logits) {
+        hc_mix(c, m->mtp_head_norm, NULL, m->mtp_head_down, NULL, m->mtp_head_up, xn, cur, NULL, il);
+        mv(c, m->output, 0, E, m->n_vocab, cur, logits);
+        bad = df_nonfinite(logits, (size_t)m->n_vocab);
+    }
+    c->res = res0; c->pos = pos0; c->rc = rc0; c->rs = rs0;
+    return bad;
+}
+int df_ctx_mtp(df_ctx *c, int on) {
+    const df_model *m = c->m;
+    if (!on) { c->mtp_on = 0; return 0; }
+    if (!m->mtp) return 1;
+    if (!c->mres) {
+        int il = m->n_layer, E = m->n_embd, hcd = m->hc * E, hd = m->head_dim;
+        int S = m->ssm_state, cd = 2 * S * m->ssm_k_heads + S * m->ssm_v_heads, nr = 0;
+        c->kc[il] = (float *)zalloc((size_t)c->n_ctx * (size_t)(m->n_head_kv * hd), sizeof(float));
+        c->vc[il] = (float *)zalloc((size_t)c->n_ctx * (size_t)(m->n_head_kv * hd), sizeof(float));
+        c->ir[il] = (float *)zalloc((size_t)c->n_ctx * (size_t)m->idx_dim, sizeof(float));
+        c->ip[il] = (float *)zalloc((size_t)(c->n_ctx / m->kpool + 1) * (size_t)m->idx_dim, sizeof(float));
+        c->mres = (float *)zalloc((size_t)hcd, sizeof(float));
+        c->mh = (float *)zalloc((size_t)hcd + 2 * (size_t)E, sizeof(float));
+        c->mrot = (float *)zalloc((size_t)m->n_rot, sizeof(float));
+        for (int k = 0; k < m->n_layer; k++) nr += m->recr[k];
+        c->snap_n = (size_t)nr * ((size_t)m->ssm_v_heads * (size_t)S * (size_t)S + (size_t)(m->ssm_conv_k - 1) * (size_t)cd)
+                  + (m->ple_layer >= 0 ? (size_t)((m->ple_kern - 1) * m->ple_ngram) * (size_t)hcd : 0);
+        c->snap = (float *)zalloc((size_t)DF_MTP_MAX * c->snap_n, sizeof(float));
+    }
+    c->mtp_on = 1;
+    return 0;
+}
+
 int df_step(df_ctx *c, int32_t token, float *logits) {
     const df_model *m = c->m;
     int E = m->n_embd, hcd = m->hc * E;
     if (c->bad || token < 0 || token >= m->n_vocab || c->pos >= c->n_ctx) return c->bad = 1;
     c->tok[c->pos] = token;
     if (rope_table(c, c->pos)) return c->bad = 1;
-    embed(c, token, c->res);
     float *xn = (float *)zalloc((size_t)hcd + (size_t)E + 16, sizeof(float)), *cur = xn + hcd;
-    int bad = 0;
+    int bad = c->mtp_on && c->pos > 0 ? mtp_block(c, c->pos - 1, c->res, token, xn, cur, NULL, NULL) : 0;
+    embed(c, token, c->res);
     for (int il = 0; il < m->n_layer && !bad; il++) bad = layer(c, il, xn, cur);
     if (!bad) bad = finish(c, xn, cur, logits);
     free(xn);
@@ -776,7 +915,53 @@ int df_step(df_ctx *c, int32_t token, float *logits) {
 /* Layer-major: every position through layer 0, then every position through layer 1, and so on.
  * A layer's caches take the positions in ascending order, as in df_step, and no value of the law
  * depends on the schedule, so the bytes are those of T steps. Each layer's weights are read in
- * one pass, which is what a referee with little memory and a card with many positions want. */
+ * one pass, which is what a referee with little memory and a card with many positions want.
+ * trunk: the T tokens at c->pos .. through every layer, R[t] the residual streams of position
+ * c->pos + t; snap (or NULL): the recurrent state after each position but the last; then the MTP
+ * feed. Leaves c->pos, c->res and the RoPE table as they were. */
+static int trunk(df_ctx *c, const int32_t *tok, int T, float *R, float *rot, float *xn, float *cur, float *snap) {
+    const df_model *m = c->m;
+    int E = m->n_embd, hcd = m->hc * E, h = m->n_rot / 2, p0 = c->pos, bad = 0;
+    int S = m->ssm_state, cd = 2 * S * m->ssm_k_heads + S * m->ssm_v_heads;
+    size_t nst = (size_t)m->ssm_v_heads * (size_t)S * (size_t)S, ncs = (size_t)(m->ssm_conv_k - 1) * (size_t)cd;
+    size_t nph = m->ple_layer >= 0 ? (size_t)((m->ple_kern - 1) * m->ple_ngram) * (size_t)hcd : 0;
+    float *res0 = c->res, *rc0 = c->rc, *rs0 = c->rs;
+    for (int t = 0; t < T && !bad; t++) {
+        c->tok[p0 + t] = tok[t];
+        embed(c, tok[t], R + (size_t)t * (size_t)hcd);
+        bad = df_rope_table(m, p0 + t, rot + (size_t)t * (size_t)(2 * h), rot + (size_t)t * (size_t)(2 * h) + h);
+    }
+    for (int il = 0, k = 0; il < m->n_layer && !bad; il++) {
+        for (int t = 0; t < T && !bad; t++) {
+            c->pos = p0 + t; c->res = R + (size_t)t * (size_t)hcd;
+            c->rc = rot + (size_t)t * (size_t)(2 * h); c->rs = c->rc + h;
+            bad = layer(c, il, xn, cur);
+            if (snap && m->recr[il] && t < T - 1) {
+                float *q = snap + (size_t)t * c->snap_n + (size_t)k * (nst + ncs);
+                memcpy(q, c->st[il], sizeof(float) * nst); memcpy(q + nst, c->cs[il], sizeof(float) * ncs);
+                if (il == m->ple_layer) memcpy(snap + (size_t)t * c->snap_n + c->snap_n - nph, c->ph, sizeof(float) * nph);
+            }
+        }
+        k += m->recr[il];
+    }
+    c->res = res0; c->rc = rc0; c->rs = rs0; c->pos = p0;
+    for (int t = 0; t < T && !bad && c->mtp_on; t++)
+        if (p0 + t > 0) bad = mtp_block(c, p0 + t - 1, t ? R + (size_t)(t - 1) * (size_t)hcd : res0, tok[t], xn, cur, NULL, NULL);
+    return bad;
+}
+/* The recurrent state of snapshot q back in place. */
+static void restore(df_ctx *c, const float *q) {
+    const df_model *m = c->m;
+    int S = m->ssm_state, cd = 2 * S * m->ssm_k_heads + S * m->ssm_v_heads;
+    size_t nst = (size_t)m->ssm_v_heads * (size_t)S * (size_t)S, ncs = (size_t)(m->ssm_conv_k - 1) * (size_t)cd;
+    size_t nph = m->ple_layer >= 0 ? (size_t)((m->ple_kern - 1) * m->ple_ngram) * (size_t)(m->hc * m->n_embd) : 0;
+    for (int il = 0, k = 0; il < m->n_layer; il++) if (m->recr[il]) {
+        memcpy(c->st[il], q + (size_t)k * (nst + ncs), sizeof(float) * nst);
+        memcpy(c->cs[il], q + (size_t)k * (nst + ncs) + nst, sizeof(float) * ncs);
+        k++;
+    }
+    if (nph) memcpy(c->ph, q + c->snap_n - nph, sizeof(float) * nph);
+}
 int df_prefill(df_ctx *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user) {
     const df_model *m = c->m;
     int E = m->n_embd, hcd = m->hc * E, h = m->n_rot / 2, p0 = c->pos, bad = 0;
@@ -787,18 +972,8 @@ int df_prefill(df_ctx *c, const int32_t *tok, int T, int from, df_logits_fn fn, 
     float *rot = (float *)zalloc((size_t)T * (size_t)(2 * h), sizeof(float));
     float *xn = (float *)zalloc((size_t)hcd + (size_t)E + 16, sizeof(float)), *cur = xn + hcd;
     float *lg = fn ? (float *)zalloc((size_t)m->n_vocab, sizeof(float)) : NULL;
-    float *res0 = c->res, *rc0 = c->rc, *rs0 = c->rs;
-    for (int t = 0; t < T && !bad; t++) {
-        c->tok[p0 + t] = tok[t];
-        embed(c, tok[t], R + (size_t)t * (size_t)hcd);
-        bad = df_rope_table(m, p0 + t, rot + (size_t)t * (size_t)(2 * h), rot + (size_t)t * (size_t)(2 * h) + h);
-    }
-    for (int il = 0; il < m->n_layer && !bad; il++)
-        for (int t = 0; t < T && !bad; t++) {
-            c->pos = p0 + t; c->res = R + (size_t)t * (size_t)hcd;
-            c->rc = rot + (size_t)t * (size_t)(2 * h); c->rs = c->rc + h;
-            bad = layer(c, il, xn, cur);
-        }
+    float *res0 = c->res;
+    bad = trunk(c, tok, T, R, rot, xn, cur, NULL);
     for (int t = 0; t < T && !bad; t++) {
         int want = fn && t >= from;
         c->pos = p0 + t; c->res = R + (size_t)t * (size_t)hcd;
@@ -806,9 +981,66 @@ int df_prefill(df_ctx *c, const int32_t *tok, int T, int from, df_logits_fn fn, 
         if (!bad && want) fn(user, p0 + t, lg);
     }
     if (!bad) memcpy(res0, R + (size_t)(T - 1) * (size_t)hcd, sizeof(float) * (size_t)hcd);
-    c->res = res0; c->rc = rc0; c->rs = rs0;
+    c->res = res0;
     free(R); free(rot); free(xn); free(lg);
     if (bad) return c->bad = 1;
     c->pos = p0 + T;
+    return 0;
+}
+
+/* L-7: the largest value, the lower id on a tie. */
+static int32_t argmax(const float *lg, int n) {
+    int32_t best = 0;
+    for (int j = 1; j < n; j++) if (lg[j] > lg[best]) best = j;
+    return best;
+}
+int df_generate(df_ctx *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
+    const df_model *m = c->m;
+    int E = m->n_embd, hcd = m->hc * E, h = m->n_rot / 2, V = m->n_vocab, bad = 0, done = 0;
+    if (c->bad || n < 0 || D < 0 || D > DF_MTP_MAX || (D > 0 && !c->mtp_on) || y0 < 0 || y0 >= V || c->pos + n > c->n_ctx) return c->bad = 1;
+    int W = D + 1;
+    float *R = (float *)zalloc((size_t)W * (size_t)hcd, sizeof(float));
+    float *rot = (float *)zalloc((size_t)W * (size_t)(2 * h), sizeof(float));
+    float *xn = (float *)zalloc((size_t)hcd + (size_t)E + 16, sizeof(float)), *cur = xn + hcd;
+    float *lg = (float *)zalloc((size_t)W * (size_t)V, sizeof(float)), *dl = (float *)zalloc((size_t)V, sizeof(float));
+    float *hd = (float *)zalloc(2 * (size_t)hcd, sizeof(float));
+    float *res0 = c->res;
+    int32_t y = y0, tok[DF_MTP_MAX + 1];
+    for (int fed = 0; fed < n && !done && !bad;) {
+        int p = c->pos, Dc = n - fed - 1 < D ? n - fed - 1 : D;
+        if (p == 0) Dc = 0;                 /* no trunk state yet to seed a draft */
+        tok[0] = y;
+        /* drafts: the block on (h, token), then on its own output; index p - 1 is the pair the trunk feed computes again */
+        memcpy(hd, res0, sizeof(float) * (size_t)hcd);
+        for (int d = 1; d <= Dc && !bad; d++) {
+            float *hi = hd + (size_t)((d - 1) & 1) * (size_t)hcd, *ho = hd + (size_t)(d & 1) * (size_t)hcd;
+            bad = mtp_block(c, p + d - 2, hi, tok[d - 1], xn, cur, dl, ho);
+            tok[d] = argmax(dl, V);
+#ifndef DF_INFERENCE
+            if (c->draft) tok[d] = c->draft(c->draft_user, p + d, tok[d], dl);
+#endif
+        }
+        int T = Dc + 1;
+        if (!bad) bad = trunk(c, tok, T, R, rot, xn, cur, Dc ? c->snap : NULL);
+        for (int t = 0; t < T && !bad; t++) {
+            c->pos = p + t; c->res = R + (size_t)t * (size_t)hcd;
+            bad = finish(c, xn, cur, lg + (size_t)t * (size_t)V);
+        }
+        c->res = res0; c->pos = p;
+        if (bad) break;
+        int a = 0;      /* drafts the trunk itself picks, in order */
+        while (a < Dc && tok[a + 1] == argmax(lg + (size_t)a * (size_t)V, V)) a++;
+        for (int t = 0; t <= a; t++)
+            if (fn && fn(user, p + t, lg + (size_t)t * (size_t)V)) { a = t; done = 1; break; }
+        if (a < T - 1) restore(c, c->snap + (size_t)a * c->snap_n);
+        memcpy(res0, R + (size_t)a * (size_t)hcd, sizeof(float) * (size_t)hcd);
+        c->pos = p + a + 1;
+        y = argmax(lg + (size_t)a * (size_t)V, V);
+        fed += a + 1;
+        if (st) { st->passes++; st->drafted += Dc; st->accepted += a; }
+    }
+    if (next) *next = y;
+    free(R); free(rot); free(xn); free(lg); free(dl); free(hd);
+    if (bad) return c->bad = 1;
     return 0;
 }

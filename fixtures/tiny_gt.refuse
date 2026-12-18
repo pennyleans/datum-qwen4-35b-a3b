@@ -1,0 +1,12 @@
+d_negative 722689 188 L-8b rule 1
+d_infinite 722689 124 L-8b rule 1
+reserved_zero 722690 1 L-8b rule 2
+ls_minus_128 722692 128 L-8b rule 3
+pt5_no_code 722700 122 L-8b rule 4
+pt5_no_code_high 722700 134 L-8b rule 4
+padding_xs 722751 2 L-8b rule 5
+padding_e128 2463 14 L-8b rule 5
+law_edition 375 2 datum.gt.law_edition is not 3
+hadamard_block 414 32 datum.gt.hadamard_block is not 64
+outside_experts 716 233,3 outside the routed experts
+alignment 657 2 multiple of 4 bytes

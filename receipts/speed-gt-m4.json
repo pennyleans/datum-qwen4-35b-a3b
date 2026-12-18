@@ -1,0 +1,24 @@
+{
+ "format": "datum-speed-gt-1",
+ "source_commit": "bc233eb4fc7fb9ee839564a20a50ee6d558dd8ff79ba5a1872b3cf9aa15d445f",
+ "card": "Apple M4",
+ "m3_sha256": "4ec7077863ef66b3834e178849db688702129b934e4b21948758732a5cd86635",
+ "module_sha256": "0b51ac764fba9d07e2e0e2618faa6ad6e934c5f85be32a8cc33c39961c253c46",
+ "tensor_module": "off",
+ "stock_sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832",
+ "gt_sha256": "72538268a5d9b13be002a9d7c25c37a2205b2e194055f430ca95c203d9ea5f36",
+ "table_sha256": "c7810a7696496ec26a029b2dd9b430cbaf38fc37647292a7e55474f2a3354c34",
+ "stock_command": "/tmp/x/bin/m3 --metal src/df_metal.metal --ids /tmp/x/datum/fixtures/p1.ids --prefill --batch 1536 --last --greedy 255 /tmp/y/models/Qwen4-35B-A3B/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf /tmp/y/models/Qwen4-35B-A3B/engram/Qwen4-35B-A3B-engram-GT4.gguf_file",
+ "gt_command": "/tmp/x/bin/m3 --metal src/df_metal.metal --ids /tmp/x/datum/fixtures/p1.ids --prefill --batch 1536 --last --greedy 255 /tmp/y/models/Qwen4-35B-A3B/Datum-GT/Qwen4-35B-A3B-Datum-GT.gguf /tmp/y/models/Qwen4-35B-A3B/engram/Qwen4-35B-A3B-engram-GT4.gguf_file",
+ "prompt_tokens": 4566,
+ "new_tokens": 256,
+ "gt_pinned": true,
+ "gt_prompt_digest": "508a5df9339fc035a2d33283f865fcf87107894001d78a5f987477319755ebe5",
+ "gt_logits": "a5315362cafd1dc19e073518c443542e69571ea620d73e0e1e6a6362543f8d88",
+ "stock": {"mean_prefill": 15.06, "slowest_prefill": 15.06, "fastest_prefill": 15.06, "mean_decode": 7.56, "slowest_decode": 7.56, "fastest_decode": 7.56, "mean_wall_seconds": 408.448554, "mean_gpu_busy_seconds": 206.325},
+ "gt": {"mean_prefill": 19.59, "slowest_prefill": 19.59, "fastest_prefill": 19.59, "mean_decode": 14.23, "slowest_decode": 14.23, "fastest_decode": 14.23, "mean_wall_seconds": 347.820371, "mean_gpu_busy_seconds": 238.973},
+ "runs": [
+  {"side": "stock", "round": 1, "prefill": 15.06, "decode": 7.56, "prompt_tokens": 4566, "steps": 255, "log_sha256": "7145c8d275d9c5cfa458e979c7ca923a01eb52944585288d827d0695c8bf1e6c", "logits": "7a98d3bac2d38a87f6f06d6d1b8a8f56274bb3b96a58eb85e8ec3d01c8ce93bb", "batch": 1536, "prompt_digest": "bc2f3798fceb8d8d7724d633ad26e2ed700328efb3dce0be32cad50d5bd4ef25", "wall_seconds": 408.448554, "gpu_busy_seconds": 206.325, "gpu_busy_source": "card", "card_gib": 16.76, "spilled_layers": 11},
+  {"side": "gt", "round": 1, "prefill": 19.59, "decode": 14.23, "prompt_tokens": 4566, "steps": 255, "log_sha256": "68c5d1293facf4cd65de850976f6fbde6ea83d8da45834c89b12455357cf95b5", "logits": "a5315362cafd1dc19e073518c443542e69571ea620d73e0e1e6a6362543f8d88", "batch": 1536, "prompt_digest": "508a5df9339fc035a2d33283f865fcf87107894001d78a5f987477319755ebe5", "wall_seconds": 347.820371, "gpu_busy_seconds": 238.973, "gpu_busy_source": "card", "card_gib": 16.36, "spilled_layers": 0}
+ ]
+}

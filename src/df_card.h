@@ -14,7 +14,7 @@ typedef struct df_card df_card;
 /* Shared command-line defaults for m3 and ask. */
 enum {
     DF_CARD_BLOCK = 64, DF_CARD_WIDE = 256, DF_CARD_DEEP = 256,
-    DF_CARD_F32_DOWN = 0, DF_CARD_PAR = 0, DF_CARD_FUSE = 5,
+    DF_CARD_F32_DOWN = 0, DF_CARD_PAR = 0, DF_CARD_FUSE = 13,
     DF_CARD_BATCH = 64, DF_CARD_GRAPH = 1
 };
 
@@ -70,6 +70,25 @@ int df_card_step(df_card *c, int32_t token, float *logits);
  * are those of T calls of df_card_step. fn, if not NULL, receives the logits of each fed position
  * from index `from` on, in ascending order. Nonzero on refusal. */
 int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user);
+/* MTP (GRAPH.md "MTP block"), as df_ctx_mtp and df_generate (df_model.h), the same bytes. A context
+   that drafts D tokens needs at least D + 1 slots (df_card_slots) and every position's logits (not
+   --last). Nonzero when the model has no MTP block or the arguments are refused. */
+int df_card_mtp(df_card *c, int on);
+int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st);
+#ifndef DF_INFERENCE
+void df_card_draft(df_card *c, df_draft_fn fn, void *user);    /* a test: fn may replace each draft (df_ctx_draft) */
+#endif
+/* A fresh context on the same weights: position 0, the recurrent state zero (the caches hold nothing a
+   later position reads before writing it). */
+void df_card_reset(df_card *c);
+#ifndef DF_INFERENCE
+/* Converter taps (src/gtcal.c, tools/quant_gt.py; not a law run): after the routed experts' products
+   of each layer il with want[il] (n_layer: the MTP block), fn gets per position the record df_ctx_tap's
+   ffn_inp, ffn_pick and ffn_swiglu give: cur [n_embd], then per routed expert its id, its weight and its
+   SwiGLU output [n_ff_exp], before any H_64. A tapped layer's experts run position by position. */
+typedef void (*df_ffn_tap_fn)(void *user, int pos, int layer, const float *rec, int n);
+void df_card_ffn_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *user);
+#endif
 
 #ifndef DF_INFERENCE
 int df_card_regs(int n);    /* a measurement: the most registers a thread of the tensor-core module may take (0: the driver's choice) */

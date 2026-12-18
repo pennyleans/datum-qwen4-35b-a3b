@@ -1,5 +1,7 @@
 /* Greedy generation for ask.sh. Read prompt IDs from stdin, write one answer ID per line.
- * The only prompt logits we need are the last position's. */
+ * The only prompt logits we need are the last position's.
+ * PROMPT_COUNT 0: many prompts on one loaded model, one prompt a line of stdin; each is answered
+ * alone from position 0, and its answer IDs go on one line, written as soon as it ends. */
 #include "df_card.h"
 #include <ctype.h>
 #include <errno.h>
@@ -34,24 +36,62 @@ static double now(void) {
     return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
 }
 
+/* The prompts of stdin, one a line of decimal IDs; blank lines are skipped. *max: the longest. */
+static int lines(int32_t **ids_out, int **len_out, int *n_seq, int *max) {
+    size_t cap = 1 << 16, n = 0, lcap = 256;
+    int32_t *ids = malloc(cap * sizeof *ids);
+    int *len = malloc(lcap * sizeof *len), q = 0, in_line = 0, c;
+    long v = -1;
+    *max = 0;
+    if (!ids || !len) { fprintf(stderr, "refused: host memory\n"); return 1; }
+    while ((c = getchar()) != EOF || v >= 0 || in_line) {
+        if (c != EOF && isdigit(c)) {
+            v = (v < 0 ? 0 : v) * 10 + (c - '0');
+            if (v > INT_MAX) { fprintf(stderr, "refused: prompt ID out of range\n"); return 1; }
+            continue;
+        }
+        if (c != EOF && c != '\n' && !isspace(c)) { fprintf(stderr, "refused: invalid ID in prompt %d\n", q + 1); return 1; }
+        if (v >= 0) {
+            if (n == cap && !(ids = realloc(ids, (cap *= 2) * sizeof *ids))) { fprintf(stderr, "refused: host memory\n"); return 1; }
+            ids[n++] = (int32_t)v; v = -1; in_line++;
+        }
+        if ((c == '\n' || c == EOF) && in_line) {
+            if ((size_t)q == lcap && !(len = realloc(len, (lcap *= 2) * sizeof *len))) { fprintf(stderr, "refused: host memory\n"); return 1; }
+            len[q++] = in_line;
+            if (in_line > *max) *max = in_line;
+            in_line = 0;
+        }
+        if (c == EOF) break;
+    }
+    if (ferror(stdin) || !q) { fprintf(stderr, "refused: no prompt on stdin\n"); return 1; }
+    *ids_out = ids; *len_out = len; *n_seq = q;
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 7 && argc != 8) {
-        fprintf(stderr, "usage: ask THREADS_OR_PTX PROMPT_COUNT MAX_TOKENS STOP1 STOP2 MODEL [TABLE]\n");
+        fprintf(stderr, "usage: ask THREADS_OR_PTX PROMPT_COUNT MAX_TOKENS STOP1 STOP2 MODEL [TABLE] (PROMPT_COUNT 0: one prompt a line)\n");
         return 2;
     }
     int n = number(argv[2]), limit = number(argv[3]), stop1 = number(argv[4]), stop2 = number(argv[5]);
+    int many = n == 0, n_seq = 1, *len = &n;
+    int32_t *ids = NULL;
+    if (many) { if (lines(&ids, &len, &n_seq, &n)) return 3; }
+    else {
+        ids = calloc((size_t)(n ? n : 1), sizeof *ids);
+        if (!ids) { fprintf(stderr, "refused: host memory\n"); return 3; }
+        char word[32];
+        for (int i = 0; i < n; i++) {
+            if (scanf("%31s", word) != 1) { fprintf(stderr, "refused: missing prompt ID\n"); return 3; }
+            int next = getchar();
+            if (next != EOF && !isspace((unsigned char)next)) { fprintf(stderr, "refused: invalid prompt ID\n"); return 3; }
+            ids[i] = number(word);
+        }
+        if (scanf("%31s", word) != EOF || ferror(stdin)) { fprintf(stderr, "refused: invalid prompt length\n"); return 3; }
+    }
+    /* n: the longest prompt */
     if (!n || !limit || n > INT_MAX - (limit - 1)) { fprintf(stderr, "refused: invalid context size\n"); return 2; }
     int ctx = n + (limit - 1);
-    int32_t *ids = calloc((size_t)n, sizeof *ids);
-    if (!ids) { fprintf(stderr, "refused: host memory\n"); return 3; }
-    char word[32];
-    for (int i = 0; i < n; i++) {
-        if (scanf("%31s", word) != 1) { fprintf(stderr, "refused: missing prompt ID\n"); return 3; }
-        int next = getchar();
-        if (next != EOF && !isspace((unsigned char)next)) { fprintf(stderr, "refused: invalid prompt ID\n"); return 3; }
-        ids[i] = number(word);
-    }
-    if (scanf("%31s", word) != EOF || ferror(stdin)) { fprintf(stderr, "refused: invalid prompt length\n"); return 3; }
 
     char err[256];
     const char *paths[] = {argv[6], argv[7]};
@@ -67,7 +107,6 @@ int main(int argc, char **argv) {
     float *lg = df_card_logits(c);
     fprintf(stderr, "device %s%s\n", name, queued ? " (queued launches)" : "");
     double start = now();
-    int bad = df_card_prefill(c, ids, n, n - 1, pick, &a);
 #else
 #ifdef DF_AVX2
     const df_kernels *k = &df_avx2;
@@ -80,32 +119,50 @@ int main(int argc, char **argv) {
 #endif
     int threads = number(argv[1]);
     if (!threads) { fprintf(stderr, "refused: expected a positive thread count\n"); return 2; }
-    df_ctx *c = df_ctx_new(m, k, ctx, threads);
+    df_ctx *c = NULL;
     float *lg = calloc((size_t)m->n_vocab, sizeof *lg);
     if (!lg) { fprintf(stderr, "refused: host memory\n"); return 3; }
     fprintf(stderr, "device CPU (%s, %d threads)\n", k->name, threads);
     double start = now();
-    int bad = df_prefill(c, ids, n, n - 1, pick, &a);
 #endif
-    for (int i = 0; !bad; i++) {
-        printf("%d\n", a.next);
-        if (i + 1 == limit || a.next == stop1 || a.next == stop2) break;
+    int bad = 0;
+    const int32_t *p = ids;
+    for (int q = 0; q < n_seq && !bad; p += len[q++]) {    /* each prompt alone, from position 0 */
+        double t0 = now();
+        int np = len[q], i = 0;
 #if defined(DF_CUDA) || defined(DF_METAL)
-        bad = df_card_step(c, a.next, lg);
+        df_card_reset(c);
+        bad = df_card_prefill(c, p, np, np - 1, pick, &a);
 #else
-        bad = df_step(c, a.next, lg);
+        if (c) df_ctx_free(c);
+        if (!(c = df_ctx_new(m, k, ctx, threads))) { fprintf(stderr, "refused: host memory\n"); return 3; }
+        bad = df_prefill(c, p, np, np - 1, pick, &a);
 #endif
-        if (!bad) pick(&a, n + i, lg);
+        for (; !bad; i++) {
+            printf(many ? (i ? " %d" : "%d") : "%d\n", a.next);
+            if (i + 1 == limit || a.next == stop1 || a.next == stop2) break;
+#if defined(DF_CUDA) || defined(DF_METAL)
+            bad = df_card_step(c, a.next, lg);
+#else
+            bad = df_step(c, a.next, lg);
+#endif
+            if (!bad) pick(&a, np + i, lg);
+        }
+        if (many && !bad) {
+            if (putchar('\n') == EOF || fflush(stdout)) { fprintf(stderr, "refused: cannot write answer IDs\n"); return 3; }
+            fprintf(stderr, "prompt %d: %d ids, %d answer ids, %.3f s\n", q + 1, np, i + 1, now() - t0);
+        }
     }
     double elapsed = now() - start;
 #if defined(DF_CUDA) || defined(DF_METAL)
     df_card_free(c);
 #else
     free(lg);
-    df_ctx_free(c);
+    if (c) df_ctx_free(c);
 #endif
     df_model_free(m);
     free(ids);
+    if (many) free(len);
     if (bad) { fprintf(stderr, "refused: forward pass failed\n"); return 3; }
     if (fflush(stdout) || ferror(stdout)) { fprintf(stderr, "refused: cannot write answer IDs\n"); return 3; }
     fprintf(stderr, "wall time %.3f s\n", elapsed);
