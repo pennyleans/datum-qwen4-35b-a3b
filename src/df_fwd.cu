@@ -425,20 +425,6 @@ DEV float lane_int(int type, const u8 *row, const float *ws, int pl, const u8 *x
     }
     return acc;
 }
-/* Stripe s of two coded rows of one shape against one input (SwiGLU's gate and up rows): each row's
-   terms in lane_int's order; a turn reads both rows' runs before it adds either, so the reads overlap. */
-DEV void lane_int2(int type, const u8 *ra, const float *wa, const u8 *rb, const float *wb, int pl, const u8 *xq, int n, int s, float *ya, float *yb) {
-    const int nt = n / 32, j = s & 7;
-    float aa = 0.0f, ab = 0.0f;
-    for (int k = s; k < nt; k += 32) {
-        run_t A, B;
-        run_load(type, ra, wa, pl, k, j, &A);
-        run_load(type, rb, wb, pl, k, j, &B);
-        aa = run_term(type, &A, xq, n, k, aa);
-        ab = run_term(type, &B, xq, n, k, ab);
-    }
-    *ya = aa; *yb = ab;
-}
 
 /* The codes of the inputs of a stage (L-5), warp per run of 32 elements, lane e its element e. A job
    with q0 >= 0 is the first of its launch group that reads its input; its runs are warps q0 .. q0 + n_in / 32. */
@@ -652,7 +638,7 @@ DEV float mv_put(const df_job *b, int r, int p, float v) {
 #define MCODED(ty) ((ty) == 8 || (ty) == 12 || (ty) == 13 || (ty) == 14 || (ty) == 23 || (ty) == 1001 || (ty) == 1002)
 /* Warp t / 32 of the launch: its product, closed and stored (the stored value, in lane 0; +0 for a
    warp past the last row). */
-DEV float mv_row(int t, const df_job *jobs, int njobs, const int *pp, int deep, int T, int pair) {
+DEV float mv_row(int t, const df_job *jobs, int njobs, const int *pp, int deep, int T) {
     int r = t >> 5, s = t & 31, j = 0, p = *pp;
     while (j < njobs && r >= jobs[j].row0 + jobs[j].n_out) j++;
     if (j == njobs) return 0.0f;
@@ -661,17 +647,8 @@ DEV float mv_row(int t, const df_job *jobs, int njobs, const int *pp, int deep, 
     u64 row = (u64)r;
     if (b->pick) row += (u64)((const int *)b->pick)[b->pick_i] * (u64)b->pick_rows;
     float v;
-#define MV_DOT(TY) do { \
-        if (pair && b->post == DF_POST_SWIGLU && !deep && CODED(TY)) {     /* pair: the gate and up rows read together */ \
-            float ya, yb; \
-            lane_int2(TY, (const u8 *)b->w + row * (u64)b->rb, scale_row(b, b->ws, row), (const u8 *)b->w2 + row * (u64)b->rb, \
-                      scale_row(b, b->ws2, row), (int)b->pl, (const u8 *)b->xq, b->n_in, s, &ya, &yb); \
-            const float ga = wsum(ya, s), gb = wsum(yb, s); \
-            v = silu1(ga) * gb; \
-        } else { \
-            v = ROW_DOT(b, b->w, b->ws, row, deep, TY); \
-            if (b->post == DF_POST_SWIGLU) v = silu1(v) * ROW_DOT(b, b->w2, b->ws2, row, deep, TY); \
-        } } while (0)
+#define MV_DOT(TY) do { v = ROW_DOT(b, b->w, b->ws, row, deep, TY); \
+                        if (b->post == DF_POST_SWIGLU) v = silu1(v) * ROW_DOT(b, b->w2, b->ws2, row, deep, TY); } while (0)
     /* a kernel of one family also takes rows held as binary32 (type 0): the small products of a
        stage ride in the launch of its large one */
     if (!deep && T >= 0 && b->type == 0) MV_DOT(0); else MV_DOT(TYPE_OF(b, T));
@@ -679,24 +656,18 @@ DEV float mv_row(int t, const df_job *jobs, int njobs, const int *pp, int deep, 
 }
 /* xq (a few-row launch of a step, in blocks of 32 warps): the codes of the first job's n outputs,
    written here too; every thread of the launch passes the one barrier. */
-DEV void mv_body(int t, const df_job *jobs, int njobs, const int *pp, int deep, int T, u8 *xq, int n, int pair) {
-    const float v = mv_row(t, jobs, njobs, pp, deep, T, pair);
+DEV void mv_body(int t, const df_job *jobs, int njobs, const int *pp, int deep, int T, u8 *xq, int n) {
+    const float v = mv_row(t, jobs, njobs, pp, deep, T);
     if (xq) block_code(v, xq, n, t >> 5, t & 31);
 }
 #define K_MV(name, deep, T) \
-    KERNEL name(const df_job *jobs, int njobs, const int *pp) { mv_body(tid(), jobs, njobs, pp, deep, T, 0, 0, P); } \
-    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { SLOT_OPEN_W; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), deep, T, 0, 0, P); }
-#define P 0
+    KERNEL name(const df_job *jobs, int njobs, const int *pp) { mv_body(tid(), jobs, njobs, pp, deep, T, 0, 0); } \
+    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { SLOT_OPEN_W; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), deep, T, 0, 0); }
 K_MV(k_mv, 0, -1) K_MV(k_mv_q8, 0, 8) K_MV(k_mv_qk, 0, 12) K_MV(k_mv_q6, 0, 14) K_MV(k_mv_iq4, 0, 23) K_MV(k_mv_gt, 0, 1001)
-#undef P
-/* The GT experts with their gate and up rows read together (--gt-pair 1). */
-#define P 1
-K_MV(k_mv_gt_p, 0, 1001)
-#undef P
 /* The same with 64 terms read ahead in the F32, BF16 and Q8_0 folds: for few long rows. */
 #define K_MVD(name, T) \
-    KERNEL name(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n) { mv_body(tid(), jobs, njobs, pp, 1, T, xq, n, 0); } \
-    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, SLOT_ARGS) { SLOT_OPEN_W; (void)xq; (void)n; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 1, T, 0, 0, 0); }
+    KERNEL name(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n) { mv_body(tid(), jobs, njobs, pp, 1, T, xq, n); } \
+    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, SLOT_ARGS) { SLOT_OPEN_W; (void)xq; (void)n; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 1, T, 0, 0); }
 K_MVD(k_mv_deep, -1) K_MVD(k_mv_q8_deep, 8)
 
 /* The jobs of a pass whose rows are held as binary32 or BF16 (no pick): warp per (DF_FR rows, DF_FP
@@ -1347,8 +1318,7 @@ KERNEL k_route_b(const df_dev *g, const float *x, const int *np, SLOT_ARGS) { SL
 /* The FFN's tail, warp per output element i: the down product of each picked expert and of the
    shared expert (jobs: n_used picked, then the shared one), the picked ones weighted and summed
    left to right, plus the shared one; the result joins the residual streams. */
-#define FFN_TURNS 5     /* early: the turns of 32 / L rows a warp holds at once (9 rows, 8 picked and the shared expert, at 2 a turn) */
-DEV void ffn_out_body(int t, const df_dev *g, const df_job *jobs, int TE, int TS, int early) {
+DEV void ffn_out_body(int t, const df_dev *g, const df_job *jobs, int TE, int TS) {
     int i = t >> 5, s = t & 31, U = g->n_used;
     if (i >= g->E) return;
     const float *pw = CF(g->pw);
@@ -1363,29 +1333,8 @@ DEV void ffn_out_body(int t, const df_dev *g, const df_job *jobs, int TE, int TS
         } } while (0)
     const int nt = (jobs[0].n_in > jobs[U].n_in ? jobs[0].n_in : jobs[U].n_in) / 32;
     if (TE >= 0 || (CODED(TYPE_OF(jobs, TE)) && CODED(TYPE_OF(jobs + U, TS)) && nt <= 16)) {    /* the jobs' rows side by side; a kernel of fixed types is launched for such rows only */
-        const int L = GRP_L(nt), G = 32 / L, turns = (U + G) / G;
-        if (early && turns <= FFN_TURNS) {     /* every row's stripe read first, so the rows' reads overlap; then the sums and adds in the same order */
-            float yt[FFN_TURNS];
-            UNROLL_ALL for (int u = 0; u < FFN_TURNS; u++) {
-                if (u >= turns) break;
-                const int a = u * G + (s >> (L == 8 ? 3 : 4));
-                float y = 0.0f;
-                if (a <= U) {
-                    const df_job *b = jobs + a;
-                    u64 row = (u64)i;
-                    if (b->pick) row += (u64)((const int *)b->pick)[b->pick_i] * (u64)b->pick_rows;
-                    y = row_lane(b, b->w, b->ws, row, 0, a == U ? TYPE_OF(b, TS) : TYPE_OF(b, TE), s & (L - 1));
-                }
-                yt[u] = y;
-            }
-            UNROLL_ALL for (int u = 0; u < FFN_TURNS; u++) {
-                if (u >= turns) break;
-                const int a0 = u * G;
-                const float y = grp_sum(yt[u], L, s);
-                WALL(yy, y);
-                for (int q = 0; q < G && a0 + q <= U; q++) { const float x = WAT(yy, y, q * L); FFN_ADD(a0 + q, x); }
-            }
-        } else for (int a0 = 0; a0 <= U; a0 += G) {
+        const int L = GRP_L(nt), G = 32 / L;
+        for (int a0 = 0; a0 <= U; a0 += G) {
             const int a = a0 + (s >> (L == 8 ? 3 : 4));
             float y = 0.0f;
             if (a <= U) {
@@ -1409,13 +1358,11 @@ DEV void ffn_out_body(int t, const df_dev *g, const df_job *jobs, int TE, int TS
     }
     if (s == 0) res_add(g, i, acc);
 }
-K_GJ(k_ffn_out, ffn_out_body, -1, -1, 0)
+K_GJ(k_ffn_out, ffn_out_body, -1, -1)
 /* the picked experts in a K type of 4 or 5 bits, the shared expert in Q8_0 */
-K_GJ(k_ffn_out_qk8, ffn_out_body, 12, 8, 0)
+K_GJ(k_ffn_out_qk8, ffn_out_body, 12, 8)
 /* the picked experts in GT1_XS or GT2_XS (edition 3), the shared expert in Q8_0 */
-K_GJ(k_ffn_out_gt8, ffn_out_body, 1001, 8, 0)
-/* The same, every row read before the adds (--gt-pair 1). */
-K_GJ(k_ffn_out_gt8_p, ffn_out_body, 1001, 8, 1)
+K_GJ(k_ffn_out_gt8, ffn_out_body, 1001, 8)
 
 /* ---- sparse attention (QSA) ---- */
 

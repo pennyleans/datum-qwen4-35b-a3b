@@ -34,7 +34,6 @@ static int opt_fuse;        /* in a step the kernel that writes a vector writes 
 static int opt_last;
 static int opt_slots = 1;   /* positions a prefill pass can hold */
 static int opt_tensor = 1;  /* a prefill pass runs its coded products on the integer tensor cores (_m kernels) where the card has them */
-static int opt_gt_pair = 0;    /* the GT expert kernels that read every row of a warp before its adds (k_mv_gt_p, k_ffn_out_gt8_p) */
 static int opt_mma_min = DF_CARD_MMA_MIN; /* ... when it holds at least this many positions (fewer: each position's step bodies, the _b twins) */
 #ifdef DF_EMU
 void *df_fwd_emu_lookup(const char *name);
@@ -166,7 +165,7 @@ struct df_card {
                                                       do not depend on each other, what the group waits for and its members */
     int n_gdep, n_gbase, n_gnew, par;
     kern k_act32, k_mv, k_mv_q8, k_mv_qk, k_mv_q6, k_mv_iq4, k_mv_deep, k_mv_q8_deep, k_rms, k_out_res, k_out_res_q8, k_up_mix, k_up_mix_q6,
-         k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route, k_ffn_out, k_ffn_out_qk8, k_mv_gt, k_ffn_out_gt8, k_mv_gt_p, k_ffn_out_gt8_p, k_qsa_norm, k_qsa_pool, k_qsa_dot,
+         k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route, k_ffn_out, k_ffn_out_qk8, k_mv_gt, k_ffn_out_gt8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
          k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64, k_act64r;
     cu_ptr xr;                  /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
     void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b;
@@ -781,7 +780,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     K(k_qsa_val, BXW);
 #endif
     K(k_ple_gate, BXW);
-    if (m->gt) { K(k_fwht64, BXW); K(k_act64r, BXW); K(k_mv_gt, BXF); K(k_ffn_out_gt8, BXF); K(k_mv_gt_p, BXF); K(k_ffn_out_gt8_p, BXF); }
+    if (m->gt) { K(k_fwht64, BXW); K(k_act64r, BXW); K(k_mv_gt, BXF); K(k_ffn_out_gt8, BXF); }
 #undef K
 #undef KM
     c->k_ple_conv = kget(c, "k_ple_conv", &BXW, 1);
@@ -863,7 +862,6 @@ int df_card_tensor(int on) {
     return 0;
 }
 int df_card_mma_min(int n) { if (n < 1 || n > 4096) return 1; opt_mma_min = n; return 0; }
-int df_card_gt_pair(int on) { if (on != 0 && on != 1) return 1; opt_gt_pair = on; return 0; }
 #ifndef DF_INFERENCE
 int df_card_tensor_on(const df_card *c, uint8_t sha[32]) {
     if (c->mma) memcpy(sha, c->sha80, 32);
@@ -1005,7 +1003,7 @@ static void mv_only(df_card *c, stage_t s, int at_pos) {     /* at_pos: the outp
     cu_ptr jobs = at(c, s.jobs), pp = at(c, c->step + 4 * (cu_ptr)(at_pos ? DF_ST_POS : DF_ST_ZERO)), xq = 0;
     void *a[] = {&jobs, &s.n, &pp, &xq, (void *)&j->n_out};
     kern k = s.deep ? (s.fam == 8 ? c->k_mv_q8_deep : c->k_mv_deep) : s.fam == 8 ? c->k_mv_q8 : s.fam == 12 ? c->k_mv_qk : s.fam == 14 ? c->k_mv_q6 :
-             s.fam == 23 ? c->k_mv_iq4 : s.fam == 1001 ? (opt_gt_pair ? c->k_mv_gt_p : c->k_mv_gt) : c->k_mv;
+             s.fam == 23 ? c->k_mv_iq4 : s.fam == 1001 ? c->k_mv_gt : c->k_mv;
     DIAG(c->tag = s.tag);
     if (s.deep && !c->nb) {     /* a few-row launch of a step: the codes of its first job's outputs too, if the next stage reads them */
         if (k.bar && !at_pos) xq = made(c, 2, j->y, j->n_out);
@@ -1305,7 +1303,7 @@ static void ffn(df_card *c, clayer *L) {
     else if (!act64r(c, L->ffn_down)) { fwht(c, at(c, g->g), at(c, g->g), g->g, g->n_used * g->F); codes(c, L->ffn_down); }
     DIAG(c->tag = L->ffn_down.tag);
     const int short_rows = g->F <= 512 && g->Fs <= 512;     /* k_ffn_out_qk8 and k_ffn_out_gt8 take rows of at most 16 runs */
-    kick(c, short_rows && L->down_qk8 ? c->k_ffn_out_qk8 : short_rows && L->down_gt8 ? (opt_gt_pair ? c->k_ffn_out_gt8_p : c->k_ffn_out_gt8) : c->k_ffn_out, (size_t)g->E * 32, o, 2);
+    kick(c, short_rows && L->down_qk8 ? c->k_ffn_out_qk8 : short_rows && L->down_gt8 ? c->k_ffn_out_gt8 : c->k_ffn_out, (size_t)g->E * 32, o, 2);
     mark(c, P_FFN);
 }
 

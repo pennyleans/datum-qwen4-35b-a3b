@@ -26,8 +26,6 @@
  * --tensor   1 (unless given): a prefill pass runs its coded products on the integer tensor cores
  *            when the card has them (sm_80 on; ptx/df_fwd80.ptx beside the --ptx file); 0: never.
  *            The same bytes either way.
- * --gt-pair 1 the GT expert products read every row a warp holds before they add (more registers,
- *            more reads in flight; 0 unless given; same bytes)
  * --mma-min N a pass of fewer than N positions (an MTP trunk pass, a short prefill) runs each
  *            position's step bodies instead (9 unless given: on the 3090 Ti an MTP 3 trunk pass took
  *            14.5 ms this way against 47.7 on the tensor cores; 1: every pass on them; same bytes)
@@ -189,13 +187,6 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--step-first") && i + 1 < argc) first = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--mtp") && i + 1 < argc) mtp = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--pick-card")) pickc = 1;
-        else if (!strcmp(argv[i], "--gt-pair") && i + 1 < argc) {
-#ifndef DF_METAL
-            if (df_card_gt_pair(atoi(argv[++i]))) { fprintf(stderr, "refused: --gt-pair takes 0 or 1\n"); return 2; }
-#else
-            ++i;
-#endif
-        }
         else if (!strcmp(argv[i], "--mma-min") && i + 1 < argc) {
 #ifndef DF_METAL
             if (df_card_mma_min(atoi(argv[++i]))) { fprintf(stderr, "refused: --mma-min takes 1 to 4096\n"); return 2; }
