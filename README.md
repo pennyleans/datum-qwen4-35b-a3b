@@ -6,7 +6,7 @@
 
 Datum is an open-source deterministic inference runtime for [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B). It runs both the compact Edition 3 release [Qwen4-35B-A3B-GT1](https://huggingface.co/i64systems/Qwen4-35B-A3B-GT1) (27.25 GB on disk; fits fully in GPU memory on a 24 GB Apple M4 Mac mini or a 24 GB NVIDIA GPU) and the unmodified upstream GGUF files, and lets you check any GPU run bit for bit on a CPU.
 
-On our reference prompt, an x86-64 CPU (AVX2), an Apple M4 (both NEON CPU and Metal GPU on a 24 GB Mac mini) and an RTX 3090 Ti (CUDA) agree bit for bit on all **7,946,240 logits** across 32 positions, in plain greedy decoding and with multi-token prediction (`MTP`) drafts.
+On the reference prompt, an x86-64 CPU (AVX2), an Apple M4 (both NEON CPU and Metal GPU on a 24 GB Mac mini) and an RTX 3090 Ti (CUDA) agree bit for bit on all **7,946,240 logits** across 32 positions, in plain greedy decoding and with multi-token prediction (`MTP`) drafts.
 
 ## Quick start
 
@@ -29,7 +29,7 @@ FILES=gt sh verify.sh
 ```
 
 > [!NOTE]
-> `Qwen4-35B-A3B-GT1` uses Datum arithmetic law Edition 3 block types (`DF_GT1_XS`, `DF_GT2_XS`, `DF_GT4_E128`) and requires **Datum 0.3.0** or later. Stock `llama.cpp`, Ollama and LM Studio cannot load these files. GPU execution holds 16.36 GiB on Apple Metal and 16.65 GiB on NVIDIA CUDA, requiring a **24 GB** Mac or **24 GB** GPU (use `CARD=0 FILES=gt sh verify.sh` for CPU-only verification on 16 GB machines).
+> `Qwen4-35B-A3B-GT1` uses Datum arithmetic law Edition 3 block types (`DF_GT1_XS`, `DF_GT2_XS`, `DF_GT4_E128`) and requires **Datum 0.3.0** or later. Stock `llama.cpp`, Ollama and LM Studio cannot load these files. GPU execution holds 16.36 GiB on Apple Metal and 16.65 GiB on NVIDIA CUDA, tested on a **24 GB** Mac mini and a **24 GB** RTX 3090 Ti. `CARD=0 FILES=gt sh verify.sh` verifies on the CPU only; a 16 GB machine has not been tested.
 
 ### Run the stock GGUF files
 
@@ -58,16 +58,16 @@ Datum answers one question per run with greedy decoding. Pass the stock `UD-IQ4_
 
 ### Qwen4-35B-A3B-GT1 vs stock UD-IQ4_XS in Datum 0.3.0
 
-`speed_gt.sh` runs Datum 0.3.0 on stock `UD-IQ4_XS` and on `Qwen4-35B-A3B-GT1` in turn with the same 4,566-token prompt, 255 greedy decode steps and shared `GT4_E128` n-gram table, verifying pinned prompt and generation digests after every round.
+`speed_gt.sh` runs Datum 0.3.0 on stock `UD-IQ4_XS` and on `Qwen4-35B-A3B-GT1` in turn with the same 4,566-token prompt, 255 greedy decode steps and shared `GT4_E128` n-gram table, and records the prompt and generation digests of every round (both receipts match the pins in [DIGESTS](DIGESTS)).
 
 | System | Model | Prefill (tok/s) | Decode (tok/s) | GPU memory held | Spilled expert layers |
 |:---|:---|---:|---:|---:|---:|
 | **24 GB Apple M4 Mac mini** · Metal ([receipt](receipts/speed-gt-m4.json)) | `Qwen4-35B-A3B-GT1` | **19.59** | **14.23** | **16.36 GiB** | **0** |
-| 24 GB Apple M4 Mac mini · Metal ([receipt](receipts/speed-gt-m4.json)) | Stock `UD-IQ4_XS` | 15.06 | 7.56 | 16.76 GiB | 11 (read from disk) |
-| **RTX 3090 Ti 24 GB** · WSL ([receipt](receipts/speed-gt-3090ti.json)) | `Qwen4-35B-A3B-GT1` | 3,131 (3,040 to 3,182) | 133.4 (128.5 to 135.9) | **16.65 GiB** | 0 |
-| RTX 3090 Ti 24 GB · WSL ([receipt](receipts/speed-gt-3090ti.json)) | Stock `UD-IQ4_XS` (paired WSL mount) | 2,615 (1,602 to 3,789) | 128.8 (118.5 to 135.8) | 21.11 GiB | 0 |
+| 24 GB Apple M4 Mac mini · Metal ([receipt](receipts/speed-gt-m4.json)) | Stock `UD-IQ4_XS` | 15.06 | 7.56 | 16.76 GiB | 11 (staged each step) |
+| **RTX 3090 Ti 24 GB** · WSL ([receipt](receipts/speed-gt-3090ti.json)) | `Qwen4-35B-A3B-GT1` | 3,131 (3,040 to 3,182) | 133.4 (128.5 to 135.9) | **16.65 GiB** | n/a |
+| RTX 3090 Ti 24 GB · WSL ([receipt](receipts/speed-gt-3090ti.json)) | Stock `UD-IQ4_XS` (paired WSL mount) | 2,615 (1,602 to 3,789) | 128.8 (118.5 to 135.8) | 21.11 GiB | n/a |
 
-On a 24 GB M4 Mac mini, `Qwen4-35B-A3B-GT1` stays completely in unified GPU memory with zero spilled layers, nearly doubling decode throughput over stock `UD-IQ4_XS` (which spills 11 expert layers to disk). On the RTX 3090 Ti, the paired WSL run loaded stock's 20.52 GB file across a Windows mount; against the clean local-drive stock Datum baseline below (3,470 prefill / 136.1 decode), `Qwen4-35B-A3B-GT1` decodes within 2% and prefills about 10% slower while holding 4.46 GiB less VRAM.
+On a 24 GB M4 Mac mini, `Qwen4-35B-A3B-GT1` stays completely in unified GPU memory with zero spilled layers, nearly doubling decode throughput over stock `UD-IQ4_XS`, which keeps 11 expert layers outside GPU memory and stages their active experts every step. CUDA holds every layer on the card, so the spill column does not apply there. On the RTX 3090 Ti, the paired WSL run loaded stock's 20.52 GB file across a Windows mount; against the Datum 0.1.0 local-drive stock baseline below (3,470 prefill / 136.1 decode, native Windows, `Q8_0` table), `Qwen4-35B-A3B-GT1` decodes within 2% and prefills about 10% slower while holding 4.46 GiB less VRAM.
 
 ### Datum vs stock llama.cpp on stock UD-IQ4_XS
 
@@ -102,7 +102,7 @@ model_logits     747fcc60be5c613058e041a35053bc97e88568082be74787f8cfddd6c19282e
 
 [View the CPU and GPU receipts](receipts/). They cover x86-64 with AVX2 on WSL, Apple M4 with NEON on macOS and Linux, Apple M4 with Metal zero-copy unified memory on macOS (24 GB Mac mini), and the RTX 3090 Ti on WSL. Other runtimes can produce different scores from the same weights.
 
-Version 0.1.0 measurements come from [41728589](https://github.com/pennyleans/datum-qwen4-35b-a3b/commit/41728589c24ecb2b1f1ff06826c6fde3f732e21d76edc297c8b6817ff2198975). Version 0.2.0 added the Apple Metal 32-lane `simdgroup` backend (`src/df_metal.m`, `src/df_metal.metal`). Version 0.3.0 adds arithmetic law Edition 3 (`DF_GT1_XS`, `DF_GT2_XS`, `DF_GT1_E128`, `DF_GT2_E128`, `DF_GT4_E128`, the `(1/8) H_64` rotation and L-8b refusals), speculative MTP verification, the `tools/quant_gt.py` converter, and `Qwen4-35B-A3B-GT1`, with every Edition 2 digest unchanged.
+Version 0.1.0 measurements come from [41728589](https://github.com/pennyleans/datum-qwen4-35b-a3b/commit/41728589c24ecb2b1f1ff06826c6fde3f732e21d76edc297c8b6817ff2198975). Version 0.2.0 added the Apple Metal 32-lane `simdgroup` backend (`src/df_metal.m`, `src/df_metal.metal`). Version 0.3.0 adds arithmetic law Edition 3 (`DF_GT1_XS`, `DF_GT2_XS`, `DF_GT1_E128`, `DF_GT2_E128`, `DF_GT4_E128`, the `(1/8) H_64` rotation and L-8b refusals), speculative MTP verification, the `tools/quant_gt.py` converter, and `Qwen4-35B-A3B-GT1`, with every Edition 2 result digest unchanged.
 
 ## How it works
 
@@ -122,17 +122,17 @@ Changing the order of floating-point additions can change the last bits of a sco
 
 ## Frequently asked questions
 
-### What is the best Qwen4-35B-A3B quantization for a 24 GB GPU (RTX 3090, RTX 3090 Ti, RTX 4090)?
+### Which Qwen4-35B-A3B quantization should I use on a 24 GB GPU (RTX 3090 Ti, RTX 3090, RTX 4090)?
 
-For 24 GB NVIDIA GPUs running Datum 0.3.0, **`Qwen4-35B-A3B-GT1`** ([`i64systems/Qwen4-35B-A3B-GT1`](https://huggingface.co/i64systems/Qwen4-35B-A3B-GT1)) holds **16.65 GiB of VRAM** instead of **21.11 GiB** for stock 4-bit `UD-IQ4_XS`, freeing **4.46 GiB of VRAM headroom** on a 24 GB card while keeping all 40 layers on the GPU and memory-mapping the 11.52 GB `DF_GT4_E128` n-gram table in system RAM. On a 24 GB GeForce RTX 3090 Ti ([`receipts/speed-gt-3090ti.json`](receipts/speed-gt-3090ti.json)), `Qwen4-35B-A3B-GT1` decodes at **133.4 tokens/s** and prefills at **3,131 tokens/s** (about 2% and 10% under clean local-drive stock `UD-IQ4_XS` at 136.1 / 3,470 tokens/s), while matching stock `UD-IQ4_XS` on **HumanEval+** (`145/164` vs `145/164`), scoring **143/342** vs `139/342` on **LiveCodeBench**, and producing bit-exact SHA-256 logits (`439cbeac`). If you need stock `llama.cpp`, Ollama or LM Studio compatibility instead of Datum, use standard `UD-IQ4_XS` ([`i64systems/Qwen4-35B-A3B-Datum`](https://huggingface.co/i64systems/Qwen4-35B-A3B-Datum)).
+In Datum 0.3.0 both fit fully on a 24 GB card; the choice is VRAM headroom against a little speed and quality. On the one card measured, a GeForce RTX 3090 Ti ([`receipts/speed-gt-3090ti.json`](receipts/speed-gt-3090ti.json)), **`Qwen4-35B-A3B-GT1`** ([`i64systems/Qwen4-35B-A3B-GT1`](https://huggingface.co/i64systems/Qwen4-35B-A3B-GT1)) holds **16.65 GiB of VRAM** instead of **21.11 GiB** for stock 4-bit `UD-IQ4_XS`, leaving **4.46 GiB more headroom**, and memory-maps the 11.52 GB `DF_GT4_E128` n-gram table in system RAM. It decodes at **133.4 tokens/s** and prefills at **3,131 tokens/s**, about 2% and 10% under the Datum 0.1.0 stock baseline (136.1 / 3,470 tokens/s). Against stock it ties on **HumanEval+** (`145/164`), scores `143/342` vs `139/342` on **LiveCodeBench** and `286/378` vs `291/378` on **MBPP+**, and adds **+0.0295 nats** of held-out NLL. Choose `Qwen4-35B-A3B-GT1` for the headroom; choose stock `UD-IQ4_XS` ([`i64systems/Qwen4-35B-A3B-Datum`](https://huggingface.co/i64systems/Qwen4-35B-A3B-Datum)) for slightly higher speed and scores, or for stock `llama.cpp`, Ollama or LM Studio. Only the RTX 3090 Ti has been tested.
 
 ### Can I run Qwen4-35B-A3B on a 24 GB Apple M4 Mac mini?
 
-Yes, on a **24 GB** M4 Mac mini. With Datum 0.3.0 and **`Qwen4-35B-A3B-GT1`**, all 40 trunk layers hold **16.36 GiB** on the Apple M4 GPU with **zero spilled layers**, while the 11.52 GB `DF_GT4_E128` n-gram table is demand-paged with `mmap`. On the 4,566-token benchmark prompt ([`receipts/speed-gt-m4.json`](receipts/speed-gt-m4.json)), a 24 GB Apple M4 Mac mini prefills at **19.59 tokens/s** and decodes at **14.23 tokens/s** (nearly 2x the 7.56 tokens/s decode speed of stock `UD-IQ4_XS`, which spills 11 expert layers to disk on 24 GB unified memory).
+Yes, on a **24 GB** M4 Mac mini. With Datum 0.3.0 and **`Qwen4-35B-A3B-GT1`**, all 40 trunk layers hold **16.36 GiB** on the Apple M4 GPU with **zero spilled layers**, while the 11.52 GB `DF_GT4_E128` n-gram table is demand-paged with `mmap`. On the 4,566-token benchmark prompt ([`receipts/speed-gt-m4.json`](receipts/speed-gt-m4.json)), a 24 GB Apple M4 Mac mini prefills at **19.59 tokens/s** and decodes at **14.23 tokens/s** (nearly 2x the 7.56 tokens/s decode speed of stock `UD-IQ4_XS`, which on 24 GB keeps 11 expert layers outside GPU memory and stages their active experts every step).
 
 ### Will Qwen4-35B-A3B-GT1 fit on a 16 GB Mac or a 16 GB GPU?
 
-Not in GPU memory. `Qwen4-35B-A3B-GT1` holds **16.36 GiB** on Apple Metal and **16.65 GiB** on NVIDIA CUDA, exceeding the GPU memory of a base 16 GB M4 Mac mini or a 16 GB graphics card (16 GB GPU residency is neither supported nor claimed). Full GPU residency requires a **24 GB** or larger Apple silicon Mac or a **24 GB** or larger CUDA GPU. On 16 GB machines, pass `CARD=0` (`CARD=0 FILES=gt sh verify.sh` or `sh ask.sh -c`) for CPU-only execution from memory-mapped files.
+Not in GPU memory. `Qwen4-35B-A3B-GT1` holds **16.36 GiB** on Apple Metal and **16.65 GiB** on NVIDIA CUDA, exceeding the GPU memory of a base 16 GB M4 Mac mini or a 16 GB graphics card (16 GB GPU residency is neither supported nor claimed). Full GPU residency has been tested on a **24 GB** Apple M4 Mac mini and a **24 GB** RTX 3090 Ti. `CARD=0` (`CARD=0 FILES=gt sh verify.sh` or `sh ask.sh -c`) runs on the CPU from memory-mapped files; a 16 GB machine has not been tested.
 
 ### Does Qwen4-35B-A3B-GT1 work with llama.cpp, Ollama, or LM Studio?
 
@@ -140,7 +140,7 @@ No. `Qwen4-35B-A3B-GT1` uses private GGUF tensor types (`1001` `DF_GT1_XS`, `100
 
 ### How close is Qwen4-35B-A3B-GT1 to stock 4-bit Qwen4-35B-A3B?
 
-On greedy 0-shot coding evaluations (`-e off`, [`receipts/r3/`](receipts/r3/)), `Qwen4-35B-A3B-GT1` matches stock `UD-IQ4_XS` on **HumanEval+** (`145/164` vs `145/164`; base `151` vs `152`), scores **143/342** vs `139/342` on **LiveCodeBench**, and scores **286/378** vs `291/378` on **MBPP+** (base `330` vs `341`). Across 49,128 unseen tokens of code and technical prose, mean negative log-likelihood increases by **+0.0295 nats** (`0.9638` vs `0.9344`, paired SE `0.0029` by position / `0.0048` by text).
+On greedy 0-shot coding evaluations (`-e off`, [`receipts/r3/`](receipts/r3/)), `Qwen4-35B-A3B-GT1` matches stock `UD-IQ4_XS` on **HumanEval+** (`145/164` vs `145/164`; base `151` vs `152`), scores **143/342** vs `139/342` on **LiveCodeBench**, and scores **286/378** vs `291/378` on **MBPP+** (base `330` vs `341`). Across 49,128 held-out positions of public code and technical prose (24 texts not in the calibration set), mean negative log-likelihood increases by **+0.0295 nats** (`0.9638` vs `0.9344`, paired SE `0.0029` by position / `0.0048` by text).
 
 ### How do I verify bit-exact reproducible output across GPU and CPU?
 
