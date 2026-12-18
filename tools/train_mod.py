@@ -14,7 +14,7 @@ allowed and the result need not repeat across machines; the mod it writes is pin
       ls (-127 .. 127) per group, with SWEEPS passes of integer coordinate descent; a row keeps the base's scales
       when they score better. DIR/blk.L.scales.npz holds a layer's records (a stopped run resumes) and
       DIR/blk.L.scales.json its report: the output error relative to tr(W H W^T), base and refit, per tensor.
-      Last, DIR/NAME.mod.gguf: one patch mod with scale_ids every expert of every listed layer, pinning the base.
+      Last, DIR/NAME.mod.dpf: one patch mod with scale_ids every expert of every listed layer, pinning the base.
       Taps run GROUP layers at a time (one pass each), since a layer's Grams take about 4.3 GiB. Each layer's Grams
       go to DIR/blk.L.grams/ after the pass (a run stopped in the refit resumes there) and are removed once its
       records are written, unless --keep-grams.
@@ -192,7 +192,7 @@ def layer(a, ts, s, l, n_layer, E, F, NE, base_sha, ids_sha):
 
 def write_mod(a, layers, NE, E, F, base_sha):
     name = a.name or "gt1-fidelity-scales"
-    w = G.Writer(os.path.join(a.out, f"{name}.mod.gguf"), 64)
+    w = G.Writer(os.path.join(a.out, f"{name}.mod.dpf"), 64)
     w.kv("datum.gt.law_edition", G.U32, 3)
     w.kv("datum.mod.version", G.U32, 1)
     w.kv("datum.mod.name", G.STR, name)
@@ -206,7 +206,7 @@ def write_mod(a, layers, NE, E, F, base_sha):
             r = z[nm]
             w.tensor(f"blk.{l}.mod.ffn_{nm}_exps.scales", [10 * n_in // 256, rows, NE], 24, r.tobytes(), nbytes_=r.size)
     w.close()
-    log(f"wrote {os.path.join(a.out, name + '.mod.gguf')}")
+    log(f"wrote {os.path.join(a.out, name + '.mod.dpf')}")
 
 
 def main():

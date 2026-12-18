@@ -53,10 +53,10 @@ $PY "$here/tools/mod_scrub.py" --eval "$@" --scan "$work/calib.ids" --json "$wor
 stamp "scrub: no calibration sequence holds an eval prompt ($# eval files)"
 
 # ---- the mod ----
-[ -f "$work/mod/$name.mod.gguf" ] || $PY "$here/tools/train_mod.py" scales --layers "$layers" --ids "$work/calib.ids" \
+[ -f "$work/mod/$name.mod.dpf" ] || $PY "$here/tools/train_mod.py" scales --layers "$layers" --ids "$work/calib.ids" \
     --model "$model" --table "$table" --gtcal "$out/gtcal" --out "$work/mod" --seq "$seq" $taps \
     --teacher "$teacher" --group "$group" --name "$name"
-stamp "mod: $work/mod/$name.mod.gguf"
+stamp "mod: $work/mod/$name.mod.dpf"
 
 # ---- held-out NLL, base and mod, logits through a pipe ----
 vocab=$($PY -c "import sys; sys.path.insert(0, '$here/tools'); import gguf_lite as G
@@ -94,7 +94,7 @@ PYEOF
 }
 if [ -n "${BASE_NPZ:-}" ] && [ ! -f "$sc/base.npz" ]; then cp "$BASE_NPZ" "$sc/base.npz"; stamp "base scores from $BASE_NPZ"; fi
 score base "$model" "$table"
-score mod "$work/mod/$name.mod.gguf" "$model" "$table"
+score mod "$work/mod/$name.mod.dpf" "$model" "$table"
 $PY "$here/tools/nll.py" "$held" "$vocab" "$sc/base.npz" "$sc/mod.npz" | tee "$work/nll.txt"
 
 $PY - "$work" "$name" "$model" "$table" "$teacher" "$held" "$layers" "$here" "$where" <<'EOF'
@@ -110,7 +110,7 @@ b, m = (np.load(os.path.join(w, "scores", f"{k}.npz"))["nll"] for k in ("base", 
 if b.size != m.size: sys.exit(f"refused: the base scores hold {b.size} positions, the mod's {m.size}")
 d = m - b
 rep = dict(layers=layers, scored_on=where, model=sha(model), table=sha(table), teacher=sha(teacher), calib=sha(os.path.join(w, "calib.ids")),
-           heldout=sha(held), mod=sha(os.path.join(w, "mod", name + ".mod.gguf")), positions=int(b.size),
+           heldout=sha(held), mod=sha(os.path.join(w, "mod", name + ".mod.dpf")), positions=int(b.size),
            nll_base=float(b.mean()), nll_mod=float(m.mean()), delta=float(d.mean()), se=float(d.std(ddof=1) / np.sqrt(d.size)),
            scrub=json.load(open(os.path.join(w, "scrub.json")))["hits"],
            layer_reports={os.path.basename(p): json.load(open(p)) for p in sorted(glob.glob(os.path.join(w, "mod", "blk.*.scales.json")))})

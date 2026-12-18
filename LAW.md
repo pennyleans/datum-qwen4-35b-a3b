@@ -263,7 +263,7 @@ the host, as on the CPU. The Metal kernels run on an Apple M4 (see the evidence 
 
 ## L-9 Mods (edition 3.2, draft)
 
-A mod is a GGUF file, named `*.mod.gguf`, given ahead of a model's files; a mod after a model file is
+A mod is a file in the GGUF container layout, named `*.mod.dpf`, given ahead of a model's files; a mod after a model file is
 refused. It changes no operation of this law: a patch mod writes experts into the base before any backend
 reads them, and a splice mod adds experts that the router may choose. Mods mount in the order given.
 `df_mod_mount` in `src/df_mod.c` is the definition.
@@ -352,13 +352,13 @@ Metal refuses every mod until checked.
 
 | Check | Result |
 |---|---|
-| `fixtures/birth.mod.gguf` (splice, layers 0, 2, 4, 6, 3 experts each, down all zero, margins +inf) and `out.mod.gguf` (margins 1e6) in front of `tiny_gt.gguf` and `tiny.gguf`, written by `tools/make_tiny_mod.py`, 300 positions, AVX2, all threads | the base's logits digest `bb215928...743a86`, no expert enters |
-| `in.mod.gguf` (margins 0), `patch.mod.gguf` (layers 1, 2, 7, experts 1 and 5, router rows at 7, pins `tiny.gguf` as the second file) and the two together: scalar, 1 thread, token by token; AVX2, 1 thread, token by token; AVX2, all threads, layer by layer | one digest each: `06dba8e1...2d04f1` (474 entries), `bba24751...3988d8`, `617c7b9b...cc4c29` |
-| Copies of `tiny_gt.gguf` and `tiny.gguf` with `patch.mod.gguf`'s rows written in (`fixtures/mod_patch.equiv`), with no mod and with `in.mod.gguf` in front (`--allow-base-mismatch`) | `bba24751...3988d8` and `617c7b9b...cc4c29` |
-| `scales.mod.gguf` (scales for layer 0's 8 experts and experts 2 and 6 of layers 2 and 3, the merged gate and up bank at 2; expert 3 of layer 2 whole) and `scales_patch.mod.gguf` (the same experts whole: the base's blocks with those records written in, and expert 3): scalar, 1 thread, token by token; AVX2, 1 thread, token by token; AVX2, all threads, layer by layer | one digest, `7bd0e77a...c5e5bf`; with `patch.mod.gguf`, in either order, `0d126e69...572505` |
+| `fixtures/birth.mod.dpf` (splice, layers 0, 2, 4, 6, 3 experts each, down all zero, margins +inf) and `out.mod.dpf` (margins 1e6) in front of `tiny_gt.gguf` and `tiny.gguf`, written by `tools/make_tiny_mod.py`, 300 positions, AVX2, all threads | the base's logits digest `bb215928...743a86`, no expert enters |
+| `in.mod.dpf` (margins 0), `patch.mod.dpf` (layers 1, 2, 7, experts 1 and 5, router rows at 7, pins `tiny.gguf` as the second file) and the two together: scalar, 1 thread, token by token; AVX2, 1 thread, token by token; AVX2, all threads, layer by layer | one digest each: `06dba8e1...2d04f1` (474 entries), `bba24751...3988d8`, `617c7b9b...cc4c29` |
+| Copies of `tiny_gt.gguf` and `tiny.gguf` with `patch.mod.dpf`'s rows written in (`fixtures/mod_patch.equiv`), with no mod and with `in.mod.dpf` in front (`--allow-base-mismatch`) | `bba24751...3988d8` and `617c7b9b...cc4c29` |
+| `scales.mod.dpf` (scales for layer 0's 8 experts and experts 2 and 6 of layers 2 and 3, the merged gate and up bank at 2; expert 3 of layer 2 whole) and `scales_patch.mod.dpf` (the same experts whole: the base's blocks with those records written in, and expert 3): scalar, 1 thread, token by token; AVX2, 1 thread, token by token; AVX2, all threads, layer by layer | one digest, `7bd0e77a...c5e5bf`; with `patch.mod.dpf`, in either order, `0d126e69...572505` |
 | 38 cases: 28 byte patches of the mod files (`fixtures/mod.refuse`) and 10 sets (a wrong patch type, one expert patched twice, only mods, a wrong base, a mod after the model, a splice over an edition 2 base, scales over an IQ4_XS bank, one expert's scales from two mods, whole experts without a down bank beside scales, `.scales` without `scale_ids`) | each refused with its reason |
-| CUDA emulation (`-DDF_EMU`): `scales.mod.gguf` in front of the base, token by token (`--fuse 0`, `13`) and in passes of 33 (tensor kernels) and 7 positions | equal to the CPU at every position and layer; `7bd0e77a...c5e5bf` |
-| CUDA emulation (`-DDF_EMU`): `patch.mod.gguf` in front of the base, token by token (`--fuse 0`, `13`) and in passes of 33 positions with the tensor kernels | equal to the CPU at every position and layer; `bba24751...3988d8`, grid root `ce54e0c6...07c476`; `in.mod.gguf` refused by name |
+| CUDA emulation (`-DDF_EMU`): `scales.mod.dpf` in front of the base, token by token (`--fuse 0`, `13`) and in passes of 33 (tensor kernels) and 7 positions | equal to the CPU at every position and layer; `7bd0e77a...c5e5bf` |
+| CUDA emulation (`-DDF_EMU`): `patch.mod.dpf` in front of the base, token by token (`--fuse 0`, `13`) and in passes of 33 positions with the tensor kernels | equal to the CPU at every position and layer; `bba24751...3988d8`, grid root `ce54e0c6...07c476`; `in.mod.dpf` refused by name |
 | Every edition 3 and edition 2 digest in `DIGESTS` | unchanged |
 
 ## Evidence for sampling (edition 3.2, draft; `sh check.sh`, `sh run_m3.sh`)

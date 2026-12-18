@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
 """Mod fixtures (LAW.md L-9) for fixtures/tiny_gt.gguf in front of fixtures/tiny.gguf. A mod goes in front of
-both and names tiny_gt.gguf's SHA-256 as its base; patch.mod.gguf, which also writes router rows into
-tiny.gguf, pins that file as the set's second (engram_sha256):  m2 ... A.mod.gguf [B.mod.gguf ...] tiny_gt.gguf tiny.gguf
+both and names tiny_gt.gguf's SHA-256 as its base; patch.mod.dpf, which also writes router rows into
+tiny.gguf, pins that file as the set's second (engram_sha256):  m2 ... A.mod.dpf [B.mod.dpf ...] tiny_gt.gguf tiny.gguf
 
-  OUT/birth.mod.gguf     splice, layers 0 2 4 6, 3 experts each: down all zero, every margin +inf
-  OUT/out.mod.gguf       splice, the same layers and router rows as in.mod.gguf, real down, margins 1e6
-  OUT/in.mod.gguf        splice, layers 0 2 4 6, 3 experts each, margin 0: experts enter
-  OUT/patch.mod.gguf     patch, layers 1 2 7, experts 1 and 5 in the banks' own types (layer 2's bank is
+  OUT/birth.mod.dpf     splice, layers 0 2 4 6, 3 experts each: down all zero, every margin +inf
+  OUT/out.mod.dpf       splice, the same layers and router rows as in.mod.dpf, real down, margins 1e6
+  OUT/in.mod.dpf        splice, layers 0 2 4 6, 3 experts each, margin 0: experts enter
+  OUT/patch.mod.dpf     patch, layers 1 2 7, experts 1 and 5 in the banks' own types (layer 2's bank is
                          a merged gate and up); layer 7 also patches the two router rows
-  OUT/wrongtype.mod.gguf patch, layer 0, with GT1_XS gate and up where the bank holds GT2_XS: refused
-  OUT/scales.mod.gguf    patch, layers 0 2 3: new block scales (d, ls) for whole base experts (layer 0 all of them,
+  OUT/wrongtype.mod.dpf patch, layer 0, with GT1_XS gate and up where the bank holds GT2_XS: refused
+  OUT/scales.mod.dpf    patch, layers 0 2 3: new block scales (d, ls) for whole base experts (layer 0 all of them,
                          layers 2 and 3 experts 2 and 6); layer 2 also patches expert 3 whole
-  OUT/scales_patch.mod.gguf  patch: the same experts whole, the base's blocks with those scales written in (and
-                         expert 3): the same logits as scales.mod.gguf
-  OUT/scales_iq.mod.gguf patch, layer 4 (IQ4_XS bank): scales, refused
-  OUT/scales_nodown.mod.gguf, OUT/scales_noids.mod.gguf  scales.mod.gguf without layer 2's down bank, without layer
+  OUT/scales_patch.mod.dpf  patch: the same experts whole, the base's blocks with those scales written in (and
+                         expert 3): the same logits as scales.mod.dpf
+  OUT/scales_iq.mod.dpf patch, layer 4 (IQ4_XS bank): scales, refused
+  OUT/scales_nodown.mod.dpf, OUT/scales_noids.mod.dpf  scales.mod.dpf without layer 2's down bank, without layer
                          3's scale_ids: refused
-  OUT/mod_patch.equiv    the byte copies that give the base patch.mod.gguf patches: per line the target
-                         (tiny_gt.gguf or tiny.gguf), its offset, the offset in patch.mod.gguf, the length
+  OUT/mod_patch.equiv    the byte copies that give the base patch.mod.dpf patches: per line the target
+                         (tiny_gt.gguf or tiny.gguf), its offset, the offset in patch.mod.dpf, the length
                          (multiples of 32)
-  OUT/mod.refuse         byte patches of in.mod.gguf and patch.mod.gguf, one refusal each: file, name,
+  OUT/mod.refuse         byte patches of in.mod.dpf and patch.mod.dpf, one refusal each: file, name,
                          offset, bytes (decimal, comma separated), the text the refusal must contain
 Layer 4 of the base has IQ4_XS experts and no rotation, layer 6 a Q8_0 down: spliced experts there
 still read H_64 x and H_64 h, so the per-expert rotation is on the path.
@@ -74,7 +74,7 @@ def head(path, mode, layers, name, engram=False):
 
 def splice(name, K, margin, zero_down, routers=None):
     layers = [0, 2, 4, 6]
-    w = head(os.path.join(out, f'{name}.mod.gguf'), 'splice', layers, f'tiny-{name}')
+    w = head(os.path.join(out, f'{name}.mod.dpf'), 'splice', layers, f'tiny-{name}')
     rows = routers or {il: router(il, K) for il in layers}
     for il in layers:
         p = f'blk.{il}.mod.'
@@ -93,7 +93,7 @@ splice('out', 3, 1e6, False, rows_in)
 
 # patch: the banks' own types; equiv lines give the same bytes written into copies of the base files
 IDS = [1, 5]
-w = head(os.path.join(out, 'patch.mod.gguf'), 'patch', [1, 2, 7], 'tiny-patch', engram=True)
+w = head(os.path.join(out, 'patch.mod.dpf'), 'patch', [1, 2, 7], 'tiny-patch', engram=True)
 parts = []                                       # (target, base tensor, base offset in it, mod tensor, mod offset, length)
 for il in (1, 2, 7):
     p, b = f'blk.{il}.mod.', f'blk.{il}.'
@@ -118,16 +118,16 @@ for il in (1, 2, 7):
         for k, e in enumerate(IDS):
             parts.append(('tiny.gguf', b + 'ffn_gate_inp.weight', e * E * 4, p + 'ffn_gate_inp.weight', k * E * 4, E * 4))
 w.close()
-TP = {t['name']: t for t in G.read(os.path.join(out, 'patch.mod.gguf'))[1]}
+TP = {t['name']: t for t in G.read(os.path.join(out, 'patch.mod.dpf'))[1]}
 with open(os.path.join(out, 'mod_patch.equiv'), 'w') as f:
     for tgt, bt, bo, pt, po, n in parts:
         at = (TB if tgt == 'tiny_gt.gguf' else T0)[bt]['offset'] + bo      # in the target file
-        mo = TP[pt]['offset'] + po                                         # in patch.mod.gguf
+        mo = TP[pt]['offset'] + po                                         # in patch.mod.dpf
         assert at % 32 == 0 and mo % 32 == 0 and n % 32 == 0
         f.write(f'{tgt} {at} {mo} {n}\n')
 
 # a patch whose types differ from the bank's (layer 0 holds GT2_XS gate and up)
-w = head(os.path.join(out, 'wrongtype.mod.gguf'), 'patch', [0], 'tiny-wrongtype')
+w = head(os.path.join(out, 'wrongtype.mod.dpf'), 'patch', [0], 'tiny-wrongtype')
 w.tensor('blk.0.mod.expert_ids', [1], 26, np.array([3], np.int32).tobytes(), nbytes_=4)
 w.tensor('blk.0.mod.ffn_gate_exps.weight', [E, F, 1], 1001, gt(1001, F, E))
 w.tensor('blk.0.mod.ffn_up_exps.weight', [E, F, 1], 1001, gt(1001, F, E))
@@ -158,7 +158,7 @@ def rescale(ttype, raw):
     return rec.tobytes(), b.tobytes()
 
 
-class Keep:                                       # the tensors of scales.mod.gguf, written once all exist
+class Keep:                                       # the tensors of scales.mod.dpf, written once all exist
     def __init__(self): self.t = []
     def tensor(self, *a, **k): self.t.append((a, k))
     def write(self, name, drop=()):
@@ -169,7 +169,7 @@ class Keep:                                       # the tensors of scales.mod.gg
 
 
 ws = Keep()
-wp = head(os.path.join(out, 'scales_patch.mod.gguf'), 'patch', sorted(SC), 'tiny-scales-patch')
+wp = head(os.path.join(out, 'scales_patch.mod.dpf'), 'patch', sorted(SC), 'tiny-scales-patch')
 for il in sorted(SC):
     p, b = f'blk.{il}.mod.', f'blk.{il}.'
     merged = b + 'ffn_gate_up_exps.weight' in TB
@@ -201,12 +201,12 @@ for il in sorted(SC):
     wp.tensor(p + 'ffn_gate_exps.weight', [E, F, len(ids)], gtype, b''.join(full[e][0] for e in ids))
     wp.tensor(p + 'ffn_up_exps.weight', [E, F, len(ids)], utype, b''.join(full[e][1] for e in ids))
     wp.tensor(p + 'ffn_down_exps.weight', [F, E, len(ids)], dtype, b''.join(full[e][2] for e in ids))
-ws.write('scales.mod.gguf'); wp.close()
-ws.write('scales_nodown.mod.gguf', {'blk.2.mod.ffn_down_exps.weight'})   # whole experts without their down bank: refused
-ws.write('scales_noids.mod.gguf', {'blk.3.mod.scale_ids'})               # .scales without scale_ids: refused
+ws.write('scales.mod.dpf'); wp.close()
+ws.write('scales_nodown.mod.dpf', {'blk.2.mod.ffn_down_exps.weight'})   # whole experts without their down bank: refused
+ws.write('scales_noids.mod.dpf', {'blk.3.mod.scale_ids'})               # .scales without scale_ids: refused
 
 # scales on a bank that is not GT1_XS or GT2_XS (layer 4: IQ4_XS)
-w = head(os.path.join(out, 'scales_iq.mod.gguf'), 'patch', [4], 'tiny-scales-iq')
+w = head(os.path.join(out, 'scales_iq.mod.dpf'), 'patch', [4], 'tiny-scales-iq')
 w.tensor('blk.4.mod.scale_ids', [1], 26, np.array([2], np.int32).tobytes(), nbytes_=4)
 for nm, a, r in (('gate', E, F), ('up', E, F), ('down', F, E)):
     w.tensor(f'blk.4.mod.ffn_{nm}_exps.scales', [10 * a // 256, r, 1], 24, bytes(10 * a // 256 * r), nbytes_=10 * a // 256 * r)
@@ -214,7 +214,7 @@ w.close()
 
 # refusal cases: byte patches
 cases = []
-for fn in ('in.mod.gguf', 'patch.mod.gguf', 'scales.mod.gguf'):
+for fn in ('in.mod.dpf', 'patch.mod.dpf', 'scales.mod.dpf'):
     raw = open(os.path.join(out, fn), 'rb').read()
     TT = {t['name']: t for t in G.read(os.path.join(out, fn))[1]}
 
@@ -229,7 +229,7 @@ for fn in ('in.mod.gguf', 'patch.mod.gguf', 'scales.mod.gguf'):
 
     def name_at(name): return raw.index(struct.pack('<Q', len(name)) + name.encode()) + 8 + len(name) - 1
     def f32(x): return list(struct.pack('<f', x))
-    if fn == 'in.mod.gguf':
+    if fn == 'in.mod.dpf':
         sha = kv_at('datum.mod.base_sha256') + 8
         mg = TT['blk.2.mod.gate_margin']['offset']
         ri = TT['blk.4.mod.ffn_gate_inp.weight']['offset']
@@ -253,7 +253,7 @@ for fn in ('in.mod.gguf', 'patch.mod.gguf', 'scales.mod.gguf'):
             (fn, 'stray_tensor', name_at('blk.6.mod.gate_margin'), [ord('X')], 'is not a part of'),
             (fn, 'alignment', info_at('blk.0.mod.ffn_gate_inp.weight'), [32], 'multiple of 64 bytes'),
         ]
-    elif fn == 'scales.mod.gguf':
+    elif fn == 'scales.mod.dpf':
         si = TT['blk.2.mod.scale_ids']['offset']
         gs = TT['blk.3.mod.ffn_gate_exps.scales']['offset']
         ds = TT['blk.0.mod.ffn_down_exps.scales']['offset']
