@@ -10,7 +10,7 @@ On the reference prompt, an x86-64 CPU (AVX2), an Apple M4 (both NEON CPU and Me
 
 ## Quick start
 
-With GCC or Clang on Linux, macOS or WSL, run the local check. It builds Datum, tests 15 kernels, verifies synthetic Edition 2, Edition 3 and MTP models, and checks 15 format refusals. No model download, Python installation or CUDA toolkit is required.
+With GCC or Clang on Linux, macOS or WSL, run the local check. It builds Datum, tests 15 kernels, verifies synthetic Edition 2, Edition 3 and MTP models, checks 15 format refusals, and runs the chat server's checks on a synthetic chat model (with Python 3, when present). No model download, Python installation or CUDA toolkit is required.
 
 ```sh
 git clone https://github.com/pennyleans/datum-qwen4-35b-a3b datum
@@ -53,6 +53,18 @@ sh ask.sh -e off \
 ```
 
 Datum answers one question per run with greedy decoding. Pass the stock `UD-IQ4_XS` model and `Q8_0` table paths to query the stock files the same way. Add `-c` to run on the CPU or `-d` to print a SHA-256 digest of the logits.
+
+### Chat and a local server (OpenAI and Ollama APIs)
+
+```sh
+gt="models/Qwen4-35B-A3B-GT1.gguf models/Qwen4-35B-A3B-GT1-engram.gguf_file"
+sh datum.sh chat $gt     # a conversation in this terminal
+sh datum.sh serve $gt    # OpenAI and Ollama APIs on http://127.0.0.1:11434
+```
+
+`datum.sh` builds Datum for this machine on first use (CUDA on an NVIDIA GPU, Metal on Apple silicon, the CPU otherwise) and keeps the model loaded. In `chat`, answers stream as they are generated, the reasoning shows dimmed (`--hide-think` or `/think hide` keeps only a count), and each turn reuses the context of the one before. `/help` lists the commands: `/effort`, `/system`, `/temp`, `/retry`, `/save`, `/load` and `/receipt`.
+
+`serve` answers the OpenAI API (`/v1/chat/completions`, `/v1/completions`, `/v1/models`) and the Ollama API (`/api/chat`, `/api/generate`, `/api/tags`), so apps and scripts built for either one connect by its address. When Ollama already holds port 11434, add `--port 11435`. The server streams, takes tool definitions and returns tool calls, holds answers to a JSON schema (`response_format`, or Ollama's `format`), reuses the longest shared start of each prompt, and sets other conversations aside in host memory so that switching between chats does not process them again. At temperature 0 its answer equals the answer of `ask.sh`, token for token. Every answer carries a receipt: SHA-256 digests of the prompt and answer tokens, with the sampler settings and seed. `--receipts DIR` writes one file per answer, and `sh datum.sh replay RECEIPT.json MODEL TABLE` generates the answer again and reports `MATCH` or `DIFFERS`. `sh datum.sh` alone lists every option.
 
 ## Performance
 
@@ -116,6 +128,7 @@ Changing the order of floating-point additions can change the last bits of a sco
 | [src/df_fwd.cu](src/df_fwd.cu) · [ptx/](ptx/) | NVIDIA CUDA kernels (PT5 word decode and integer Tensor Core prefill) and compiled PTX |
 | [src/df_metal.m](src/df_metal.m) · [src/df_metal.metal](src/df_metal.metal) | Apple Metal 32-lane `simdgroup` kernels and zero-copy unified-memory runtime |
 | [src/df_model.c](src/df_model.c) · [src/df_tok.c](src/df_tok.c) | Model execution (including MTP draft verification) and tokenization |
+| [datum.sh](datum.sh) · [src/datum_serve.c](src/datum_serve.c) · [src/df_run.c](src/df_run.c) | Chat and the local server: one context across requests (prefix reuse, checkpoints, conversations set aside), the Qwen4 chat format with tools ([src/df_chat.c](src/df_chat.c)), JSON-schema output ([src/df_grammar.c](src/df_grammar.c)) |
 | [tools/quant_gt.py](tools/quant_gt.py) · [src/gtcal.c](src/gtcal.c) | Edition 3 Hadamard + GPTQ + discrete-polish converter and calibration tap driver |
 | [fixtures/](fixtures/) | Reference inputs, weight slices and synthetic Edition 2, Edition 3 and MTP test models |
 | [speed.sh](speed.sh) · [speed_gt.sh](speed_gt.sh) | Paired benchmarks against stock `llama.cpp` and stock `UD-IQ4_XS` |
@@ -136,7 +149,7 @@ Not in GPU memory. `Qwen4-35B-A3B-GT1` holds **16.36 GiB** on Apple Metal and **
 
 ### Does Qwen4-35B-A3B-GT1 work with llama.cpp, Ollama, or LM Studio?
 
-No. `Qwen4-35B-A3B-GT1` uses private GGUF tensor types (`1001` `DF_GT1_XS`, `1002` `DF_GT2_XS`, `1005` `DF_GT4_E128`) and the `(1/8) H_64` Walsh-Hadamard rotation specified in [`LAW.md`](LAW.md) Edition 3. Stock `llama.cpp`, Ollama and LM Studio cannot decode those blocks. Build and run it with Datum 0.3.0 (`FILES=gt sh verify.sh` or `sh ask.sh`), which compiles from C/Objective-C source in seconds with zero Python or `llama.cpp` runtime dependencies. For standard GGUF loaders, use [`i64systems/Qwen4-35B-A3B-Datum`](https://huggingface.co/i64systems/Qwen4-35B-A3B-Datum).
+No. `Qwen4-35B-A3B-GT1` uses private GGUF tensor types (`1001` `DF_GT1_XS`, `1002` `DF_GT2_XS`, `1005` `DF_GT4_E128`) and the `(1/8) H_64` Walsh-Hadamard rotation specified in [`LAW.md`](LAW.md) Edition 3. Stock `llama.cpp`, Ollama and LM Studio cannot decode those blocks. Build and run it with Datum 0.3.0 (`FILES=gt sh verify.sh` or `sh ask.sh`), which compiles from C/Objective-C source in seconds with zero Python or `llama.cpp` runtime dependencies. For standard GGUF loaders, use [`i64systems/Qwen4-35B-A3B-Datum`](https://huggingface.co/i64systems/Qwen4-35B-A3B-Datum). Datum's own server (`sh datum.sh serve`) speaks the OpenAI and Ollama APIs, so apps built for either one can use `Qwen4-35B-A3B-GT1` through it.
 
 ### How close is Qwen4-35B-A3B-GT1 to stock 4-bit Qwen4-35B-A3B?
 
