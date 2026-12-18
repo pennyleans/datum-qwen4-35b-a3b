@@ -51,7 +51,7 @@ def score(he: bytes = b"", mbpp: bytes = b"", lcb: bytes = b"") -> dict:
                                           num_process_evaluate=8, timeout=6)
     per = {p[0]: bool(all(x > 0 for x in results[i][0])) for i, p in enumerate(probs)}     # LCB: every test > 0
     out["lcb"] = dict(tasks=len(per), plus=sum(per.values()), pass_at_1=metrics["pass@1"], per_task=per)
-    return out
+    return json.loads(json.dumps(out, default=lambda o: o.item() if hasattr(o, "item") else str(o)))   # plain types: the caller has no numpy
 
 
 @app.local_entrypoint()
