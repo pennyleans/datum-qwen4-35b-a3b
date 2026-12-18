@@ -10,13 +10,13 @@
  *            positions (df_card_prefill); the same bytes as tap. LAYERS may instead name the MTP block
  *            (n_layer) alone: its record at index i is that of the pair (trunk at i, token i + 1), so a
  *            sequence gives SEQ - 1 of them.
- *        gtcal tap-res LAYER THREADS IDS FROM FILE...
- *        gtcal tap-res-card LAYER BATCH IDS FROM PTX FILE...   (a build with -DDF_CUDA and src/df_card.c)
+ *        gtcal tap-res LAYER THREADS IDS AT FILE...
+ *        gtcal tap-res-card LAYER BATCH IDS AT PTX FILE...   (a build with -DDF_CUDA and src/df_card.c)
  *            for tools/train_think.py: IDS holds one sequence a line, each run in a fresh context (on the card
- *            fed layer by layer in passes of up to BATCH positions), only through LAYER; FROM is a file of
- *            one position a line (the first one to write; "-": 0 for every line). A text line comes first:
- *            GTRES1 n_embd hc n_lines LAYER; then per line an int32 count and, per written position, the
- *            residual streams [hc][n_embd] the FFN's output joins, the FFN's inject [hc] and its input cur
+ *            fed layer by layer in passes of up to BATCH positions), only through LAYER; AT gives per line the
+ *            positions to write, strictly ascending ("-": every position of every line). A text line comes
+ *            first: GTRES1 n_embd hc n_lines LAYER; then per line an int32 count and, per written position,
+ *            the residual streams [hc][n_embd] the FFN's output joins, the FFN's inject [hc] and its input cur
  *            [n_embd], binary32. The card's records are the CPU's bytes.
  *        gtcal table TYPE THREADS FILE...
  *            the set's n-gram table (per_layer_token_embd.weight, Q8_0) as TYPE 1003, 1004 or 1005 blocks on
@@ -51,8 +51,13 @@ static void tap(void *user, const char *name, int layer, const float *x, int n) 
 }
 
 /* ---- gtcal tap-res: one layer's FFN side, position by position, for tools/train_think.py ---- */
-static float *rs_rec; static int rs_layer, rs_pos, rs_from, rs_hcd, rs_hc, rs_e;
-static void rs_write(const float *rec, int pos) { if (pos >= rs_from) fwrite(rec, 4, (size_t)(rs_hcd + rs_hc + rs_e), out); }
+static float *rs_rec; static int rs_layer, rs_pos, rs_hcd, rs_hc, rs_e, rs_k, rs_n_at;
+static const int32_t *rs_at;        /* the line's positions to write, or NULL: all */
+static void rs_write(const float *rec, int pos) {
+    if (rs_at && (rs_k >= rs_n_at || rs_at[rs_k] != pos)) return;
+    rs_k++;
+    fwrite(rec, 4, (size_t)(rs_hcd + rs_hc + rs_e), out);
+}
 static void tap_rs(void *user, const char *name, int layer, const float *x, int n) {
     (void)user;
     if (layer != rs_layer) return;
@@ -87,12 +92,17 @@ static int32_t *read_lines(const char *path, int **off_out, int *n_lines) {
 }
 static int tap_res(int argc, char **argv, int card) {
     char err[256];
-    int L = atoi(argv[2]), arg = atoi(argv[3]), n_lines, *off, n_from = 0, *from_off = NULL;
-    int32_t *tok = read_lines(argv[4], &off, &n_lines), *from = NULL;
+    int L = atoi(argv[2]), arg = atoi(argv[3]), n_lines, *off, n_at = 0, *at_off = NULL;
+    int32_t *tok = read_lines(argv[4], &off, &n_lines), *at = NULL;
     if (!tok) { fprintf(stderr, "refused: cannot read %s\n", argv[4]); return 3; }
-    if (strcmp(argv[5], "-") && (!(from = read_lines(argv[5], &from_off, &n_from)) || n_from != n_lines || from_off[n_from] != n_from)) {
-        fprintf(stderr, "refused: FROM %s needs one position a line for each of the %d lines\n", argv[5], n_lines); return 3;
+    if (strcmp(argv[5], "-") && (!(at = read_lines(argv[5], &at_off, &n_at)) || n_at != n_lines)) {
+        fprintf(stderr, "refused: AT %s needs a line of positions for each of the %d lines\n", argv[5], n_lines); return 3;
     }
+    for (int i = 0; at && i < n_lines; i++)
+        for (int j = at_off[i]; j < at_off[i + 1]; j++)
+            if (at[j] >= off[i + 1] - off[i] || (j > at_off[i] && at[j] <= at[j - 1])) {
+                fprintf(stderr, "refused: AT line %d is not strictly ascending positions of its sequence\n", i + 1); return 3;
+            }
     df_model *m = df_model_load((const char **)(argv + 6 + card), argc - 6 - card, err, sizeof err);
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
     if (m->n_mod) { fprintf(stderr, "refused: %s\n", "gtcal takes no mods (L-9): its taps are of the base"); return 3; }
@@ -116,8 +126,8 @@ static int tap_res(int argc, char **argv, int card) {
 #endif
     for (int i = 0; i < n_lines; i++) {
         int n = off[i + 1] - off[i];
-        rs_from = from ? from[i] : 0;
-        int32_t cnt = n > rs_from ? n - rs_from : 0;
+        rs_at = at ? at + at_off[i] : NULL; rs_n_at = at ? at_off[i + 1] - at_off[i] : 0; rs_k = 0;
+        int32_t cnt = at ? rs_n_at : n;
         fwrite(&cnt, 4, 1, out);
 #ifdef DF_CUDA
         if (c) {
@@ -142,7 +152,7 @@ static int tap_res(int argc, char **argv, int card) {
 #ifdef DF_CUDA
     if (c) df_card_free(c);
 #endif
-    df_model_free(m); free(tok); free(off); free(from); free(from_off); free(rs_rec);
+    df_model_free(m); free(tok); free(off); free(at); free(at_off); free(rs_rec);
     return fclose(out) != 0;
 }
 
@@ -271,7 +281,7 @@ static int table(int argc, char **argv) {       /* gtcal table TYPE THREADS FILE
 
 int main(int argc, char **argv) {
     char err[256];
-    if (argc < 4) { fprintf(stderr, "usage: gtcal decode NAME FILE... | gtcal tap LAYERS SEQ THREADS IDS FILE... | gtcal tap-res LAYER THREADS IDS FROM FILE... | gtcal table TYPE THREADS FILE...\n"); return 2; }
+    if (argc < 4) { fprintf(stderr, "usage: gtcal decode NAME FILE... | gtcal tap LAYERS SEQ THREADS IDS FILE... | gtcal tap-res LAYER THREADS IDS AT FILE... | gtcal table TYPE THREADS FILE...\n"); return 2; }
     out = stdout;
     setvbuf(out, NULL, _IOFBF, 1 << 22);
     if (!strcmp(argv[1], "table")) return table(argc, argv);
