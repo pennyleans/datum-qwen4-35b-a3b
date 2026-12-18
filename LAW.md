@@ -1,6 +1,6 @@
 # Datum arithmetic law
 
-Status: edition 3, 2026-12-17 (draft). Edition 1 (2026-12-10) kept binary32 activations in every product;
+Status: edition 3, 2026-12-18. Edition 1 (2026-12-10) kept binary32 activations in every product;
 edition 2 (2026-12-11) changed L-5 only: products against coded weights are exact integer sums. Edition 3
 adds storage and changes nothing before it: five block types (L-2b; four balanced ternary, one of 4-bit
 codes), an exact Walsh-Hadamard rotation at the routed experts and the n-gram rows of a file that uses
@@ -34,7 +34,7 @@ Block decoders, per 256 weights:
 - Q4_K (144 bytes): `w = fma(d * sc, q, -(dmin * m))`. gguf-py rounds `d*sc*q` and `dmin*m`
   separately; the law fuses the last step. Bit-equal on the fixture; allowed gap 1 ulp.
 
-## L-2b Balanced ternary storage (edition 3)
+## L-2b Edition 3 block storage
 
 Five block types with private GGUF ids, for the routed expert banks and the n-gram table only. A weight is
 `(d * ls) * w`, two multiplies in that order (the form of IQ4_XS): `d` the block's binary16 scale widened
@@ -263,6 +263,7 @@ the host, as on the CPU. The Metal kernels run on an Apple M4 (see the evidence 
 | Metal on an Apple M4: `df_card_generate` on the MTP synthetic model with D 0, 1, 2, 3 and 7, the block's own drafts and the forced ones, in steps and in passes of 4 to 9 positions, `--fuse 0` and `7`, a stop token; and with the edition 3 trunk and an edition 3 MTP layer | the logits digest of plain steps and the grid root of plain steps; the drafts' logits equal the CPU's for every D and flag set; with the rollback left out, another digest |
 | Metal on an Apple M4 (24 GB): the real 35B file with its MTP block (`blk.40`, Q5_K experts, staged as a spillover layer), check prompt and 27 greedy steps: MTP off; `df_card_generate` with D 3; forced drafts with D 3 and 7 | logits digest `747fcc60...9282e9` in every run, with 12 to 14 drafts rejected and rolled back; draft digests equal the CPU's: `25b2a7c3...f9fe32`, `069d8b9d...728902`, `d553c406...bb123d` |
 | The CUDA emulation: converter records from `gtcal tap-card` (the card in passes of 7 or 32 positions, a fresh context per sequence of 32) against `gtcal tap` (CPU steps), 9 sequences of `fixtures/tiny.ids`: edition 2 layers 0, 3, 5; edition 3 layers 1, 2, 7; the MTP block alone | the same bytes |
+| Real release pair (`Qwen4-35B-A3B-GT1.gguf` `72538268...ea5f36` with `Qwen4-35B-A3B-GT1-engram.gguf_file` `c7810a76...54c34`), check prompt and 27 greedy steps (`check.sh` step 4): x86-64 AVX2 (24 threads) and RTX 3090 Ti CUDA on WSL, Apple M4 NEON and Apple M4 Metal on macOS (24 GB Mac mini), and with MTP drafts (D 3, 16 of 33 kept) on x86-64 CPU, Apple M4 NEON, RTX 3090 Ti CUDA and Apple M4 Metal | one logits digest in every run, `439cbeac...af63a44`, pinned as `gt_model_logits` |
 | Every edition 2 digest in `DIGESTS` | unchanged |
 
 ## Evidence at M1
