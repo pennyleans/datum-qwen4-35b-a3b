@@ -9,6 +9,11 @@ tiny.gguf, pins that file as the set's second (engram_sha256):  m2 ... A.mod.ggu
   OUT/patch.mod.gguf     patch, layers 1 2 7, experts 1 and 5 in the banks' own types (layer 2's bank is
                          a merged gate and up); layer 7 also patches the two router rows
   OUT/wrongtype.mod.gguf patch, layer 0, with GT1_XS gate and up where the bank holds GT2_XS: refused
+  OUT/scales.mod.gguf    patch, layers 0 2 3: new block scales (d, ls) for whole base experts (layer 0 all of them,
+                         layers 2 and 3 experts 2 and 6); layer 2 also patches expert 3 whole
+  OUT/scales_patch.mod.gguf  patch: the same experts whole, the base's blocks with those scales written in (and
+                         expert 3): the same logits as scales.mod.gguf
+  OUT/scales_iq.mod.gguf patch, layer 4 (IQ4_XS bank): scales, refused
   OUT/mod_patch.equiv    the byte copies that give the base patch.mod.gguf patches: per line the target
                          (tiny_gt.gguf or tiny.gguf), its offset, the offset in patch.mod.gguf, the length
                          (multiples of 32)
@@ -127,9 +132,75 @@ w.tensor('blk.0.mod.ffn_up_exps.weight', [E, F, 1], 1001, gt(1001, F, E))
 w.tensor('blk.0.mod.ffn_down_exps.weight', [F, E, 1], 1002, gt(1002, E, F))
 w.close()
 
+# scales (L-9): records of 10 bytes (d, ls[8]) per block, in the order of the expert's rows
+SC = {0: list(range(NE)), 2: [2, 6], 3: [2, 6]}
+WH = {2: [3]}
+
+
+def base_rows(name, row0, rows, n_in, ttype):
+    t = TB[name]; rb = C.BYTES[ttype] * n_in // 256
+    with open(base, 'rb') as f: f.seek(t['offset'] + row0 * rb); return f.read(rows * rb)
+
+
+def rescale(ttype, raw):
+    """new canonical scales for the blocks of raw: (records [nb, 10], the blocks with them written in)"""
+    bb = C.BYTES[ttype]; nb = len(raw) // bb
+    b = np.frombuffer(raw, np.uint8).reshape(nb, bb).copy()
+    d = b[:, 0:2].copy().view(np.float16).reshape(nb).astype(np.float32)
+    d2 = (d * rng.uniform(0.8, 1.25, nb)).astype(np.float16)
+    ls = b[:, 4:12].copy().view(np.int8).astype(np.int32)
+    ls2 = np.clip(ls + rng.integers(-3, 4, ls.shape), -127, 127).astype(np.int8)
+    assert np.all(np.isfinite(d2)) and not np.any(np.signbit(d2))
+    rec = np.concatenate([d2.view(np.uint8).reshape(nb, 2), ls2.view(np.uint8)], 1)
+    b[:, 0:2] = rec[:, 0:2]; b[:, 4:12] = rec[:, 2:10]
+    return rec.tobytes(), b.tobytes()
+
+
+ws = head(os.path.join(out, 'scales.mod.gguf'), 'patch', sorted(SC), 'tiny-scales')
+wp = head(os.path.join(out, 'scales_patch.mod.gguf'), 'patch', sorted(SC), 'tiny-scales-patch')
+for il in sorted(SC):
+    p, b = f'blk.{il}.mod.', f'blk.{il}.'
+    merged = b + 'ffn_gate_up_exps.weight' in TB
+    gname = b + ('ffn_gate_up_exps.weight' if merged else 'ffn_gate_exps.weight')
+    uname = b + ('ffn_gate_up_exps.weight' if merged else 'ffn_up_exps.weight')
+    gtype, utype, dtype = TB[gname]['type'], TB[uname]['type'], TB[b + 'ffn_down_exps.weight']['type']
+    whole = {e: (gt(gtype, F, E), gt(utype, F, E), gt(dtype, E, F)) for e in WH.get(il, [])}
+    rec, full = ([], [], []), {}
+    for e in SC[il]:
+        g0, u0 = (2 * e * F, (2 * e + 1) * F) if merged else (e * F, e * F)
+        parts = [rescale(gtype, base_rows(gname, g0, F, E, gtype)), rescale(utype, base_rows(uname, u0, F, E, utype)),
+                 rescale(dtype, base_rows(b + 'ffn_down_exps.weight', e * E, E, F, dtype))]
+        for j in range(3): rec[j].append(parts[j][0])
+        full[e] = tuple(x[1] for x in parts)
+    if whole:
+        ids = sorted(whole)
+        ws.tensor(p + 'expert_ids', [len(ids)], 26, np.array(ids, np.int32).tobytes(), nbytes_=4 * len(ids))
+        ws.tensor(p + 'ffn_gate_exps.weight', [E, F, len(ids)], gtype, b''.join(whole[e][0] for e in ids))
+        ws.tensor(p + 'ffn_up_exps.weight', [E, F, len(ids)], utype, b''.join(whole[e][1] for e in ids))
+        ws.tensor(p + 'ffn_down_exps.weight', [F, E, len(ids)], dtype, b''.join(whole[e][2] for e in ids))
+    S = len(SC[il])
+    ws.tensor(p + 'scale_ids', [S], 26, np.array(SC[il], np.int32).tobytes(), nbytes_=4 * S)
+    ws.tensor(p + 'ffn_gate_exps.scales', [10 * E // 256, F, S], 24, b''.join(rec[0]), nbytes_=10 * E // 256 * F * S)
+    ws.tensor(p + 'ffn_up_exps.scales', [10 * E // 256, F, S], 24, b''.join(rec[1]), nbytes_=10 * E // 256 * F * S)
+    ws.tensor(p + 'ffn_down_exps.scales', [10 * F // 256, E, S], 24, b''.join(rec[2]), nbytes_=10 * F // 256 * E * S)
+    full.update(whole)
+    ids = sorted(full)
+    wp.tensor(p + 'expert_ids', [len(ids)], 26, np.array(ids, np.int32).tobytes(), nbytes_=4 * len(ids))
+    wp.tensor(p + 'ffn_gate_exps.weight', [E, F, len(ids)], gtype, b''.join(full[e][0] for e in ids))
+    wp.tensor(p + 'ffn_up_exps.weight', [E, F, len(ids)], utype, b''.join(full[e][1] for e in ids))
+    wp.tensor(p + 'ffn_down_exps.weight', [F, E, len(ids)], dtype, b''.join(full[e][2] for e in ids))
+ws.close(); wp.close()
+
+# scales on a bank that is not GT1_XS or GT2_XS (layer 4: IQ4_XS)
+w = head(os.path.join(out, 'scales_iq.mod.gguf'), 'patch', [4], 'tiny-scales-iq')
+w.tensor('blk.4.mod.scale_ids', [1], 26, np.array([2], np.int32).tobytes(), nbytes_=4)
+for nm, a, r in (('gate', E, F), ('up', E, F), ('down', F, E)):
+    w.tensor(f'blk.4.mod.ffn_{nm}_exps.scales', [10 * a // 256, r, 1], 24, bytes(10 * a // 256 * r), nbytes_=10 * a // 256 * r)
+w.close()
+
 # refusal cases: byte patches
 cases = []
-for fn in ('in.mod.gguf', 'patch.mod.gguf'):
+for fn in ('in.mod.gguf', 'patch.mod.gguf', 'scales.mod.gguf'):
     raw = open(os.path.join(out, fn), 'rb').read()
     TT = {t['name']: t for t in G.read(os.path.join(out, fn))[1]}
 
@@ -167,6 +238,19 @@ for fn in ('in.mod.gguf', 'patch.mod.gguf'):
             (fn, 'd_minus_zero', gd, [0, 0x80], 'L-8b rule 1'),
             (fn, 'stray_tensor', name_at('blk.6.mod.gate_margin'), [ord('X')], 'is not a part of'),
             (fn, 'alignment', info_at('blk.0.mod.ffn_gate_inp.weight'), [32], 'multiple of 64 bytes'),
+        ]
+    elif fn == 'scales.mod.gguf':
+        si = TT['blk.2.mod.scale_ids']['offset']
+        gs = TT['blk.3.mod.ffn_gate_exps.scales']['offset']
+        ds = TT['blk.0.mod.ffn_down_exps.scales']['offset']
+        cases += [
+            (fn, 'scale_d_negative', gs + 1, [raw[gs + 1] | 0x80], 'L-8b rule 1'),
+            (fn, 'scale_d_inf', ds + 10, [0, 0x7c], 'L-8b rule 1'),
+            (fn, 'scale_ls_min', ds + 10 * 7 + 5, [0x80], 'L-8b rule 3'),
+            (fn, 'scale_ids_order', si + 4, [2], 'scale_ids are not strictly ascending'),
+            (fn, 'scale_ids_range', si + 4, [NE], 'scale_ids are not strictly ascending'),
+            (fn, 'scale_and_whole', si, [3], 'is in both expert_ids and scale_ids'),
+            (fn, 'scale_stray', name_at('blk.3.mod.ffn_up_exps.scales'), [ord('X')], 'is not a part of'),
         ]
     else:
         ids = TT['blk.2.mod.expert_ids']['offset']

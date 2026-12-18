@@ -19,3 +19,10 @@ patch.mod.gguf ids_range 126404 8 expert_ids are not strictly ascending
 patch.mod.gguf ids_negative 126400 255,255,255,255 expert_ids are not strictly ascending
 patch.mod.gguf engram_sha256 318 48 is not the second file's SHA-256
 patch.mod.gguf engram_unpinned 305 88 a patch writes into a file the mod does not pin
+scales.mod.gguf scale_d_negative 141057 147 L-8b rule 1
+scales.mod.gguf scale_d_inf 42570 0,124 L-8b rule 1
+scales.mod.gguf scale_ls_min 42635 128 L-8b rule 3
+scales.mod.gguf scale_ids_order 125572 2 scale_ids are not strictly ascending
+scales.mod.gguf scale_ids_range 125572 8 scale_ids are not strictly ascending
+scales.mod.gguf scale_and_whole 125568 3 is in both expert_ids and scale_ids
+scales.mod.gguf scale_stray 1381 88 is not a part of

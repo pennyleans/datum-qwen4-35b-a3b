@@ -291,12 +291,14 @@ fi
 # with no entry. in.mod.gguf (margins 0), patch.mod.gguf, and the two mounted together each give one digest,
 # scalar (1 thread, steps) and AVX2 (1 thread, steps; all threads, layer by layer). patch.mod.gguf gives the logits of
 # copies of the base files with its bytes written in (mod_patch.equiv), and with in.mod.gguf in front of
-# those copies the logits of the two mounted together. Every case of mod.refuse and four whole-set cases
-# are refused with their reason.
-mx=$here/fixtures; mod_in=""; mod_patch=""; mod_mix=""; mod_refused=0
+# those copies the logits of the two mounted together. scales.mod.gguf (new block scales for whole base experts,
+# and one whole expert) gives the logits of scales_patch.mod.gguf, which holds those experts whole with the scales
+# written in, and one digest with patch.mod.gguf in either order. Every case of mod.refuse and the whole-set
+# cases are refused with their reason.
+mx=$here/fixtures; mod_in=""; mod_patch=""; mod_mix=""; mod_scales=""; mod_refused=0
 if [ -n "$gt_logits" ]; then
     ok=1
-    for f in birth in out patch wrongtype; do
+    for f in birth in out patch wrongtype scales scales_patch scales_iq; do
         [ "$(sum "$mx/$f.mod.gguf")" = "$(pin "mod_${f}_file")" ] || { note FAIL "fixtures/$f.mod.gguf is not the pinned file"; ok=0; }
     done
     [ "$(sum "$here/fixtures/mod.refuse")" = "$(pin mod_refuse)" ] && [ "$(sum "$here/fixtures/mod_patch.equiv")" = "$(pin mod_equiv)" ] ||
@@ -316,6 +318,14 @@ if [ -n "$gt_logits" ] && [ $ok = 1 ]; then
         [ "$mod_patch" = "$(pin mod_patch_logits)" ] || { note FAIL "patch.mod.gguf ($run) gave $mod_patch"; ok=0; }
         mod_mix=$(mrun $run "$mx/in.mod.gguf" "$mx/patch.mod.gguf" "$gtf" "$tiny")
         [ "$mod_mix" = "$(pin mod_mix_logits)" ] || { note FAIL "in.mod.gguf and patch.mod.gguf ($run) gave $mod_mix"; ok=0; }
+        mod_scales=$(mrun $run "$mx/scales.mod.gguf" "$gtf" "$tiny")
+        [ "$mod_scales" = "$(pin mod_scales_logits)" ] || { note FAIL "scales.mod.gguf ($run) gave $mod_scales"; ok=0; }
+        d=$(mrun $run "$mx/scales_patch.mod.gguf" "$gtf" "$tiny")
+        [ "$d" = "$mod_scales" ] || { note FAIL "scales_patch.mod.gguf ($run) gave $d, scales.mod.gguf $mod_scales"; ok=0; }
+        for set in "scales patch" "patch scales"; do
+            d=$(mrun $run "$mx/${set% *}.mod.gguf" "$mx/${set#* }.mod.gguf" "$gtf" "$tiny")
+            [ "$d" = "$(pin mod_scales_mix_logits)" ] || { note FAIL "$set mods ($run) gave $d"; ok=0; }
+        done
     done
     cp "$gtf" "$out/gt-patched.gguf"; cp "$tiny" "$out/tiny-patched.gguf"
     while read -r tgt at mo n; do
@@ -326,7 +336,7 @@ if [ -n "$gt_logits" ] && [ $ok = 1 ]; then
     [ "$d" = "$(pin mod_patch_logits)" ] || { note FAIL "the base files with patch.mod.gguf's bytes written in gave $d"; ok=0; }
     d=$(mrun --backend $be --threads $threads --allow-base-mismatch "$mx/in.mod.gguf" "$out/gt-patched.gguf" "$out/tiny-patched.gguf")
     [ "$d" = "$(pin mod_mix_logits)" ] || { note FAIL "in.mod.gguf on the patched base files gave $d"; ok=0; }
-    [ $ok = 1 ] && note PASS "mods: no entry gives the base's logits; splice $mod_in ($(pin mod_in_entries) entries), patch $mod_patch (equal to the patched files), both $mod_mix"
+    [ $ok = 1 ] && note PASS "mods: no entry gives the base's logits; splice $mod_in ($(pin mod_in_entries) entries), patch $mod_patch (equal to the patched files), both $mod_mix; scales $mod_scales (equal to the whole experts), with the patch $(pin mod_scales_mix_logits)"
     n_case=0
     while read -r rfile name off bytes want; do
         n_case=$((n_case + 1))
@@ -344,7 +354,8 @@ if [ -n "$gt_logits" ] && [ $ok = 1 ]; then
     # whole sets: gt and tiny are the two base files, a flag passes through, a name is a fixture
     for c in "wrongtype.mod.gguf gt tiny|a patch type differs from the base bank's" "patch.mod.gguf patch.mod.gguf gt tiny|is patched by two mods" \
              "in.mod.gguf|no model file, only mods" "in.mod.gguf tiny|is not the base file's SHA-256" \
-             "gt in.mod.gguf tiny|a mod comes before the model's files" "--allow-base-mismatch in.mod.gguf tiny|a splice mod needs an edition 3 base"; do
+             "gt in.mod.gguf tiny|a mod comes before the model's files" "--allow-base-mismatch in.mod.gguf tiny|a splice mod needs an edition 3 base" \
+             "scales_iq.mod.gguf gt tiny|scales need GT1_XS or GT2_XS banks" "scales.mod.gguf scales.mod.gguf gt tiny|is patched by two mods"; do
         n_case=$((n_case + 1)); files=""
         for f in ${c%%|*}; do
             case $f in gt) files="$files $gtf" ;; tiny) files="$files $tiny" ;; --*) files="$files $f" ;; *) files="$files $mx/$f" ;; esac
@@ -391,6 +402,14 @@ check_card_mod() {
         grep -q "^check: the card's bytes equal the CPU's" "$log" &&
         [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$(pin mod_patch_logits)" ] &&
         [ "$(awk '/^grid root/ {print $3}' "$log")" = "$(pin mod_patch_root)" ]
+}
+# scales (CUDA): scales.mod.gguf in front of the same pair; the bank goes up with the records in its copy
+check_card_scales() {
+    log=$1; shift
+    "$out/m3" $kern_arg "$kern_file" --ids "$here/fixtures/tiny.ids" --grid --check ref "$@" "$mx/scales.mod.gguf" "$gtf" "$tiny" > "$log" 2>&1 &&
+        grep -Fq ", ptx $kern_sha" "$log" &&
+        grep -q "^check: the card's bytes equal the CPU's" "$log" &&
+        [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$(pin mod_scales_logits)" ]
 }
 # a mod the backend cannot run yet is refused by name (arguments: log, reason, mod)
 check_card_mod_refused() {
@@ -454,14 +473,16 @@ elif [ "$card" = 1 ]; then
         fi
         if [ "$card_be" = cuda ]; then
             if check_card_mod "$out/card-mod.log" && check_card_mod "$out/card-mod-prefill.log" --prefill --batch 33 &&
+               check_card_scales "$out/card-mod-scales.log" && check_card_scales "$out/card-mod-scales-prefill.log" --prefill --batch 33 &&
                check_card_mod_refused "$out/card-mod-splice.log" "a splice mod (L-9) has no card kernels yet" "$mx/in.mod.gguf"; then
-                note PASS "card: a patch mod matches the CPU at every layer and in the logits, step and prefill; a splice mod is refused by name"
+                note PASS "card: a patch mod and a scales mod match the CPU at every layer and in the logits, step and prefill; a splice mod is refused by name"
             else
                 note FAIL "card: mods (logs: $out/card-mod*.log)"
             fi
         elif check_card_mod_refused "$out/card-mod-metal.log" "mods (L-9) are not yet checked on Metal" "$mx/patch.mod.gguf" &&
-             check_card_mod_refused "$out/card-mod-metal-splice.log" "mods (L-9) are not yet checked on Metal" "$mx/in.mod.gguf"; then
-            note PASS "card: Metal refuses mods by name (patch and splice)"
+             check_card_mod_refused "$out/card-mod-metal-splice.log" "mods (L-9) are not yet checked on Metal" "$mx/in.mod.gguf" &&
+             check_card_mod_refused "$out/card-mod-metal-scales.log" "mods (L-9) are not yet checked on Metal" "$mx/scales.mod.gguf"; then
+            note PASS "card: Metal refuses mods by name (patch, splice and scales)"
         else
             note FAIL "card: Metal ran a mod or refused it without its reason (log: $out/card-mod-metal.log)"
         fi

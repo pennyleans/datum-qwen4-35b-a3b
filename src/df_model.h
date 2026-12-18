@@ -38,6 +38,7 @@ typedef struct {
     const df_tensor *gate_shexp, *up_shexp, *down_shexp, *gate_inp_shexp;
     uint8_t rot_in, rot_mid;             /* edition 3, L-5b: the routed gate and up read H_64 x, down reads H_64 h */
     df_splice sp[DF_MAX_MOD]; int n_sp, k_sp;   /* L-9: splice mods in mount order; k_sp experts in all */
+    const uint8_t *(*scales)[3];         /* L-9: per base expert, a patch mod's scale records for gate, up and down, or NULL */
 } df_layer;
 
 typedef struct {
@@ -68,6 +69,7 @@ typedef struct {
     df_layer L[DF_MAX_LAYER];
     /* L-9: mounted mods, in the order of the paths */
     df_gguf *mod[DF_MAX_MOD]; int n_mod, n_splice, k_sp_max;
+    int n_scaled;                        /* L-9: base experts whose block scales a patch mod gives */
 } df_model;
 
 typedef struct df_ctx df_ctx;
@@ -78,6 +80,10 @@ typedef struct df_ctx df_ctx;
 df_model *df_model_load(const char **paths, int n_paths, char *err, int cap);
 #define DF_LOAD_ANY_BASE 1   /* L-9: mount mods whose datum.mod.base_sha256 names another file (not a law run) */
 df_model *df_model_load_flags(const char **paths, int n_paths, int flags, char *err, int cap);
+/* L-9 scales (df_mod.c): records (d and ls, 10 B a block) put over n_blocks blocks of rows; a copy of bank t
+   with every mounted record for it, or NULL when it has none (the caller frees it) */
+void df_mod_scales_put(int type, const uint8_t *rec, uint8_t *rows, size_t n_blocks);
+uint8_t *df_mod_scaled_copy(const df_model *m, const df_tensor *t);
 void df_model_free(df_model *m);
 
 /* A context holds the caches for n_ctx positions. threads <= 1 runs single-threaded; the result

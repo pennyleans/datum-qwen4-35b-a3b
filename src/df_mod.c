@@ -3,7 +3,9 @@
  * after the bank, which enter the top n_used only past a margin (df_model.c, ffn). Everything about
  * the file is checked here, once, at load. The name lives in MOD_KEY and MOD_TENSOR here and in L-9.
  * A mod pins the set's first file that is not a mod (base_sha256) and may pin its second (engram_sha256);
- * a patch writes only into a file it pins. */
+ * a patch writes only into a file it pins. A patch mod may also give new block scales (d and ls, 10 B a
+ * block) for whole base experts; those are not written into the pages: the CPU puts them into a copy of
+ * the expert's rows as it reads them (df_model.c, ffn) and the card into the bank it uploads (df_card.c). */
 #include "df_model.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,6 +83,81 @@ static int file_sha(const df_model *m, int i, char *hex) {
     return 0;
 }
 
+/* L-9 scales: a record is the 10 bytes d (binary16) and ls[8] of one GT1_XS or GT2_XS block, in the
+   order of the blocks of the expert's rows. These put records over the blocks of rows in place. */
+void df_mod_scales_put(int type, const uint8_t *rec, uint8_t *rows, size_t n_blocks) {
+    size_t bb = type == DF_GT1_XS ? DF_GT1_BYTES : DF_GT2_BYTES;
+    for (size_t b = 0; b < n_blocks; b++) { memcpy(rows + b * bb, rec + 10 * b, 2); memcpy(rows + b * bb + 4, rec + 10 * b + 2, 8); }
+}
+/* A copy of bank t with the scale records of every base expert whose rows it holds, or NULL when none. */
+uint8_t *df_mod_scaled_copy(const df_model *m, const df_tensor *t) {
+    uint8_t *h = NULL;
+    int E = m->n_embd, F = m->n_ff_exp;
+    for (int il = 0; il < m->n_layer + m->mtp && m->n_scaled; il++) {
+        const df_layer *y = &m->L[il];
+        if (!y->scales || !(t == y->gate_exps || t == y->up_exps || t == y->gate_up_exps || t == y->down_exps)) continue;
+        for (int e = 0; e < m->n_expert; e++) for (int j = 0; j < 3; j++) {
+            const uint8_t *rec = y->scales[e][j];
+            int n_in = j == 2 ? F : E, rows = j == 2 ? E : F;
+            size_t row0 = j == 2 ? (size_t)e * E : y->gate_up_exps ? ((size_t)e * 2 + (size_t)j) * F : (size_t)e * F;
+            const df_tensor *b = j == 2 ? y->down_exps : y->gate_up_exps ? y->gate_up_exps : j ? y->up_exps : y->gate_exps;
+            if (!rec || b != t) continue;
+            if (!h) {
+                h = (uint8_t *)malloc(t->bytes);
+                if (!h) { fprintf(stderr, "Datum: out of memory\n"); exit(3); }
+                memcpy(h, t->data, t->bytes);
+            }
+            size_t rb = df_row_bytes(t->type, n_in);
+            df_mod_scales_put(t->type, rec, h + row0 * rb, (size_t)rows * (size_t)(n_in / DF_QK));
+        }
+    }
+    return h;
+}
+
+/* A patch mod's scales in layer il: scale_ids [S] (strictly ascending base experts, none patched whole or
+   scaled by another mod) and ffn_{gate,up,down}_exps.scales, I8 [10 * n_in / 256, rows, S]; the banks
+   GT1_XS or GT2_XS; each record a canonical d and ls (L-8b rules 1 and 3). */
+static void scales(pf_t *f, df_model *m, const df_gguf *p, const char *pn, int il, int pi, uint8_t (*owner)[256]) {
+    static const int I8[1] = {DF_I8}, I32[1] = {DF_I32};
+    df_layer *y = &m->L[il];
+    int E = m->n_embd, F = m->n_ff_exp, NE = m->n_expert;
+    char nm[96]; snprintf(nm, sizeof nm, "blk.%d." MOD_TENSOR ".scale_ids", il);
+    const df_tensor *id = df_gguf_tensor(p, nm);
+    int S = id ? (int)id->ne[0] : 0;
+    if (NE > 256) { pfail(f, "mod %s: %s", pn, "a patch mod needs n_expert at most 256"); return; }
+    if (S < 1 || S > NE) { pfail(f, "mod %s: layer %s: S outside 1 .. n_expert", pn, nm); return; }
+    if (!(id = part(f, p, pn, il, "scale_ids", S, 0, 0, I32, 1))) return;
+    const df_tensor *bank[3] = { y->gate_up_exps ? y->gate_up_exps : y->gate_exps, y->gate_up_exps ? y->gate_up_exps : y->up_exps, y->down_exps };
+    for (int j = 0; j < 3; j++)
+        if (bank[j]->type != DF_GT1_XS && bank[j]->type != DF_GT2_XS) { pfail(f, "mod %s: layer %s: scales need GT1_XS or GT2_XS banks", pn, nm); return; }
+    if (E % DF_QK || F % DF_QK) { pfail(f, "mod %s: layer %s: scales need rows of whole blocks", pn, nm); return; }
+    static const char *const pt[3] = {"ffn_gate_exps.scales", "ffn_up_exps.scales", "ffn_down_exps.scales"};
+    const df_tensor *s[3];
+    for (int j = 0; j < 3; j++) if (!(s[j] = part(f, p, pn, il, pt[j], 10 * ((j == 2 ? F : E) / DF_QK), j == 2 ? E : F, S, I8, 1))) return;
+    for (int j = 0; j < 3; j++) {
+        uint8_t blk[DF_GT1_BYTES] = {0};
+        for (size_t r = 0; r < s[j]->bytes / 10; r++) {
+            memcpy(blk, s[j]->data + 10 * r, 2); memcpy(blk + 4, s[j]->data + 10 * r + 2, 8);
+            int rule = df_gt_check(DF_GT1_XS, blk);
+            if (rule) {
+                char why[96]; snprintf(why, sizeof why, "record %zu: %s (L-8b rule %d)", r, df_gt_rule(rule), rule);
+                pfail(f, "mod tensor %s %s", s[j]->name, why); return;
+            }
+        }
+    }
+    if (!y->scales && !(y->scales = (const uint8_t *(*)[3])calloc((size_t)NE, sizeof *y->scales))) { pfail(f, "mod %s: %s", pn, "out of memory"); return; }
+    const int32_t *ids = (const int32_t *)id->data;
+    for (int k = 0; k < S; k++) {
+        char at[48]; snprintf(at, sizeof at, "expert %d of layer %d", ids[k], il);
+        if (ids[k] < 0 || ids[k] >= NE || (k && ids[k] <= ids[k - 1])) { pfail(f, "mod %s: %s", pn, "scale_ids are not strictly ascending in 0 .. n_expert - 1"); return; }
+        if (owner[il][ids[k]] == pi + 1) { pfail(f, "mod %s: %s is in both expert_ids and scale_ids", pn, at); return; }
+        if (owner[il][ids[k]]) { pfail(f, "mod %s: %s is patched by two mods", pn, at); return; }
+        owner[il][ids[k]] = (uint8_t)(pi + 1);
+        for (int j = 0; j < 3; j++) y->scales[ids[k]][j] = s[j]->data + (size_t)k * (s[j]->bytes / (size_t)S);
+        m->n_scaled++;
+    }
+}
+
 int df_mod_mount(df_model *m, int flags, char *err, int cap) {
     pf_t f = {err, cap, 0};
     static const int GT[2] = {DF_GT1_XS, DF_GT2_XS}, F32[1] = {DF_F32}, I32[1] = {DF_I32};
@@ -142,7 +219,9 @@ int df_mod_mount(df_model *m, int flags, char *err, int cap) {
             for (uint64_t j = 0; j < nl && il >= 0; j++) mine |= (uint64_t)il == df_gguf_arr_u64(et, la, j);
             pt = mine && !strncmp(e, "." MOD_TENSOR ".", sizeof MOD_TENSOR + 1) ? e + sizeof MOD_TENSOR + 1 : "";
             if (!(!strcmp(pt, "ffn_gate_exps.weight") || !strcmp(pt, "ffn_up_exps.weight") || !strcmp(pt, "ffn_down_exps.weight") ||
-                  !strcmp(pt, "ffn_gate_inp.weight") || !strcmp(pt, splice ? "gate_margin" : "expert_ids")))
+                  !strcmp(pt, "ffn_gate_inp.weight") || !strcmp(pt, splice ? "gate_margin" : "expert_ids") ||
+                  (!splice && (!strcmp(pt, "scale_ids") || !strcmp(pt, "ffn_gate_exps.scales") || !strcmp(pt, "ffn_up_exps.scales") ||
+                               !strcmp(pt, "ffn_down_exps.scales")))))
                 pfail(&f, "mod %s: tensor %s is not a part of this mod's layers and mode", pn, tn);
         }
         for (uint64_t j = 0; j < nl && !f.bad; j++) {
@@ -151,6 +230,9 @@ int df_mod_mount(df_model *m, int flags, char *err, int cap) {
             /* K from the down bank's last dimension; every part must agree */
             char dn[96]; snprintf(dn, sizeof dn, "blk.%d." MOD_TENSOR ".ffn_down_exps.weight", il);
             const df_tensor *d0 = df_gguf_tensor(p, dn);
+            char sn[96]; snprintf(sn, sizeof sn, "blk.%d." MOD_TENSOR ".scale_ids", il);
+            int sc = !splice && df_gguf_tensor(p, sn);
+            if (sc && !d0) { scales(&f, m, p, pn, il, pi, owner); continue; }   /* scales only */
             int K = d0 ? (int)d0->ne[2] : 0;
             if (K < 1 || K > (splice ? 256 : NE)) { pfail(&f, "mod %s: layer %s: K outside 1 .. 256 (patch: 1 .. n_expert)", pn, dn); break; }
             const df_tensor *g = part(&f, p, pn, il, "ffn_gate_exps.weight", E, F, K, GT, 2);
@@ -197,6 +279,7 @@ int df_mod_mount(df_model *m, int flags, char *err, int cap) {
                 put(&f, m, pn, pins, y->down_exps->data + e * (size_t)E * rd, d->data + (size_t)k * E * rd, (size_t)E * rd);
                 if (r) put(&f, m, pn, pins, y->gate_inp->data + e * (size_t)E * 4, r->data + (size_t)k * E * 4, (size_t)E * 4);
             }
+            if (sc && !f.bad) scales(&f, m, p, pn, il, pi, owner);
         }
     }
     free(owner);

@@ -343,6 +343,7 @@ void df_model_free(df_model *m) {
     free(m->own);
     df_gguf_close(m->g);
     for (int i = 0; i < m->n_mod; i++) df_gguf_close(m->mod[i]);
+    for (int il = 0; il < DF_MAX_LAYER; il++) free((void *)m->L[il].scales);
     free(m);
 }
 
@@ -375,6 +376,7 @@ struct df_ctx {
     int mtp_on;                   /* MTP: the block's caches follow the trunk */
     float *mres, *mh, *mrot;      /* MTP: its residual streams [hc * n_embd]; h_norm [hc * n_embd] and the pair [2 n_embd]; RoPE */
     float *snap; size_t snap_n;   /* the trunk's recurrent state after each position of a pass: [DF_MTP_MAX][snap_n] */
+    uint8_t *scx;                 /* L-9 scales: one expert part's rows with a mod's block scales */
 #ifndef DF_INFERENCE
     df_draft_fn draft; void *draft_user;
 #endif
@@ -416,6 +418,7 @@ df_ctx *df_ctx_new(const df_model *m, const df_kernels *k, int n_ctx, int thread
     c->cells = (int32_t *)zalloc((size_t)max_sel, sizeof(int32_t));
     c->pick = (int32_t *)zalloc((size_t)(m->idx_top_k / m->kpool + 1), sizeof(int32_t));
     c->score = (float *)zalloc((size_t)(n_ctx / m->kpool + 1), sizeof(float));
+    if (m->n_scaled) c->scx = (uint8_t *)zalloc((size_t)m->n_embd * (size_t)m->n_ff_exp / DF_QK, DF_GT2_BYTES);
     return c;
 }
 
@@ -425,7 +428,7 @@ void df_ctx_free(df_ctx *c) {
     free(c->tok); free(c->res); free(c->ph); free(c->rc); free(c->rs);
     free(c->t0); free(c->t1); free(c->t2); free(c->t3);
     free(c->sel_k); free(c->sel_v); free(c->att); free(c->vp); free(c->cells); free(c->pick); free(c->score);
-    free(c->mres); free(c->mh); free(c->mrot); free(c->snap); free(c);
+    free(c->mres); free(c->mh); free(c->mrot); free(c->snap); free(c->scx); free(c);
 }
 int df_ctx_pos(const df_ctx *c) { return c->pos; }
 long df_ctx_mod_entries(const df_ctx *c) { return c->mod_ent; }
@@ -802,6 +805,16 @@ static int splice(df_ctx *c, const df_layer *y, const float *cur, float *lg, flo
 }
 
 /* MoE FFN with the shared expert. cur in, cur out. */
+/* L-9 scales: rows row0 .. row0 + rows - 1 of t (n_in wide) copied into the context's scratch with a mod's
+   records in place of each block's d and ls; the products then read the copy (row0 becomes 0). */
+static const df_tensor *scaled(df_ctx *c, const df_tensor *t, size_t *row0, int n_in, int rows, const uint8_t *rec, df_tensor *tmp) {
+    if (!rec) return t;
+    size_t rb = df_row_bytes(t->type, n_in);
+    memcpy(c->scx, t->data + *row0 * rb, (size_t)rows * rb);
+    df_mod_scales_put(t->type, rec, c->scx, (size_t)rows * (size_t)(n_in / DF_QK));
+    *tmp = *t; tmp->data = c->scx; *row0 = 0;
+    return tmp;
+}
 static void ffn(df_ctx *c, int il, float *cur) {
     const df_model *m = c->m; const df_layer *y = &m->L[il]; const df_kernels *K = c->K;
     int E = m->n_embd, F = m->n_ff_exp, NE = m->n_expert, U = m->n_used, NX = NE + m->k_sp_max;
@@ -833,13 +846,19 @@ static void ffn(df_ctx *c, int il, float *cur) {
             while (k >= (size_t)sp->k) { k -= (size_t)sp->k; sp++; }
             tg = sp->gate; tu = sp->up; td = sp->down; rg = ru = k * (size_t)F; rd = k * (size_t)E; ri = rm = 1;
         } else if (y->gate_up_exps) { tg = tu = y->gate_up_exps; rg = e * 2 * (size_t)F; ru = rg + (size_t)F; }
-        mv(c, tg, rg, E, F, ri ? xr : cur, g); mv(c, tu, ru, E, F, ri ? xr : cur, u);
+        const uint8_t *const *sc = e < (size_t)NE && y->scales ? y->scales[e] : NULL;
+        df_tensor tmp;
+        const df_tensor *w1 = scaled(c, tg, &rg, E, F, sc ? sc[0] : NULL, &tmp);
+        mv(c, w1, rg, E, F, ri ? xr : cur, g);
+        w1 = scaled(c, tu, &ru, E, F, sc ? sc[1] : NULL, &tmp);
+        mv(c, w1, ru, E, F, ri ? xr : cur, u);
         for (int i = 0; i < F; i++) g[i] = df_silu1(g[i]) * u[i];
         if (rm) df_fwht64_f32(hr, g, F);
 #ifndef DF_INFERENCE
         if (c->tap) { float ew[2] = { (float)e, w[a] }; c->tap(c->tap_user, "ffn_pick", il, ew, 2); c->tap(c->tap_user, "ffn_swiglu", il, g, F); }
 #endif
-        mv(c, td, rd, F, E, rm ? hr : g, ye);
+        w1 = scaled(c, td, &rd, F, E, sc ? sc[2] : NULL, &tmp);
+        mv(c, w1, rd, F, E, rm ? hr : g, ye);
         if (a == 0) for (int i = 0; i < E; i++) acc[i] = ye[i] * w[a];
         else for (int i = 0; i < E; i++) acc[i] = acc[i] + ye[i] * w[a];
     }

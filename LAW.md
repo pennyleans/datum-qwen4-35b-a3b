@@ -284,11 +284,23 @@ Tensors, for each listed layer L, K experts (K from `ffn_down_exps.weight`):
 | `blk.L.mod.ffn_gate_inp.weight` | F32 [n_embd, K], finite, no -0.0 | splice; patch, optional |
 | `blk.L.mod.expert_ids` | I32 [K], strictly ascending in 0 .. n_expert - 1 | patch |
 | `blk.L.mod.gate_margin` | F32 [K], each 0 or more (+inf allowed), no -0.0 | splice |
+| `blk.L.mod.scale_ids` | I32 [S], strictly ascending in 0 .. n_expert - 1 | patch, optional |
+| `blk.L.mod.ffn_gate_exps.scales`, `blk.L.mod.ffn_up_exps.scales` | I8 [10 n_embd / 256, n_ff_exp, S] | patch, with `scale_ids` |
+| `blk.L.mod.ffn_down_exps.scales` | I8 [10 n_ff_exp / 256, n_embd, S] | patch, with `scale_ids` |
 
 Patch: for each id, the loader copies the mod's gate, up and down rows (and router rows, if given) over
 that expert of layer L in a private copy of the mapped pages; the files on disk are unchanged. A patch
 writes only into a file the mod pins. The types are the base bank's. The set then gives the bytes of
 base files with those rows written in.
+
+Scales: a patch mod may also give, for the base experts in `scale_ids`, a record of 10 bytes for every
+block of their gate, up and down rows, in the order of the blocks: d (binary16) and ls[8], the block's
+bytes 0 to 1 and 4 to 11 in L-2b. A layer of a patch mod holds whole experts, scales, or both; K counts
+the whole experts only. The banks must be GT1_XS or GT2_XS with rows of whole blocks. Each record must
+pass L-8b rules 1 and 3 as its block would. The set gives the bytes of base files with each record
+written over its block; the pages are not written: the CPU puts the records into a copy of the expert's
+rows as it reads them, and a card into the copy of the bank it uploads. An expert takes whole rows or
+scales from one mod, never both and never from two mods.
 
 Splice: the router of each spliced expert gives z_k (an L-4 dot of the layer input, as for the base
 router), and s_k = z_k - margin_k. Let b be the base logit of the layer's n_used-th pick. If no s_k > b,
@@ -305,10 +317,12 @@ mod tensor that is no part of its layers and mode, or a name twice; a part with 
 data not at a multiple of 64 bytes; a pin that is not the file's SHA-256 (`--allow-base-mismatch` runs the
 set and prints that the run is not a law run); a set of only mods; a mod after a model file; a splice mod
 over a base that is not edition 3 with `routed_hadamard`; in a patch, a type other than the base bank's, a
-router patch over a router that is not F32, a write into a file the mod does not pin, or an expert written
-by two mods. Tools that read the base itself (`gtcal`) refuse mods. Backends: Windows refuses a patch (a
+router patch over a router that is not F32, a write into a file the mod does not pin, an expert written
+by two mods, scales over a bank that is not GT1_XS or GT2_XS, a record that fails L-8b rule 1 or 3, or an
+expert in both `expert_ids` and `scale_ids`. Tools that read the base itself (`gtcal`) refuse mods. Backends: Windows refuses a patch (a
 private view there charges the whole file); the CUDA backend runs patch mods on the patched bytes and
-refuses splice mods until it has their kernels; Metal refuses every mod until checked.
+refuses splice mods until it has their kernels, and uploads a bank with a mod's scales from a copy;
+Metal refuses every mod until checked.
 
 ## Evidence at edition 3 (`sh check.sh`)
 
@@ -341,7 +355,8 @@ refuses splice mods until it has their kernels; Metal refuses every mod until ch
 | `fixtures/birth.mod.gguf` (splice, layers 0, 2, 4, 6, 3 experts each, down all zero, margins +inf) and `out.mod.gguf` (margins 1e6) in front of `tiny_gt.gguf` and `tiny.gguf`, written by `tools/make_tiny_mod.py`, 300 positions, AVX2, all threads | the base's logits digest `bb215928...743a86`, no expert enters |
 | `in.mod.gguf` (margins 0), `patch.mod.gguf` (layers 1, 2, 7, experts 1 and 5, router rows at 7, pins `tiny.gguf` as the second file) and the two together: scalar, 1 thread, token by token; AVX2, 1 thread, token by token; AVX2, all threads, layer by layer | one digest each: `06dba8e1...2d04f1` (474 entries), `bba24751...3988d8`, `617c7b9b...cc4c29` |
 | Copies of `tiny_gt.gguf` and `tiny.gguf` with `patch.mod.gguf`'s rows written in (`fixtures/mod_patch.equiv`), with no mod and with `in.mod.gguf` in front (`--allow-base-mismatch`) | `bba24751...3988d8` and `617c7b9b...cc4c29` |
-| 27 cases: 21 byte patches of the mod files (`fixtures/mod.refuse`) and 6 sets (a wrong patch type, one expert patched twice, only mods, a wrong base, a mod after the model, a splice over an edition 2 base) | each refused with its reason |
+| `scales.mod.gguf` (scales for layer 0's 8 experts and experts 2 and 6 of layers 2 and 3, the merged gate and up bank at 2; expert 3 of layer 2 whole) and `scales_patch.mod.gguf` (the same experts whole: the base's blocks with those records written in, and expert 3): scalar, 1 thread, token by token; AVX2, 1 thread, token by token; AVX2, all threads, layer by layer | one digest, `7bd0e77a...c5e5bf`; with `patch.mod.gguf`, in either order, `0d126e69...572505` |
+| 36 cases: 28 byte patches of the mod files (`fixtures/mod.refuse`) and 8 sets (a wrong patch type, one expert patched twice, only mods, a wrong base, a mod after the model, a splice over an edition 2 base, scales over an IQ4_XS bank, one expert's scales from two mods) | each refused with its reason |
 | CUDA emulation (`-DDF_EMU`): `patch.mod.gguf` in front of the base, token by token (`--fuse 0`, `13`) and in passes of 33 positions with the tensor kernels | equal to the CPU at every position and layer; `bba24751...3988d8`, grid root `ce54e0c6...07c476`; `in.mod.gguf` refused by name |
 | Every edition 3 and edition 2 digest in `DIGESTS` | unchanged |
 

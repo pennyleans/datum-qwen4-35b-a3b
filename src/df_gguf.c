@@ -165,6 +165,7 @@ df_gguf *df_gguf_open(df_gguf *g, const char *path, char *err, int cap) {
         df_tensor *t = &g->t[i];
         int el, bb = df_type_block(t->type, &el);
         if (t->type == DF_I32) { el = 1; bb = 4; }      /* held for its bounds only: no product reads I32 */
+        if (t->type == DF_I8) { el = 1; bb = 1; }       /* the same: raw bytes (L-9 scale records) */
         uint64_t rows = (uint64_t)(t->ne[1] * t->ne[2] * t->ne[3]);
         t->bytes = bb ? (size_t)((uint64_t)t->ne[0] / (uint64_t)el * (uint64_t)bb * rows) : 0;
         uint64_t o = base + off[i - t0];

@@ -269,7 +269,11 @@ static cu_ptr tensor(df_card *c, const df_tensor *t, int pl) {
         for (r = 0; r < rows; r++) place_row(pl, data + (size_t)r * rb, h + (size_t)r * rb);
         seen[n_seen].p = put(c, h, (size_t)rows * rb);
         free(h);
-    } else if (!cb) seen[n_seen].p = put(c, data, t->bytes);
+    } else if (!cb) {   /* L-9 scales: an expert bank goes up with a mod's block scales in its copy */
+        uint8_t *h = c->m->n_scaled ? df_mod_scaled_copy(c->m, t) : NULL;
+        seen[n_seen].p = put(c, h ? h : data, t->bytes);
+        free(h);
+    }
     else {
         size_t fb = t->type == 14 ? 210 : cb;
         long long nb = (long long)(t->bytes / fb), b;
