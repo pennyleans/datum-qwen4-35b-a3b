@@ -52,18 +52,18 @@ def bank(path, ts, name, rows, cols):
     return t["type"], d.reshape(NE, rows, nb), ls.reshape(NE, rows, nb, 8), w.reshape(NE, rows, cols)
 
 
-def refit(W, q, d0, ls0, H, sweeps, chunk=64):
+def refit(W, q, d0, ls0, H, sweeps, chunk=128):
     """one expert's tensor: W [R, Cn] teacher (rotated), q [R, Cn] integer weights, d0 [R, nb], ls0 [R, nb, 8],
     H [Cn, Cn]. Returns (d [R, nb] float16, ls [R, nb, 8] int8, base error, refit error), errors as tr(dW H dW^T)."""
     R, Cn = W.shape; Gn = Cn // 32
-    Hf = H.astype(np.float64); B = Hf.reshape(Gn, 32, Cn)
+    Hf = H.astype(np.float64); B = H.astype(np.float32).reshape(Gn, 32, Cn)     # A in binary32 (relative error ~1e-7), 4x faster
     d_out = np.empty((R, Cn // 256), np.float16); ls_out = np.empty((R, Cn // 256, 8), np.int8)
     e_base = e_new = 0.0
     for r0 in range(0, R, chunk):
         r1 = min(r0 + chunk, R)
-        qg = q[r0:r1].reshape(-1, Gn, 32).astype(np.float64)
-        Cm = np.matmul(qg.transpose(1, 0, 2), B)                                # [G, r, Cn]: q_g H_g. by BLAS
-        A = (Cm.reshape(Gn, -1, Gn, 32) * qg[None]).sum(-1).transpose(1, 0, 2)   # [r, G, G]
+        qs = q[r0:r1].reshape(-1, Gn, 32).astype(np.float32); qg = qs.astype(np.float64)
+        Cm = np.matmul(qs.transpose(1, 0, 2), B)                                # [G, r, Cn]: q_g H_g. by BLAS
+        A = np.einsum("grhi,rhi->rgh", Cm.reshape(Gn, -1, Gn, 32), qs).astype(np.float64)   # [r, G, G]
         WH = W[r0:r1].astype(np.float64) @ Hf
         b = np.einsum("rgi,rgi->rg", qg, WH.reshape(-1, Gn, 32))
         c = np.einsum("rk,rk->r", WH, W[r0:r1].astype(np.float64))

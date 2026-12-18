@@ -8,7 +8,9 @@
 #   (tools/mod_scrub.py), or the run stops.
 # Environment: LAYERS (comma list, default 7), FIRST (calibration sequences taken from the top, default 64),
 #   SEQ (2048), BATCH (taps, 64), GROUP (layers a tap pass, 4), MOD_NAME (gt1-fidelity-scales), PY (python3 with numpy), CC,
-#   CPU (1: taps and scores on the CPU, THREADS, default all; the scores equal the card's).
+#   CPU (1: taps and scores on the CPU, THREADS, default all; the scores equal the card's), BASE_NPZ (the base's
+#   per-position scores on the same held-out ids, from an earlier run, e.g. receipts/r3/heldout-nll.npz for GT1:
+#   used instead of scoring the base again, since the forward pass is bit-exact on every backend).
 # Each step is skipped when its output exists, so a run that stops resumes. Writes WORK/receipt.json.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -90,6 +92,7 @@ np.savez(os.path.join(d, n + ".npz"), nll=np.concatenate([x["nll"] for x in z]),
 for i in range(1, k + 1): os.remove(os.path.join(d, f"{n}.{i}.npz"))
 PYEOF
 }
+if [ -n "${BASE_NPZ:-}" ] && [ ! -f "$sc/base.npz" ]; then cp "$BASE_NPZ" "$sc/base.npz"; stamp "base scores from $BASE_NPZ"; fi
 score base "$model" "$table"
 score mod "$work/mod/$name.mod.gguf" "$model" "$table"
 $PY "$here/tools/nll.py" "$held" "$vocab" "$sc/base.npz" "$sc/mod.npz" | tee "$work/nll.txt"
@@ -104,6 +107,7 @@ def sha(p):
         for b in iter(lambda: f.read(1 << 24), b""): h.update(b)
     return h.hexdigest()
 b, m = (np.load(os.path.join(w, "scores", f"{k}.npz"))["nll"] for k in ("base", "mod"))
+if b.size != m.size: sys.exit(f"refused: the base scores hold {b.size} positions, the mod's {m.size}")
 d = m - b
 rep = dict(layers=layers, scored_on=where, model=sha(model), table=sha(table), teacher=sha(teacher), calib=sha(os.path.join(w, "calib.ids")),
            heldout=sha(held), mod=sha(os.path.join(w, "mod", name + ".mod.gguf")), positions=int(b.size),
