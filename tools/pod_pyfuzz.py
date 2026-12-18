@@ -1663,7 +1663,7 @@ def guard_prompts(seed):
 
 
 def extract_code(text):
-    m = re.findall(r"```(?:python|py)?\n(.*?)```", text, re.S)
+    m = re.findall(r"```[\w+-]*[ \t]*\n(.*?)```", text, re.S)       # a fence with any tag (python, sql, ...) or none
     return m[-1] if m else text
 
 
@@ -1692,19 +1692,24 @@ def check_guard(task, output):
     raise ValueError(c["type"])
 
 
-def grade_tasks(tasks, answers):
-    """dev tasks: the answer's code against the hidden tests; guard prompts: their check"""
-    out = {}
+def grade_tasks(tasks, answers, jobs=4):
+    """dev tasks: the answer's code against the hidden tests; guard prompts: their check. Sandboxed code runs in
+    batches of 32, so a run of 256 tasks takes seconds, and one endless answer spoils no other"""
+    out, py = {}, []
     for t in tasks:
         a = answers.get(t["id"])
-        if a is None:
-            out[t["id"]] = False; continue
-        if t["split"] == "guard":
-            out[t["id"]] = check_guard(t, a); continue
-        [r] = sandbox([(extract_code(a), t["fn"], [x["args"] for x in t["tests"]])])
-        out[t["id"]] = "res" in r and all("r" in g and same(ast.literal_eval(g["r"]), ast.literal_eval(x["expect"]))
-                                          for g, x in zip(r["res"], t["tests"]))
-    return out
+        if a is None: out[t["id"]] = False
+        elif t["split"] != "guard": py.append((t["id"], extract_code(a), t["fn"], t["tests"]))
+        elif t["check"]["type"] == "py_tests": py.append((t["id"], extract_code(a), t["check"]["fn"], t["check"]["tests"]))
+        else: out[t["id"]] = check_guard(t, a)
+    chunks = [py[i:i + 32] for i in range(0, len(py), 32)]
+    with ThreadPoolExecutor(jobs) as ex:
+        res = list(ex.map(lambda c: sandbox([(code, fn, [x["args"] for x in tests]) for _, code, fn, tests in c]), chunks))
+    for c, rs in zip(chunks, res):
+        for (tid, _, _, tests), r in zip(c, rs):
+            out[tid] = "res" in r and len(r["res"]) == len(tests) and all(
+                "r" in g and same(ast.literal_eval(g["r"]), ast.literal_eval(x["expect"])) for g, x in zip(r["res"], tests))
+    return {t["id"]: out[t["id"]] for t in tasks}
 
 
 def write_jsonl(path, rows):
