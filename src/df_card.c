@@ -120,6 +120,7 @@ struct df_card {
     stage_t head_down, head_up, head_out;
 #ifndef DF_INFERENCE
     long pre_n, pre_launches;   /* prefilled positions and their launches */
+    double mtp_t[3]; long mtp_rounds, mtp_l[3];     /* MTP rounds with drafts: seconds and launches in the drafts, the trunk pass, the commit */
     size_t bytes;
     float *trace_buf;
     df_layer_fn trace; void *trace_user;
@@ -1732,12 +1733,16 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
     int32_t y = y0, tok[DF_MTP_MAX + 1], vt[DF_MTP_MAX + 1];    /* vt: the trunk's picks at p .. p + Dc */
     for (int fed = 0; fed < n && !done && !c->bad;) {
         int p = c->pos, Dc = n - fed - 1 < D ? n - fed - 1 : D, a = 0;
+#ifndef DF_INFERENCE
+        double t0 = 0.0, t1 = 0.0; long l0 = 0, l1 = 0;
+#endif
         if (p == 0 || pass_size(m, p, Dc + 1) < Dc + 1) Dc = 0;     /* no trunk state yet to seed a draft */
         tok[0] = y;
         if (!Dc) {
             if (ids ? step_core(c, y, NULL, vt) : df_card_step(c, y, lg)) break;
             if (!ids) vt[0] = argmax(lg, V);
         } else {
+            DIAG(t0 = now(); l0 = c->launches);
             c->nb = 0; c->so = 0; c->gmode = 0;
             for (int d = 1; d <= Dc; d++) {
                 if (mtp_in(c, p + d - 2, tok + d - 1)) { c->bad = 1; break; }
@@ -1760,6 +1765,7 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
 #endif
             }
             if (c->bad) break;
+            DIAG(t1 = now(); l1 = c->launches; c->mtp_t[0] += t1 - t0; c->mtp_l[0] += l1 - l0);
             int T = Dc + 1, bad = 0;
             cu_ptr res = g->res;
             void *in[] = {&c->stage, &res, &nw, &T, &c->slab}, *f[] = {&c->G};
@@ -1784,6 +1790,7 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
                 for (int t = 0; t < T; t++) vt[t] = argmax(lg + (size_t)t * (size_t)V, V);
             }
             while (a < Dc && tok[a + 1] == vt[a]) a++;
+            DIAG(t0 = now(); l0 = c->launches; c->mtp_t[1] += t0 - t1; c->mtp_l[1] += l0 - l1);
         }
         for (int t = 0; t <= a; t++)
             if (ids ? idf(user, p + t, vt[t]) : fn && fn(user, p + t, lg + (size_t)t * (size_t)V)) { a = t; done = 1; break; }
@@ -1797,6 +1804,7 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
             } else copy(c, c->mh, g->res, (size_t)hcd);
             if (flagged(c)) { c->bad = 1; break; }
             c->pos = p + a + 1;
+            DIAG(c->mtp_t[2] += now() - t0; c->mtp_l[2] += c->launches - l0; c->mtp_rounds++);
         }
         y = vt[a];
         fed += a + 1;
@@ -1827,6 +1835,12 @@ void df_card_report(const df_card *c, FILE *f) {
     if (c->profile && c->steps + c->pre_n)
         for (int i = 0; i < P_N; i++) fprintf(f, "profile %-18s %9.3f ms per position\n", prof_name[i], 1e3 * c->prof[i] / (double)(c->steps + c->pre_n));
     if (c->pre_n) fprintf(f, "prefill: %ld positions, up to %d in a pass, %.1f launches per position\n", c->pre_n, c->n_slot, (double)c->pre_launches / (double)c->pre_n);
+    if (c->mtp_rounds) {
+        double r = (double)c->mtp_rounds;
+        fprintf(f, "mtp rounds with drafts: %ld; per round %.3f ms drafting (%.1f launches), %.3f ms trunk pass (%.1f), %.3f ms commit (%.1f)%s\n", c->mtp_rounds,
+                1e3 * c->mtp_t[0] / r, (double)c->mtp_l[0] / r, 1e3 * c->mtp_t[1] / r, (double)c->mtp_l[1] / r, 1e3 * c->mtp_t[2] / r, (double)c->mtp_l[2] / r,
+                c->draft ? "; drafting includes the draft callback" : "");
+    }
     if (c->kprof && c->steps + c->pre_n) {
         long units = c->steps + c->pre_n;
 #ifndef DF_EMU
