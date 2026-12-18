@@ -45,6 +45,8 @@ void df_stream_end(df_stream *s);       /* the rest of what is held back */
 void df_stream_free(df_stream *s);
 
 /* A tool call's bytes as {"name": ..., "arguments": {...}} pieces: name and the arguments object as compact
- * JSON (a parameter's value is its JSON when it parses, else the string). Nonzero when the markup is not a call. */
-int df_chat_call(const char *s, size_t n, db *name, db *args);
+ * JSON (a parameter's value is its JSON when it parses, else the string; a value that parses but is not of a
+ * type the tool's schema gives, when that type admits a string, stays the string: "2024" for a string path).
+ * tools: the request's tools, or NULL. Nonzero when the markup is not a call. */
+int df_chat_call(const char *s, size_t n, const dj *tools, db *name, db *args);
 #endif

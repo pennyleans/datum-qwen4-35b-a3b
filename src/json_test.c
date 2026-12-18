@@ -2,6 +2,7 @@
  * want: 2 the text is a whole value, 1 a value can still follow from it, 0 refused at some byte,
  * -1 the schema itself is refused. */
 #include "df_grammar.h"
+#include "df_chat.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -105,6 +106,20 @@ int main(void) {
         df_grammar_free(g);
         dj_free(s);
     }
+    /* a tool call's arguments take the tool's types: a string parameter stays a string even when it parses */
+    static const char tools[] = "[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"parameters\":{\"type\":\"object\",\"properties\":"
+        "{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"opt\":{\"type\":[\"string\",\"null\"]}}}}}]";
+    static const char call[] = "\n<function=read>\n<parameter=path>\n2024\n</parameter>\n<parameter=limit>\n10\n</parameter>\n"
+        "<parameter=opt>\nnull\n</parameter>\n<parameter=more>\n[1]\n</parameter>\n</function>\n";
+    static const char want[] = "{\"path\":\"2024\",\"limit\":10,\"opt\":null,\"more\":[1]}";
+    char err[256] = "";
+    dj *tl = dj_parse(tools, strlen(tools), err, sizeof err);
+    db name = {0}, args = {0};
+    n++;
+    if (!tl || df_chat_call(call, strlen(call), tl, &name, &args) || args.n != strlen(want) || memcmp(args.p, want, args.n)) {
+        printf("tool call arguments: got %.*s, want %s\n", (int)args.n, args.p ? args.p : "", want); bad++;
+    }
+    db_free(&name); db_free(&args); dj_free(tl);
     printf("%d of %d JSON mode cases hold\n", n - bad, n);
     return bad != 0;
 }

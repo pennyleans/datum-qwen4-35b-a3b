@@ -211,6 +211,7 @@ enum { API_OPENAI_CHAT, API_OPENAI_TEXT, API_OLLAMA_CHAT, API_OLLAMA_GEN };
 typedef struct {
     conn *k; const request *q;
     int api, stream, include_usage, think_inline, has_tools, json;
+    const dj *tools;                    /* the request's, for the types of call arguments */
     char id[48]; long long created;
     df_stream *st;
     db text, reasoning, calls;          /* the whole answer */
@@ -275,7 +276,7 @@ static void emit(void *u, int part, const char *s, size_t n) {
     job *j = (job *)u;
     if (part == DF_PART_CALL) {
         db name = {0}, args = {0};
-        if (!j->has_tools || df_chat_call(s, n, &name, &args)) {      /* not a call this request can take: text */
+        if (!j->has_tools || df_chat_call(s, n, j->tools, &name, &args)) {      /* not a call this request can take: text */
             db t = {0};
             db_s(&t, "<tool_call>"); db_put(&t, s, n); db_s(&t, "</tool_call>");
             db_put(&j->text, t.p, t.n);
@@ -459,6 +460,7 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     memset(&j, 0, sizeof j);
     j.k = k; j.q = q; j.api = api; j.stream = p.stream; j.include_usage = p.include_usage; j.think_inline = p.think_inline;
     j.has_tools = p.tools && p.tools->t == DJ_ARR && p.tools->kid;
+    j.tools = p.tools;
     j.created = (long long)time(NULL);
     int thinking = api != API_OPENAI_TEXT && !p.raw && strcmp(p.effort, "off");
     j.st = df_stream_new(s->c, thinking, stops, n_stops, emit, &j);

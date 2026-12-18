@@ -499,7 +499,30 @@ static const char *nl(const char *p, const char *end) {      /* past "\n" or "\r
     if (p + 1 < end && p[0] == '\r' && p[1] == '\n') return p + 2;
     return NULL;
 }
-int df_chat_call(const char *s, size_t n, db *name, db *args) {
+/* The schema type of parameter key of the function named nm among tools (OpenAI or bare form), or NULL. */
+static const dj *param_type(const dj *tools, const char *nm, size_t nn, const char *key, size_t kn) {
+    for (const dj *t = tools && tools->t == DJ_ARR ? tools->kid : NULL; t; t = t->next) {
+        const dj *f = dj_get(t, "function") ? dj_get(t, "function") : t, *fn = dj_get(f, "name");
+        if (!fn || fn->t != DJ_STR || fn->n != nn || memcmp(fn->s, nm, nn)) continue;
+        const dj *pr = dj_get(dj_get(f, "parameters"), "properties");
+        for (const dj *p = pr && pr->t == DJ_OBJ ? pr->kid : NULL; p; p = p->next)
+            if (p->kn == kn && !memcmp(p->key, key, kn)) return dj_get(p, "type");
+        return NULL;
+    }
+    return NULL;
+}
+static int type_has(const dj *ty, const dj *v, const char *name) {      /* name is listed, and v (if any) is of it */
+    for (const dj *m = ty->t == DJ_ARR ? ty->kid : ty; m; m = ty->t == DJ_ARR ? m->next : NULL) {
+        const char *t = dj_str(m);
+        if (!t || (name && strcmp(t, name))) continue;
+        if (!v) return 1;
+        if ((!strcmp(t, "null") && v->t == DJ_NULL) || (!strcmp(t, "boolean") && (v->t == DJ_TRUE || v->t == DJ_FALSE)) ||
+            (!strcmp(t, "string") && v->t == DJ_STR) || (!strcmp(t, "array") && v->t == DJ_ARR) || (!strcmp(t, "object") && v->t == DJ_OBJ) ||
+            ((!strcmp(t, "number") || !strcmp(t, "integer")) && v->t == DJ_NUM)) return 1;
+    }
+    return 0;
+}
+int df_chat_call(const char *s, size_t n, const dj *tools, db *name, db *args) {
     const char *p = s, *end = s + n;
     if (!(p = nl(p, end))) return 1;
     if ((size_t)(end - p) < 10 || memcmp(p, "<function=", 10)) return 1;
@@ -534,6 +557,8 @@ int df_chat_call(const char *s, size_t n, db *name, db *args) {
         db_str(args, k, (size_t)(kgt - k));
         db_s(args, ":");
         dj *j = dj_parse(v, (size_t)(vend - v), NULL, 0);
+        const dj *ty = param_type(tools, p, (size_t)(gt - p), k, (size_t)(kgt - k));
+        if (j && ty && type_has(ty, NULL, "string") && !type_has(ty, j, NULL)) { dj_free(j); j = NULL; }    /* a string after all */
         if (j) { db_json(args, j); dj_free(j); } else db_str(args, v, (size_t)(vend - v));
         q = ve + 13;
     }

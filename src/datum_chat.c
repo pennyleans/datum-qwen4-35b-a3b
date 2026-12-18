@@ -40,7 +40,7 @@ static void emit(void *u, int part, const char *s, size_t n) {
         if (t->shown_think && t->part == DF_PART_THINK) fputs(t->tty ? "\033[0m\n\n" : "\n</think>\n\n", stdout);
         if (part == DF_PART_CALL) {
             db name = {0}, args = {0};
-            if (!df_chat_call(s, n, &name, &args)) {
+            if (!df_chat_call(s, n, NULL, &name, &args)) {
                 if (t->calls.n) db_s(&t->calls, ",");
                 db_s(&t->calls, "{\"type\":\"function\",\"function\":{\"name\":"); db_str(&t->calls, name.p ? name.p : "", name.n);
                 db_s(&t->calls, ",\"arguments\":"); db_str(&t->calls, args.p, args.n); db_s(&t->calls, "}}");
