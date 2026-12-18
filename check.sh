@@ -5,7 +5,7 @@
 #      the same with edition 3 experts and n-gram table (fixtures/tiny_gt*.gguf), and the L-8b refusals
 #   3. the same on this machine's NVIDIA card, from the committed PTX  (when the driver library is present)
 #   4. the real model, when its two files are given: the tokenizer, the CPU, then the card; the stock pair
-#      (model_file, table_file) or the GT-v1 pair (gt_model_file, gt_table_file), each with its own logits pin
+#      (model_file, table_file) or the GT1 pair (gt_model_file, gt_table_file), each with its own logits pin
 # usage: sh check.sh [MODEL.gguf TABLE.gguf_file]
 # Environment: CC (compiler), OUT (work directory, default a temporary one), THREADS (default: all),
 #   TINY (another path for the small model fixtures/tiny.gguf; when neither exists tools/make_tiny.py writes it,

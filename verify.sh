@@ -3,18 +3,18 @@
 # then run check.sh on them. Either every step gives the pinned bytes, or the run says FAIL and where.
 # usage: sh verify.sh [DIR]
 #   DIR    where the two files are, or are fetched to (default: models). A download that stopped resumes.
-# Environment: FILES (stock, the default, or gt for the GT-v1 pair), MODEL and TABLE (copies already here,
+# Environment: FILES (stock, the default, or gt for the GT1 pair), MODEL and TABLE (copies already here,
 #   for example from the upstream GGUF repository: no fetch), HUB (the Hub repository to fetch from), and
 #   what check.sh takes (CC, OUT, THREADS, CARD).
-# Needs a C compiler, curl, and about 42 GB of disk (27 GB for GT-v1). Hashing the files takes minutes;
+# Needs a C compiler, curl, and about 42 GB of disk (27 GB for GT1). Hashing the files takes minutes;
 # the run, a few more.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 case ${FILES:-stock} in
     stock) hub_default='i64systems/Qwen4-35B-A3B-Datum'
            model_name=Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf; table_name=Qwen4-35B-A3B-engram-Q8_0.gguf_file ;;
-    gt)    hub_default='i64systems/Qwen4-35B-A3B-GT-v1'
-           model_name=Qwen4-35B-A3B-GT-v1.gguf; table_name=Qwen4-35B-A3B-GT-v1-engram.gguf_file ;;
+    gt)    hub_default='i64systems/Qwen4-35B-A3B-GT1'
+           model_name=Qwen4-35B-A3B-GT1.gguf; table_name=Qwen4-35B-A3B-GT1-engram.gguf_file ;;
     *) echo "FILES takes stock or gt" >&2; exit 2 ;;
 esac
 hub=${HUB:-$hub_default}
