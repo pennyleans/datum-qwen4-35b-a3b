@@ -1743,14 +1743,30 @@ static int host_mtp(df_card *c, int i, int32_t token, float *in) {
     df_row_decode(m->tok_embd->type, m->tok_embd->data + (size_t)token * rb, m->n_embd, in);
     return pos_in(c, i, in, 1);
 }
+/* The host parts of n slots into host_all (nw floats each), the slots on the cores at once (each
+   slot's part reads only the model and the tokens). tok: 0 for pass positions c->pos + b (host_in),
+   else the MTP pairs, slot b at index i0 + b with token tok[b] (host_mtp). Nonzero on refusal. */
+static int host_all_in(df_card *c, int n, int nw, int i0, const int32_t *tok) {
+    __block int bad = 0;
+    float *h = c->host_all;
+    const int p0 = c->pos;
+    void (^part)(size_t) = ^(size_t b) {
+        float *o = h + b * (size_t)nw;
+        int r = tok ? host_mtp(c, i0 + (int)b, tok[b], o) : host_in(c, p0 + (int)b, o, 1);
+        if (r) __atomic_store_n(&bad, 1, __ATOMIC_RELAXED);
+    };
+    if (n < 4) for (int b = 0; b < n; b++) part((size_t)b);
+    else dispatch_apply((size_t)n, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), part);
+    return bad;
+}
 /* The MTP host parts of the c->nb positions of the running launches (a step: one), indices i0 ..
    with tokens tok[0] ..: into the slots' n-gram inputs. Nonzero on refusal. */
 static int mtp_in(df_card *c, int i0, const int32_t *tok) {
     int nw = c->m->n_embd + 128 + DF_ST_N, n = c->nb ? c->nb : 1, bad = 0;
     cu_ptr in = c->g.in;
     void *a[] = {&c->stage, &in, &nw, &n, &c->slab};
-    for (int b = 0; b < n; b++) bad |= host_mtp(c, i0 + b, tok[b], c->host_all + (size_t)b * (size_t)nw);
-    if (bad) return 1;
+    (void)bad;
+    if (host_all_in(c, n, nw, i0, tok)) return 1;
     htod(c->stage, c->host_all, 4 * (size_t)nw * (size_t)n);
     fire(c, c->f_in_b, (size_t)nw * (size_t)n, BXW, a);
     return 0;
@@ -1855,7 +1871,8 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
                 int nw = hcd + E + 128 + DF_ST_N, bad = 0, b;
                 cu_ptr res = g->res;
                 void *a[] = {&c->stage, &res, &nw, &n, &c->slab};
-                for (b = 0; b < n; b++) bad |= host_in(c, c->pos + b, c->host_all + (size_t)b * (size_t)nw, 1);
+                (void)b;
+                bad = host_all_in(c, n, nw, 0, 0);
                 if (bad) return c->bad = 1;
                 htod(c->stage, c->host_all, 4 * (size_t)nw * (size_t)n);
                 fire(c, c->f_in_b, (size_t)nw * (size_t)n, BXW, a);
