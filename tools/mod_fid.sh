@@ -37,6 +37,9 @@ else
     taps="--ptx $ptx --batch $batch"; where=card
 fi
 stamp "built ($where, $($cc --version | head -1))"
+$PY -c "import time, numpy as np
+a = np.random.default_rng(0).standard_normal((2048, 2048), np.float32); a @ a; t = time.time(); [a @ a for _ in range(4)]
+print(f'numpy {np.__version__}: {4 * 2 * 2048 ** 3 / (time.time() - t) / 1e9:.0f} GFLOP/s float32 (the Grams and the refit are matrix products)')"
 
 # ---- the calibration ids, scrubbed against every eval prompt ----
 [ -f "$work/calib.ids" ] || head -n "$first" "$calib" > "$work/calib.ids"

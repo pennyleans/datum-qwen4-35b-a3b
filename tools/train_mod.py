@@ -4,7 +4,7 @@ allowed and the result need not repeat across machines; the mod it writes is pin
 
   train_mod.py scales --layers L,... --ids CALIB.ids --model GT1.gguf [--table GT1-engram.gguf_file]
                       --gtcal BUILD/gtcal --out DIR [--threads N] [--seq 2048] [--ptx PTX --batch B]
-                      [--rev REV | --upstream DIR | --teacher FILE.gguf] [--sweeps 2] [--name NAME] [--group 4]
+                      [--rev REV | --upstream DIR | --teacher FILE.gguf] [--sweeps 2] [--name NAME] [--group 4] [--keep-grams]
       For each listed layer: taps of the GT1 model itself over CALIB.ids (gtcal tap, or tap-card on the card),
       so each Gram is of the inputs that layer meets downstream of the packed layers before it; the teacher's
       experts (the upstream BF16 checkpoint by HTTP range, as quant_gt.py, or the banks of --teacher), rotated by
@@ -15,13 +15,15 @@ allowed and the result need not repeat across machines; the mod it writes is pin
       when they score better. DIR/blk.L.scales.npz holds a layer's records (a stopped run resumes) and
       DIR/blk.L.scales.json its report: the output error relative to tr(W H W^T), base and refit, per tensor.
       Last, DIR/NAME.mod.gguf: one patch mod with scale_ids every expert of every listed layer, pinning the base.
-      Taps run GROUP layers at a time (one pass each), since a layer's Grams take about 4.3 GiB.
+      Taps run GROUP layers at a time (one pass each), since a layer's Grams take about 4.3 GiB. Each layer's Grams
+      go to DIR/blk.L.grams/ after the pass (a run stopped in the refit resumes there) and are removed once its
+      records are written, unless --keep-grams.
       --teacher may be the stock file: a group of 32 scales is fit in a 32-dimensional span a row, so the stock
       quantization's own error (about a tenth of a ternary layer's) reaches the scales only in that span.
 The Grams are quant_gt.py's (routed input Gram shrunk toward the shared one, tau 2048; the SwiGLU Gram per
 expert). numpy only. Never calibrate on an evaluation's text (the Mods' scrub list).
 """
-import argparse, hashlib, json, os, sys, time
+import argparse, hashlib, json, os, shutil, sys, time
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gguf_lite as G
@@ -133,11 +135,35 @@ def cmd_scales(a):
     ids_sha = sha256_file(a.ids)
     todo = [l for l in layers if not os.path.exists(os.path.join(a.out, f"blk.{l}.scales.npz"))]
     for g0 in range(0, len(todo), a.group):              # Grams of GROUP layers at a time (about 4.3 GiB a layer)
-        S = Q.grams(a, todo[g0:g0 + a.group])[0]
-        for l in todo[g0:g0 + a.group]:
-            layer(a, ts, S.pop(l), l, n_layer, E, F, NE, base_sha, ids_sha)
-        del S
+        grp = todo[g0:g0 + a.group]
+        need = [l for l in grp if not os.path.isdir(gdir(a, l))]
+        if need:
+            S = Q.grams(a, need)[0]
+            for l in need: save_grams(a, l, S.pop(l))
+            del S
+        for l in grp:
+            layer(a, ts, load_grams(a, l), l, n_layer, E, F, NE, base_sha, ids_sha)
+            if not a.keep_grams: shutil.rmtree(gdir(a, l))
     write_mod(a, layers, NE, E, F, base_sha)
+
+
+def gdir(a, l): return os.path.join(a.out, f"blk.{l}.grams")
+
+
+def save_grams(a, l, s):
+    """a layer's Grams on disk, so a run stopped in the refit resumes without the tap pass"""
+    tmp = gdir(a, l) + ".part"
+    shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
+    for k in ("sh", "gi", "gm", "n"): np.save(os.path.join(tmp, k + ".npy"), s[k])
+    np.save(os.path.join(tmp, "N.npy"), np.array(s["N"]))
+    os.rename(tmp, gdir(a, l))
+
+
+def load_grams(a, l):
+    d = gdir(a, l)
+    s = {k: np.load(os.path.join(d, k + ".npy"), mmap_mode="r" if k in ("gi", "gm") else None) for k in ("sh", "gi", "gm", "n")}
+    s["N"] = int(np.load(os.path.join(d, "N.npy")))
+    return s
 
 
 def layer(a, ts, s, l, n_layer, E, F, NE, base_sha, ids_sha):
@@ -193,6 +219,7 @@ def main():
     s.add_argument("--ptx"); s.add_argument("--batch", type=int, default=0)
     s.add_argument("--rev", default="main"); s.add_argument("--upstream"); s.add_argument("--teacher")
     s.add_argument("--sweeps", type=int, default=2); s.add_argument("--name"); s.add_argument("--group", type=int, default=4)
+    s.add_argument("--keep-grams", action="store_true")
     a = p.parse_args()
     if a.ptx and not a.batch: raise SystemExit("refused: --ptx needs --batch")
     cmd_scales(a)
