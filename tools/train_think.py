@@ -9,18 +9,29 @@ of a patched model are, position by position, head(res + FFN'(cur) * 2 sigmoid(i
 and on. This trainer takes L as the last trunk layer, so the head follows directly: hc_mix with output_hc_*
 and the output matrix (GRAPH.md "Trunk").
 
-  train_think.py logits --gtcal BUILD/gtcal --taps FILE --out FILE.f32 SET...
-      The base logits the PyTorch forward gives for every record of FILE (gtcal tap-res at the last layer),
+  train_think.py logits --gtcal BUILD/gtcal --taps FILE --out FILE.f32 [--mod M.mod.dpf] SET...
+      The base logits (with --mod: under that patch mod's experts of the layer) the PyTorch forward gives for every record of FILE (gtcal tap-res at the last layer),
       binary32 rows of n_vocab, the layout of m2 --logits: a fidelity check against Datum's own.
-  train_think.py check --gtcal BUILD/gtcal --taps FILE --ref FILE.f32 [--rows R] SET...
+  train_think.py check --gtcal BUILD/gtcal --taps FILE --ref FILE.f32 [--rows R] [--mod M.mod.dpf] SET...
       Compares those logits with Datum's (m2 or m3 --logits over the same positions, R the row of each
       record in it, default all): largest difference, mean difference, top-1 agreement.
+
+  train_think.py train --gtcal BUILD/gtcal --taps FILE --kinds FILE --close ID --out DIR [--experts K]
+                      [--steps N] [--lr X] [--alpha A] [--close-weight W] [--name NAME] [--base-sha HEX] SET...
+      KINDS gives, per line of the tap file, one kind a record: 0 keep the base's next-token distribution
+      (KL to it), 1 a point to close the thinking (the target is the base's distribution with A of its mass
+      moved to ID, the id of </think>). The K experts with the most routing weight at the close points
+      (base routing) become trainable: their trits, on the base's own block scales (d and ls), with a
+      straight-through gradient; routing and everything else stay. Every tenth line is held out and
+      reported: KL on keep points, mean P(ID) on close points, before and after. DIR/NAME.mod.dpf: a patch
+      mod of those K experts of the last trunk layer, pinning the model file (--base-sha, else hashed here).
 
 SET: the model's files in Datum's order (GT1 then its n-gram table; the tiny fixtures: tiny_gt.gguf tiny.gguf).
 Weights come through gtcal decode (any type Datum reads) and, for the routed banks, their GT fields as stored
 (rotated by H_64 when the base has datum.gt.routed_hadamard)."""
 import argparse, os, subprocess, sys, time
 import numpy as np
+import torch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gguf_lite as G
 import gt_codec as C
@@ -117,6 +128,22 @@ class Layer:
         self.out = t(s.decode(gtcal, o, E))                                                    # [V, E]
         self.c_hd, self.c_hu, self.c_out = self.coded("output_hc_down.weight"), self.coded("output_hc_up.weight"), self.coded(o)
 
+    def mod(self, path):
+        """a patch mod's experts of this layer as {expert: (gate, up, down)} (its whole experts only)"""
+        kvs, ts, _ = G.read(path)
+        T = {t["name"]: t for t in ts}
+        L, E, F = self.L, self.s.E, self.s.F
+        ids = T.get(f"blk.{L}.mod.expert_ids")
+        if ids is None: return {}
+        def raw(t, n=None):
+            with open(path, "rb") as f: f.seek(t["offset"]); return np.frombuffer(f.read(n or t["bytes"]), np.uint8)
+        e = raw(ids, 4 * ids["ne"][0]).view(np.int32).tolist()
+        W = {}
+        for nm, rows, cols in (("gate", F, E), ("up", F, E), ("down", E, F)):
+            t = T[f"blk.{L}.mod.ffn_{nm}_exps.weight"]
+            W[nm] = torch.from_numpy(C.decode(t["type"], raw(t).reshape(-1, C.BYTES[t["type"]])).reshape(len(e), rows, cols)).to(self.dev)
+        return {x: (W["gate"][k], W["up"][k], W["down"][k]) for k, x in enumerate(e)}
+
     def route(self, cur):
         """picks [N, U] and weights [N, U] as df_model.c's ffn: softmax over all, top U, renormalized"""
         s = self.s
@@ -181,10 +208,11 @@ def taps(path, s):
 def cmd_logits(a, check=False):
     s = Set(a.set)
     lay = Layer(s, a.gtcal, a.dev)
+    patch = lay.mod(a.mod) if a.mod else None
     rows = []
     with torch.no_grad():
         for res, inj, cur in taps(a.taps, s):
-            if len(cur): rows.append(lay.logits(torch.from_numpy(res).to(a.dev), torch.from_numpy(inj).to(a.dev), torch.from_numpy(cur).to(a.dev)).cpu().numpy())
+            if len(cur): rows.append(lay.logits(torch.from_numpy(res).to(a.dev), torch.from_numpy(inj).to(a.dev), torch.from_numpy(cur).to(a.dev), patch).cpu().numpy())
     got = np.concatenate(rows) if rows else np.zeros((0, len(lay.out)), np.float32)
     if not check:
         got.astype(np.float32).tofile(a.out); log(f"{len(got)} rows of logits to {a.out}"); return
@@ -196,20 +224,148 @@ def cmd_logits(a, check=False):
     print(f"rows {len(got)}: largest difference {d.max():.3g}, mean {d.mean():.3g}, logit scale {np.abs(ref).mean():.3g}, top-1 agreement {top:.4f}")
 
 
+def kinds(path, recs):
+    """per tap line, an int array of one kind a record"""
+    K = [np.array(l.split(), np.int64) for l in open(path) if l.strip()]
+    if len(K) != len(recs) or any(len(k) != len(r[2]) for k, r in zip(K, recs)):
+        raise SystemExit(f"refused: {path} needs one kind a record on a line for each tap line")
+    return K
+
+
+def sha256_file(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 24), b""): h.update(b)
+    return h.hexdigest()
+
+
+class Patch(torch.nn.Module):
+    """K experts' trits as latent u = w / s on the base's scales s = d * ls (per run of 32); the forward
+    snaps u to the type's integers (straight through)"""
+    def __init__(self, lay, ids):
+        super().__init__()
+        self.ids, self.lay = ids, lay
+        self.s, self.u, self.lv = {}, torch.nn.ParameterDict(), {}
+        for nm in ("gate", "up", "down"):
+            ty, d, ls, w = lay.bank[nm]
+            sc = (d[ids].astype(np.float32)[..., None] * ls[ids].astype(np.float32)).astype(np.float32)
+            self.s[nm] = torch.from_numpy(np.repeat(sc.reshape(*sc.shape[:2], -1), 32, -1)).to(lay.dev)
+            self.u[nm] = torch.nn.Parameter(torch.from_numpy(w[ids].astype(np.float32)).to(lay.dev))
+            self.lv[nm] = C.LEVELS[ty]
+
+    def trits(self, nm):
+        u = self.u[nm]
+        return u + (torch.clamp(torch.round(u), -self.lv[nm], self.lv[nm]) - u).detach()
+
+    def weights(self):
+        W = {nm: self.trits(nm) * self.s[nm] for nm in ("gate", "up", "down")}
+        return {e: (W["gate"][k], W["up"][k], W["down"][k]) for k, e in enumerate(self.ids)}
+
+
+def cmd_train(a):
+    s = Set(a.set)
+    lay = Layer(s, a.gtcal, a.dev)
+    recs = taps(a.taps, s); kd = kinds(a.kinds, recs)
+    dev, V = a.dev, len(lay.out)
+    cat = lambda i: [torch.from_numpy(np.concatenate([recs[j][i] for j in range(len(recs)) if len(recs[j][2])])).to(dev)]
+    res, inj, cur = (cat(i)[0] for i in range(3))
+    kind = torch.from_numpy(np.concatenate(kd)).to(dev)
+    line = torch.from_numpy(np.concatenate([np.full(len(k), j) for j, k in enumerate(kd)])).to(dev)
+    held = line % 10 == 9
+    log(f"{len(cur)} records ({int((kind == 1).sum())} close points), {int(held.sum())} held out")
+    with torch.no_grad():
+        pick, w = lay.route(cur)
+        mass = torch.zeros(s.NE, device=dev).index_add_(0, pick[kind == 1].reshape(-1), w[kind == 1].reshape(-1))
+        ids = sorted(torch.argsort(mass, descending=True)[:a.experts].tolist())
+        cover = float(torch.isin(pick[kind == 1], torch.tensor(ids, device=dev)).any(-1).float().mean()) if (kind == 1).any() else 0.0
+        log(f"experts {ids}: {cover:.3f} of the close points route to one of them")
+    patch = Patch(lay, ids)
+    opt = torch.optim.Adam(patch.u.values(), lr=a.lr)
+
+    def loss_of(idx, W):
+        lp = torch.log_softmax(lay.logits(res[idx], inj[idx], cur[idx], W), -1)
+        with torch.no_grad(): p0 = torch.softmax(lay.logits(res[idx], inj[idx], cur[idx]), -1)     # the base, recomputed (a cache would be V a record)
+        k = kind[idx] == 1
+        t = torch.where(k[:, None], (1 - a.alpha) * p0, p0)
+        t[k, a.close] += a.alpha
+        kl = (t * (torch.log(t.clamp_min(1e-30)) - lp)).sum(-1)
+        wt = torch.where(k, torch.full_like(kl, a.close_weight), torch.ones_like(kl))
+        return (kl * wt).sum() / wt.sum(), kl, lp
+
+    def report(tag):
+        with torch.no_grad():
+            W = patch.weights(); kl_k, pc, n_k, n_c = 0.0, 0.0, 0, 0
+            for i in range(0, len(cur), a.batch):
+                idx = torch.arange(i, min(i + a.batch, len(cur)), device=dev)
+                idx = idx[held[idx]]
+                if not len(idx): continue
+                _, kl, lp = loss_of(idx, W)
+                k = kind[idx] == 1
+                kl_k += float(kl[~k].sum()); n_k += int((~k).sum())
+                pc += float(lp[k, a.close].exp().sum()); n_c += int(k.sum())
+            log(f"{tag}: held out KL on keep points {kl_k / max(n_k, 1):.5f} nats ({n_k}), mean P(close) at close points {pc / max(n_c, 1):.4f} ({n_c})")
+
+    report("base")
+    train = torch.nonzero(~held).reshape(-1)
+    g = torch.Generator(device="cpu").manual_seed(0)
+    for step in range(1, a.steps + 1):
+        idx = train[torch.randint(len(train), (a.batch,), generator=g).to(dev)]
+        loss, _, _ = loss_of(idx, patch.weights())
+        opt.zero_grad(); loss.backward(); opt.step()
+        if step % max(a.steps // 10, 1) == 0:
+            moved = sum(int((torch.round(patch.u[nm]).clamp(-patch.lv[nm], patch.lv[nm]) != torch.from_numpy(lay.bank[nm][3][ids].astype(np.float32)).to(dev)).sum()) for nm in patch.u)
+            log(f"step {step}: loss {loss.item():.5f}, trits moved {moved}")
+    report("patched")
+    write_mod(a, s, lay, patch, ids)
+
+
+def write_mod(a, s, lay, patch, ids):
+    os.makedirs(a.out, exist_ok=True)
+    L, E, F, K = lay.L, s.E, s.F, len(ids)
+    path = os.path.join(a.out, f"{a.name}.mod.dpf")
+    w = G.Writer(path, 64)
+    w.kv("datum.gt.law_edition", G.U32, 3)
+    w.kv("datum.mod.version", G.U32, 1)
+    w.kv("datum.mod.name", G.STR, a.name)
+    w.kv("datum.mod.base_sha256", G.STR, a.base_sha or sha256_file(s.paths[0]))
+    w.kv("datum.mod.mode", G.STR, "patch")
+    w.kv("datum.mod.layers", G.ARR, (G.U32, [L]))
+    w.tensor(f"blk.{L}.mod.expert_ids", [K], 26, np.array(ids, np.int32).tobytes(), nbytes_=4 * K)
+    for nm, rows, cols in (("gate", F, E), ("up", F, E), ("down", E, F)):
+        ty, d, ls, _ = lay.bank[nm]
+        t = torch.clamp(torch.round(patch.u[nm].detach()), -patch.lv[nm], patch.lv[nm]).cpu().numpy().astype(np.int32)
+        nb = cols // 256
+        raw = C.encode(ty, d[ids].reshape(-1).astype(np.float16), ls[ids].reshape(-1, 8), t.reshape(-1, 256))
+        w.tensor(f"blk.{L}.mod.ffn_{nm}_exps.weight", [cols, rows, K], ty, raw.tobytes(), nbytes_=raw.size)
+    w.close()
+    log(f"wrote {path}")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     for nm in ("logits", "check"):
         q = sub.add_parser(nm)
         q.add_argument("--gtcal", required=True); q.add_argument("--taps", required=True); q.add_argument("--dev", default="cuda" if torch.cuda.is_available() else "cpu")
+        q.add_argument("--batch", type=int, default=256); q.add_argument("--mod")
         if nm == "logits": q.add_argument("--out", required=True)
         else: q.add_argument("--ref", required=True); q.add_argument("--rows")
         q.add_argument("set", nargs="+")
+    q = sub.add_parser("train")
+    q.add_argument("--gtcal", required=True); q.add_argument("--taps", required=True); q.add_argument("--kinds", required=True)
+    q.add_argument("--close", type=int, required=True); q.add_argument("--out", required=True)
+    q.add_argument("--experts", type=int, default=16); q.add_argument("--steps", type=int, default=300)
+    q.add_argument("--batch", type=int, default=256); q.add_argument("--lr", type=float, default=0.02)
+    q.add_argument("--alpha", type=float, default=0.5); q.add_argument("--close-weight", type=float, default=4.0)
+    q.add_argument("--name", default="05-think-compact"); q.add_argument("--base-sha")
+    q.add_argument("--dev", default="cuda" if torch.cuda.is_available() else "cpu")
+    q.add_argument("set", nargs="+")
     a = p.parse_args()
     if a.cmd == "logits": cmd_logits(a)
     elif a.cmd == "check": cmd_logits(a, check=True)
+    elif a.cmd == "train": cmd_train(a)
 
 
 if __name__ == "__main__":
-    import torch
     main()
