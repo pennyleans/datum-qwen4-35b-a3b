@@ -11,7 +11,8 @@
 # Environment: N (training prompts, 96), MAX (most answer ids of a training answer, 4096), DEV_MAX (8192) and
 #   DEV_SEED (0): the base's dev run values, TEMPERATURE (0.6), PY (python3, standard library), TORCH (python with
 #   torch and numpy), BATCH (taps a pass, 16), EXPERTS (16), STEPS (300), ALPHA (0.5), BASE_SHA (the model file's
-#   SHA-256, else hashed by the trainer), LAYER (39), CLOSE_ID (the id of </think>, else from the tokenizer), CC, CPU=1 (taps and training on the CPU).
+#   SHA-256, else hashed by the trainer), LAYER (39), CLOSE_ID (the id of </think>, else from the tokenizer), PREP=1 (stop after the scrub:
+#   no card work), CC, CPU=1 (taps and training on the CPU).
 # Each step is skipped when its output exists, so a stopped run resumes.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -48,6 +49,7 @@ set -- "$eval"/*.ids
 "$PY" "$here/tools/mod_scrub.py" --eval "$@" --scan "$work/osci-$n.ids" --json "$work/scrub.json" ||
     { echo "refused: a training prompt holds eval text (see $work/scrub.json)" >&2; exit 1; }
 stamp "scrub: no training prompt holds an eval prompt ($# eval files)"
+[ "${PREP:-0}" = 1 ] && { stamp "PREP=1: stopped before the card steps"; exit 0; }
 
 # ---- the base's answers to them (one load; resumes after the last whole line) ----
 [ "$(grep -c . "$work/osci-$n.answers" 2>/dev/null || echo 0)" = "$n" ] ||
