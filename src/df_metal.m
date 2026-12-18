@@ -587,7 +587,7 @@ static int opt_fuse;
 static int opt_last;
 static int opt_slots = 1;
 static int opt_tensor = 0;
-static int opt_tile = -1;   /* v0.3.2 tiled pass products: -1 until read from DF_TILE (default on) */
+static int opt_tile = -1;   /* v0.3.2 tiled pass products, DF_TILE bits (default 15): 1 dense stages, 2 experts, 4 hyper-connection up, 8 attention output */
 
 static id<MTLLibrary> fwd_mod;
 static void *kfn(const char *n) { return function_in(fwd_mod, n); }
@@ -1216,7 +1216,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         c->f_in_b = kget(c, "k_in_b", &BXW, 0).f;
         c->f_gdn_hist_b = kget(c, "k_gdn_hist_b", &BXW, 0).f;
         c->f_mvf_b = kget(c, "k_mvf_b", &BXW, 0).f;
-        if (opt_tile < 0) { const char *e = getenv("DF_TILE"); opt_tile = !(e && e[0] == '0'); }
+        if (opt_tile < 0) { const char *e = getenv("DF_TILE"); opt_tile = e && *e ? atoi(e) & 15 : 15; }
         if (opt_tile && c->n_slot > 1) {
             static const char *const mvt[4] = {"k_mvt1", "k_mvt2", "k_mvt4", "k_mvt8"};
             int ok = 1;
@@ -1226,7 +1226,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             c->f_ffn_cnt_t = kget(c, "k_ffn_cnt_t", &BXW, 0).f; c->f_ffn_grp_t = kget(c, "k_ffn_grp_t", &BXW, 0).f;
             c->f_ffn_mix_t = kget(c, "k_ffn_mix_t", &BXW, 0).f;
             c->f_up_mix_t = kget(c, "k_up_mix_t", &BXW, 0).f; c->f_res_t = kget(c, "k_res_t", &BXW, 0).f;
-            c->tile = ok;
+            c->tile = ok ? opt_tile : 0;
             if (ok && U > 0) {
                 size_t groups = ((size_t)c->n_slot * (size_t)U + 31) / 32 + (size_t)m->n_expert;
                 c->cnt = room(c, 4 * 33 * (size_t)m->n_expert); c->perm = room(c, 4 * (size_t)c->n_slot * (size_t)U);
@@ -1389,7 +1389,7 @@ static void mv_only(df_card *c, stage_t s, int at_pos) {
     cu_ptr step_base = c->g.in + 4 * (cu_ptr)(c->g.E + 128);
     cu_ptr jobs = at(c, s.jobs), pp = at(c, step_base + 4 * (cu_ptr)(at_pos ? DF_ST_POS : DF_ST_ZERO)), xq = 0;
     void *a[] = {&jobs, &s.n, &pp, &xq, (void *)&j->n_out};
-    if (c->nb && c->tile && s.tile) { mv_tiled(c, s, jobs, pp); return; }
+    if (c->nb && (c->tile & 1) && s.tile) { mv_tiled(c, s, jobs, pp); return; }
     kern k = s.deep ? (s.fam == 8 ? c->k_mv_q8_deep : c->k_mv_deep)
                     : s.fam == 8 ? c->k_mv_q8 : s.fam == 12 ? c->k_mv_qk : s.fam == 14 ? c->k_mv_q6 : s.fam == 23 ? c->k_mv_iq4 : c->k_mv;
     DIAG(c->tag = s.tag);
@@ -1444,7 +1444,7 @@ static void out_res(df_card *c, stage_t s) {
     void *a[] = {&G, &jobs};
     if (s.n != 1 || s.rows != c->g.E) refuse("attention output stage is not one product of n_embd rows", 0);
     codes(c, s);
-    if (c->nb && c->tile && s.tile) {    /* a pass: the product into pr by tiles, then each slot's streams */
+    if (c->nb && (c->tile & 8) && s.tile) {    /* a pass: the product into pr by tiles, then each slot's streams */
         cu_ptr P = at(c, c->pr);
         void *r[] = {&G, &c->nb, &c->slab, &P};
         mv_only(c, s, 0);
@@ -1463,7 +1463,7 @@ static void hc_mix(df_card *c, stage_t down, stage_t up) {
     void *a[] = {&G, &jobs, &xq};
     mv(c, down, 0);
     codes(c, up);
-    if (c->nb && c->tile && up.tile && up.n == 1) {    /* a pass: the gated product into pr by tiles, then each slot's mix */
+    if (c->nb && (c->tile & 4) && up.tile && up.n == 1) {    /* a pass: the gated product into pr by tiles, then each slot's mix */
         cu_ptr P = at(c, c->pr);
         void *u[] = {&G, &c->nb, &c->slab, &P};
         mv_only(c, up, 0);
@@ -1598,7 +1598,7 @@ static void ffn(df_card *c, clayer *L, int il) {
     mvs(c, &L->ffn_in, 0);
     const int per_warp = c->nb ? 8 : 1;
     kick(c, c->k_route, (size_t)((g->n_expert + per_warp - 1) / per_warp) * 32, r, 3);
-    if (c->nb && c->tile && L->ffn_t) {     /* a pass: the (position, pick) pairs expert by expert, a tile of an expert's rows for up to 32 of them */
+    if (c->nb && (c->tile & 2) && L->ffn_t) {     /* a pass: the (position, pick) pairs expert by expert, a tile of an expert's rows for up to 32 of them */
         int gmax = (c->nb * g->n_used + 31) / 32 + g->n_expert;
         cu_ptr xj = at(c, L->ffn_exp.jobs);
         void *n1[] = {&G, &c->cnt, &c->nb, &c->slab};
