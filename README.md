@@ -22,14 +22,14 @@ A successful run ends with `PASS`. Each step reports `PASS`, `SKIP` or `FAIL`. T
 
 ### Run Qwen4-35B-A3B-GT1 (24 GB Apple M4 Mac mini or 24 GB GPU)
 
-`FILES=gt sh verify.sh` downloads [`Qwen4-35B-A3B-GT1.gguf`](https://huggingface.co/i64systems/Qwen4-35B-A3B-GT1) (15.73 GB) and [`Qwen4-35B-A3B-GT1-engram.gguf_file`](https://huggingface.co/i64systems/Qwen4-35B-A3B-GT1) (11.52 GB) into `models/` (27.25 GB total), checks both SHA-256 hashes and the tokenizer, and verifies the CPU and GPU outputs against `gt_model_logits`.
+`FILES=gt sh verify.sh` downloads [`Qwen4-35B-A3B-GT1.dpf`](https://huggingface.co/i64systems/Qwen4-35B-A3B-GT1) (15.73 GB) and [`Qwen4-35B-A3B-GT1-engram.dpf`](https://huggingface.co/i64systems/Qwen4-35B-A3B-GT1) (11.52 GB) into `models/` (27.25 GB total), checks both SHA-256 hashes and the tokenizer, and verifies the CPU and GPU outputs against `gt_model_logits`.
 
 ```sh
 FILES=gt sh verify.sh
 ```
 
 > [!NOTE]
-> `Qwen4-35B-A3B-GT1` uses Datum arithmetic law Edition 3 block types (`DF_GT1_XS`, `DF_GT2_XS`, `DF_GT4_E128`) and requires **Datum 0.3.0** or later. Stock `llama.cpp`, Ollama and LM Studio cannot load these files. GPU execution holds 16.36 GiB on Apple Metal and 16.65 GiB on NVIDIA CUDA, tested on a **24 GB** Mac mini and a **24 GB** RTX 3090 Ti. `CARD=0 FILES=gt sh verify.sh` verifies on the CPU only; a 16 GB machine has not been tested.
+> `Qwen4-35B-A3B-GT1` uses Datum arithmetic law Edition 3 block types (`DF_GT1_XS`, `DF_GT2_XS`, `DF_GT4_E128`) and requires **Datum 0.3.0** or later. Its files use the `.dpf` extension (Datum Packed Format: the GGUF container layout holding the [LAW.md](LAW.md) Edition 3 block types), so tools that expect standard GGUF blocks do not pick them up. Stock `llama.cpp`, Ollama and LM Studio cannot load these files. GPU execution holds 16.36 GiB on Apple Metal and 16.65 GiB on NVIDIA CUDA, tested on a **24 GB** Mac mini and a **24 GB** RTX 3090 Ti. `CARD=0 FILES=gt sh verify.sh` verifies on the CPU only; a 16 GB machine has not been tested.
 
 ### Run the stock GGUF files
 
@@ -47,8 +47,8 @@ Use `CARD=0` for CPU only or `CARD=1` to require both CPU and GPU checks.
 
 ```sh
 sh ask.sh -e off \
-  models/Qwen4-35B-A3B-GT1.gguf \
-  models/Qwen4-35B-A3B-GT1-engram.gguf_file \
+  models/Qwen4-35B-A3B-GT1.dpf \
+  models/Qwen4-35B-A3B-GT1-engram.dpf \
   "What is the capital of France?"
 ```
 
