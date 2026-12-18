@@ -1252,7 +1252,7 @@ static void ffn(df_card *c, clayer *L) {
         DIAG(c->tag = L->ffn_down.tag);
         fire(c, qk ? c->f_ffd_qk : c->f_ffd, (size_t)perd * (size_t)gmax, BXP, d);
         DIAG(c->tag = "ffn_mix");
-        kick_m(c, L->down_qk8 ? c->k_ffn_mix_q8 : c->k_ffn_mix, (g->E + 15) / 16, o, 2);
+        kick_m(c, L->down_qk8 || L->down_gt8 ? c->k_ffn_mix_q8 : c->k_ffn_mix, (g->E + 15) / 16, o, 2);     /* k_ffn_mix_q8: the shared expert in Q8_0 */
         mark(c, P_FFN);
         return;
     }

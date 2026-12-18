@@ -2207,6 +2207,54 @@ DEV void run_word(int type, const u8 *row, const float *ws, int pl, int k, int c
     word_read(type, row, ws, pl, k, c, &W);
     word_make(type, &W, k & 7, c, R);
 }
+/* Edition 3 in the tensor-core tiles (tile_m, stage_m): lane c takes elements 8c .. 8c + 3 of a run
+   as its A word and 8c + 4 .. 8c + 7 as its B word, and its code words come from the same places
+   (tile_x, tile_dx), so the multiplication pairs the same weights and codes and its integer sums are the same
+   (exact in any order). A lane's eight trits then lie in three plane bytes p .. p + 2, p = (32 j + 8c) / 5,
+   which two aligned words hold: the second only when p mod 4 >= 2, so no read passes the plane's byte 51. */
+DEV int gt_type(int ty) { return ty == 1001 || ty == 1002; }
+DEV int tile_x(int ty, int c) { return gt_type(ty) ? 8 * c : 4 * c; }        /* code word 0 of lane c; word 1 is tile_dx on */
+DEV int tile_dx(int ty) { return gt_type(ty) ? 4 : 16; }
+DEV void gt_read8(int type, const u8 *row, int k, int c, wraw_t *W) {
+    const int b = k >> 3, j = k & 7, p = (32 * j + 8 * c) / 5, two = (p & 3) >= 2;
+    const u8 *blk = row + (type == 1002 ? 116 : 64) * b;
+    const u32 *lo = (const u32 *)(blk + 12 + (p & ~3));      /* planes start at multiples of 4 bytes */
+    W->h[0] = lo[0]; W->h[1] = two ? lo[1] : 0;
+    if (type == 1002) { const u32 *hi = (const u32 *)(blk + 64 + (p & ~3)); W->h[2] = hi[0]; W->h[3] = two ? hi[1] : 0; }
+    W->q = (u64)rd16(blk) | (u64)blk[4 + j] << 16;
+}
+/* The base-4 digits t + 1 of trits o .. o + 7 of bytes 0..2 of w: the first four as the bytes of *a,
+   the next four of *b. Byte 3 is canonical too (a plane byte, or 0 from a word not read). */
+DEV void gt_eight(u32 w, int o, u32 *a, u32 *b) {
+    u32 e, od;
+    pt5_four(w, &e, &od);
+    const u32 t = ((e & 1023) | (od & 1023) << 10 | (e >> 16) << 20) >> (2 * o);
+    *a = spread2(t & 255); *b = spread2(t >> 8 & 255);
+}
+DEV void gt_make8(int type, const wraw_t *W, int j, int c, word_t *R) {
+    const int e = 32 * j + 8 * c, p = e / 5, o = e - 5 * p;
+    u32 a, b;
+    gt_eight(bytes_at(W->h[0], W->h[1], p & 3), o, &a, &b);
+    if (type == 1002) {
+        u32 ha, hb;
+        gt_eight(bytes_at(W->h[2], W->h[3], p & 3), o, &ha, &hb);
+        R->A = minus_k(a + 3 * ha, 4); R->B = minus_k(b + 3 * hb, 4);
+    } else { R->A = minus_k(a, 1); R->B = minus_k(b, 1); }
+    R->sa = R->sb = (int)(i8)(u8)(W->q >> 16);
+    R->dw = W_HALF((u32)W->q & 65535);
+    R->mn = 0; R->dmin = 0;
+}
+DEV void tile_read(int ty, const u8 *row, const float *ws, int pl, int k, int c, wraw_t *W) {
+    if (gt_type(ty)) gt_read8(ty, row, k, c, W); else word_read(ty, row, ws, pl, k, c, W);
+}
+DEV void tile_make(int ty, const wraw_t *W, int j, int c, word_t *R) {
+    if (gt_type(ty)) gt_make8(ty, W, j, c, R); else word_make(ty, W, j, c, R);
+}
+DEV void tile_word(int ty, const u8 *row, const float *ws, int pl, int k, int c, word_t *R) {
+    wraw_t W;
+    tile_read(ty, row, ws, pl, k, c, &W);
+    tile_make(ty, &W, k & 7, c, R);
+}
 
 #ifndef DF_MG
 #define DF_MG 4             /* multiplications per term: 8 columns each; a tile of 32 columns takes 4 / DF_MG rounds over its weights */
@@ -2286,8 +2334,8 @@ DEV void run_ahead(int type, const u8 *row, const float *ws, int pl, int k, int 
     else if (type == 23) { AHEAD(iq4_hd(row, pl, b)); AHEAD(iq4_run(row, pl, b, j) + 4 * c); }
     else if (type == 1001 || type == 1002) {
         const u8 *blk = row + (type == 1002 ? 116 : 64) * b;
-        AHEAD(blk); AHEAD(blk + 12 + (32 * j + 4 * c) / 5);
-        if (type == 1002) AHEAD(blk + 64 + (32 * j + 4 * c) / 5);
+        AHEAD(blk); AHEAD(blk + 12 + (32 * j + 8 * c) / 5);       /* the places gt_read8 reads */
+        if (type == 1002) AHEAD(blk + 64 + (32 * j + 8 * c) / 5);
     }
     else { const u8 *blk = row + (type == 13 ? 176 : 144) * b; AHEAD(blk); AHEAD(blk + 12); AHEAD(blk + 16 + 16 * j + 4 * c); if (type == 13) AHEAD(blk + 144 + 4 * j); }
 }
@@ -2325,12 +2373,12 @@ DEV void stage_m(int ty, const u8 *w0, u64 rb, const float *ws0, int pl, int nt,
     BSYNC();
     UNROLL_ALL for (int i = 0; i < 16; i++) {
         const int r = wi + 8 * (i & 1), k = ST_K(8 * (i >> 1) + kq, np, ph), rc = r < nrow ? r : nrow - 1;
-        word_read(ty, w0 + (u64)rc * rb, WS_ROW(ws0, rc, nt), pl, k < nt ? k : ST_K0(ph), c, &W[i]);
+        tile_read(ty, w0 + (u64)rc * rb, WS_ROW(ws0, rc, nt), pl, k < nt ? k : ST_K0(ph), c, &W[i]);
     }
     UNROLL_ALL for (int i = 0; i < 16; i++) {
         const int r = wi + 8 * (i & 1), kk = 8 * (i >> 1) + kq, k = ST_K(kk, np, ph);
         word_t R;
-        word_make(ty, &W[i], (k < nt ? k : ST_K0(ph)) & 7, c, &R);
+        tile_make(ty, &W[i], (k < nt ? k : ST_K0(ph)) & 7, c, &R);
         if (k < nt) {
             const int l = 4 * (r & 7) + c;
             sm[(4 * kk + (r >> 3)) * 32 + l] = R.A; sm[(4 * kk + 2 + (r >> 3)) * 32 + l] = R.B;
@@ -2395,20 +2443,20 @@ DEV void tile_m(int ty, const u8 *w0, u64 rb, const float *ws0, int pl, const co
                             }
 #endif
                             if (st) word_st(k >> sh, s, &A, &B);
-                            else { run_word(ty, wa, sa, pl, k, c, &A); run_word(ty, wb, sb, pl, k, c, &B); }
+                            else { tile_word(ty, wa, sa, pl, k, c, &A); tile_word(ty, wb, sb, pl, k, c, &B); }
 #if DF_X
                             const u32 z = (u32)((u64)C->b[0] >> 60), zm = 0u - z;   /* zm: every bit of a masked value is asked for */
 #endif
 #if DF_X & 1
                             if (!st) {
                                 word_t A2, B2;
-                                run_word(ty, wa + z, sa, pl, k, c, &A2); run_word(ty, wb + z, sb, pl, k, c, &B2);
+                                tile_word(ty, wa + z, sa, pl, k, c, &A2); tile_word(ty, wb + z, sb, pl, k, c, &B2);
                                 A.A |= (A2.A ^ A2.B ^ (u32)A2.sa ^ __builtin_bit_cast(u32, A2.dw)) & zm; B.A |= (B2.A ^ B2.B ^ (u32)B2.sa ^ __builtin_bit_cast(u32, B2.dw)) & zm;
                             }
 #endif
                             UNROLL_ALL for (int m = 0; m < DF_MG; m++) if (m < nm) {
-                                const u8 *x = C->b[m] + 1024 * (u64)k + 4 * c;
-                                xb[m][0] = ld32(x); xb[m][1] = ld32(x + 16);
+                                const u8 *x = C->b[m] + 1024 * (u64)k + tile_x(ty, c);
+                                xb[m][0] = ld32(x); xb[m][1] = ld32(x + tile_dx(ty));
                                 UNROLL_ALL for (int cc = 0; cc < 2; cc++) {
                                     const float *xf = C->f[2 * m + cc] + 32 * (u64)k;
                                     fx[2 * m + cc] = *xf;
@@ -2417,8 +2465,8 @@ DEV void tile_m(int ty, const u8 *w0, u64 rb, const float *ws0, int pl, const co
                             }
 #if DF_X & 2
                             if (!st) UNROLL_ALL for (int m = 0; m < DF_MG; m++) if (m < nm) {
-                                const u8 *x = C->b[m] + 1024 * (u64)k + 4 * c + z;
-                                xb[m][0] |= (ld32(x) ^ ld32(x + 16)) & zm;
+                                const u8 *x = C->b[m] + 1024 * (u64)k + tile_x(ty, c) + z;
+                                xb[m][0] |= (ld32(x) ^ ld32(x + tile_dx(ty))) & zm;
                                 UNROLL_ALL for (int cc = 0; cc < 2; cc++) {
                                     const float *xf = C->f[2 * m + cc] + 32 * (u64)k + z;
                                     xb[m][1] |= __builtin_bit_cast(u32, *xf) & zm;
