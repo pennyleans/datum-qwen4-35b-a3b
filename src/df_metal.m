@@ -587,6 +587,7 @@ static int opt_fuse;
 static int opt_last;
 static int opt_slots = 1;
 static int opt_tensor = 0;
+static int opt_tile = -1;   /* v0.3.2 tiled pass products: -1 until read from DF_TILE (default on) */
 
 static id<MTLLibrary> fwd_mod;
 static void *kfn(const char *n) { return function_in(fwd_mod, n); }
@@ -599,6 +600,7 @@ static const unsigned BX32W = 1024;
 typedef struct {
     cu_ptr jobs;
     int n, rows, deep, fam, qw, riders, ftiles;
+    int tile, jm, rtiles, atiles;   /* tiled pass: every coded job takes the tile kernel of jm stripes a chain; row tiles of 32 and of DF_FR over all jobs */
 #ifndef DF_INFERENCE
     const char *tag;
 #endif
@@ -607,7 +609,8 @@ typedef struct {
 typedef struct { stage_t s[5]; int n; } stages_t;
 
 typedef struct {
-    stage_t down[2], up[2], attn_out, ffn_exp, ffn_down, ple_in;
+    stage_t down[2], up[2], attn_out, ffn_exp, ffn_down, ple_in, ffn_shd;
+    int ffn_t;   /* the pass takes the experts' pairs expert by expert through the tile kernels (ffn_shd: the shared expert's down into dn row U) */
     stages_t attn_in, ffn_in;
     int down_qk8;
     int rot_in, rot_mid; /* edition 3, L-5b: the routed experts read H_64 cur (xr) and H_64 h (in place) */
@@ -676,6 +679,8 @@ struct df_card {
          k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64;
     cu_ptr xr; /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
     void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b;
+    void *f_mvt[4], *f_ffx_t, *f_ffd_t, *f_ffn_cnt_t, *f_ffn_grp_t, *f_ffn_mix_t;   /* v0.3.2 tiled pass products */
+    cu_ptr cnt, perm, grp; int tile;
     /* The recurrent state of every layer (GDN st and cs, the n-gram history ph) in one region, so a
        snapshot of it is one block and goes back in one copy. */
     cu_ptr rec, rec_n;          /* the region; its bytes */
@@ -806,6 +811,7 @@ static void second_at(df_card *c, df_job *j, const df_tensor *t, cu_ptr custom_w
     j->ws2 = 0;
 }
 
+static int tile_type(int t) { return t == 8 || t == 12 || t == 13 || t == 14 || t == 23 || t == 1001 || t == 1002; }
 static const df_job *jobs_of(const df_card *c, stage_t s) { return (const df_job *)(c->img + (s.jobs - c->slab0)); }
 static int fl32(const df_job *j) { return (j->type == 0 || j->type == 30) && !j->pick; }
 
@@ -839,6 +845,15 @@ static stage_t stage(df_card *c, const char *tag, int deep) {
     for (int i = 0; i < nJ; i++) {
         if (fl32(JB + i)) { s.riders++; s.ftiles += (JB[i].n_out + DF_FR - 1) / DF_FR; }
     }
+    s.tile = 1; s.jm = 1;
+    for (int i = 0; i < nJ; i++) {
+        s.rtiles += (JB[i].n_out + 31) / 32; s.atiles += (JB[i].n_out + DF_FR - 1) / DF_FR;
+        if (fl32(JB + i)) { if (deep) s.tile = 0; continue; }
+        int nt = JB[i].n_in / 32;
+        if (JB[i].pick || !JB[i].xq || JB[i].n_in % 32 || nt > 256 || !tile_type(JB[i].type)) s.tile = 0;
+        while (32 * s.jm < nt) s.jm *= 2;
+    }
+    if (s.riders == nJ) s.tile = 0;
     nJ = rowsJ = 0;
     return s;
 }
@@ -933,7 +948,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     X(g, (size_t)U * F + Fs) X(pick, U) X(pw, U) X(sg, 1) X(qf, (size_t)2 * hd * nh) X(kv, (size_t)hd * nkv) X(qh, (size_t)hd * nh) \
     X(qi, (size_t)ih * id) X(att, (size_t)hd * nh) X(cells, max_sel) X(lg, (size_t)nh * max_sel) X(aw, (size_t)nh * max_sel) \
     X(sd, (size_t)ih * n_pool) X(score, n_pool) X(beta, m->ssm_v_heads) X(eg, m->ssm_v_heads) X(gated, hcd) X(nrm, hcd) \
-    X(logits, c->last_only ? 0 : m->n_vocab) X(injw, hc) X(sel, n_pool) X(qa, qa_floats) X(dn, opt_slots > 1 ? (size_t)U * E : 1)
+    X(logits, c->last_only ? 0 : m->n_vocab) X(injw, hc) X(sel, n_pool) X(qa, qa_floats) X(dn, opt_slots > 1 ? (size_t)(U + 1) * E : 1)
         size_t qa_floats = ((size_t)hcd + (size_t)lr + (m->gt ? 3 : 2) * (size_t)E + (size_t)hd * nh + (size_t)cd + (size_t)vd + (size_t)U * F + (size_t)Fs
                             + (m->mtp ? 2 * (size_t)hcd : 0)) / 2 + 64 * ((size_t)U + 24 + (m->mtp ? (size_t)hc : 0));
         n_qreg = 0; qa_used = 0; qa_cap = 4 * qa_floats;
@@ -1148,6 +1163,14 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             job(c, y->down_shexp, 0, Fs, E, g->g + 4 * (cu_ptr)(U * F), 0, DF_POST_NONE);
             L->down_qk8 = fam(y->down_exps->type) == 12 && y->down_shexp->type == 8;
             L->ffn_down = stage(c, "ffn_down", 0);
+            if (opt_slots > 1) {    /* a pass: the shared expert's down product alone, into dn row U (the tiled FFN) */
+                q_carry = 1;
+                job(c, y->down_shexp, 0, Fs, E, g->g + 4 * (cu_ptr)(U * F), g->dn + 4 * (cu_ptr)U * (cu_ptr)E, DF_POST_NONE);
+                L->ffn_shd = stage(c, "ffn_shd", 0);
+                const df_job *xj = jobs_of(c, L->ffn_exp), *dj = jobs_of(c, L->ffn_down);
+                L->ffn_t = !spill && L->ffn_shd.tile && E % 32 == 0 && F % 32 == 0 && E <= 2048 && F <= 1024 &&
+                           tile_type(xj->type) && xj->pick && xj->w2 && tile_type(dj->type) && dj->pick;
+            }
             L->L = put(c, &d, sizeof d);
         }
 
@@ -1191,6 +1214,22 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         c->f_in_b = kget(c, "k_in_b", &BXW, 0).f;
         c->f_gdn_hist_b = kget(c, "k_gdn_hist_b", &BXW, 0).f;
         c->f_mvf_b = kget(c, "k_mvf_b", &BXW, 0).f;
+        if (opt_tile < 0) { const char *e = getenv("DF_TILE"); opt_tile = !(e && e[0] == '0'); }
+        if (opt_tile && c->n_slot > 1) {
+            static const char *const mvt[4] = {"k_mvt1", "k_mvt2", "k_mvt4", "k_mvt8"};
+            int ok = 1;
+            for (int i = 0; i < 4; i++) { c->f_mvt[i] = kget(c, mvt[i], &BXW, 0).f; ok &= fits(c->f_mvt[i], 128); }
+            c->f_ffx_t = kget(c, "k_ffx_t2", &BXW, 0).f; c->f_ffd_t = kget(c, "k_ffd_t1", &BXW, 0).f;
+            ok &= fits(c->f_ffx_t, 128) && fits(c->f_ffd_t, 128);
+            c->f_ffn_cnt_t = kget(c, "k_ffn_cnt_t", &BXW, 0).f; c->f_ffn_grp_t = kget(c, "k_ffn_grp_t", &BXW, 0).f;
+            c->f_ffn_mix_t = kget(c, "k_ffn_mix_t", &BXW, 0).f;
+            c->tile = ok;
+            if (ok && U > 0) {
+                size_t groups = ((size_t)c->n_slot * (size_t)U + 31) / 32 + (size_t)m->n_expert;
+                c->cnt = room(c, 4 * 33 * (size_t)m->n_expert); c->perm = room(c, 4 * (size_t)c->n_slot * (size_t)U);
+                c->grp = room(c, 12 * groups);
+            }
+        }
         if (m->mtp) { c->f_copy = kget(c, "k_copy", &BXW, 0).f; c->f_mtp_pair = kget(c, "k_mtp_pair_b", &BXW, 0).f; }
 
         memcpy(c->img, g, sizeof *g);
@@ -1332,11 +1371,22 @@ static void codes(df_card *c, stage_t s) {
     kick(c, c->k_act32, (size_t)s.qw * 32, a, 2);
 }
 
+/* A pass: the stage's coded jobs through the tile kernel (32 rows by 32 slots a threadgroup), its
+   binary32 rows through k_mvf_b over every job's tiles (it leaves the coded ones). */
+static void mv_tiled(df_card *c, stage_t s, cu_ptr jobs, cu_ptr pp) {
+    int nct = (c->nb + 31) / 32, k = s.jm <= 1 ? 0 : s.jm == 2 ? 1 : s.jm == 4 ? 2 : 3;
+    void *a[] = {&jobs, &s.n, &pp, &c->nb, &c->slab};
+    DIAG(c->tag = s.tag);
+    fire(c, c->f_mvt[k], (size_t)s.rtiles * (size_t)nct * 128, 128, a);
+    if (s.riders) { void *f[] = {&jobs, &s.n, &pp}; kick_f(c, s.atiles, f); }
+}
+
 static void mv_only(df_card *c, stage_t s, int at_pos) {
     const df_job *j = jobs_of(c, s);
     cu_ptr step_base = c->g.in + 4 * (cu_ptr)(c->g.E + 128);
     cu_ptr jobs = at(c, s.jobs), pp = at(c, step_base + 4 * (cu_ptr)(at_pos ? DF_ST_POS : DF_ST_ZERO)), xq = 0;
     void *a[] = {&jobs, &s.n, &pp, &xq, (void *)&j->n_out};
+    if (c->nb && c->tile && s.tile) { mv_tiled(c, s, jobs, pp); return; }
     kern k = s.deep ? (s.fam == 8 ? c->k_mv_q8_deep : c->k_mv_deep)
                     : s.fam == 8 ? c->k_mv_q8 : s.fam == 12 ? c->k_mv_qk : s.fam == 14 ? c->k_mv_q6 : s.fam == 23 ? c->k_mv_iq4 : c->k_mv;
     DIAG(c->tag = s.tag);
@@ -1528,6 +1578,31 @@ static void ffn(df_card *c, clayer *L, int il) {
     mvs(c, &L->ffn_in, 0);
     const int per_warp = c->nb ? 8 : 1;
     kick(c, c->k_route, (size_t)((g->n_expert + per_warp - 1) / per_warp) * 32, r, 3);
+    if (c->nb && c->tile && L->ffn_t) {     /* a pass: the (position, pick) pairs expert by expert, a tile of an expert's rows for up to 32 of them */
+        int gmax = (c->nb * g->n_used + 31) / 32 + g->n_expert;
+        cu_ptr xj = at(c, L->ffn_exp.jobs);
+        void *n1[] = {&G, &c->cnt, &c->nb, &c->slab};
+        void *n2[] = {&G, &c->cnt, &c->perm, &c->grp, &c->nb, &c->slab, &gmax};
+        void *x[] = {&xj, &G, &c->perm, &c->grp, &gmax, &c->slab};
+        void *d[] = {&jobs, &G, &c->perm, &c->grp, &gmax, &c->slab};
+        void *mx[] = {&G, &c->nb, &c->slab};
+        DIAG(c->tag = "ffn_grp");
+        fire(c, c->f_ffn_cnt_t, (size_t)g->n_expert * 32, BXW, n1);
+        fire(c, c->f_ffn_grp_t, (size_t)g->n_expert * 32, BXW, n2);
+        if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), g->E);
+        codes(c, L->ffn_exp);
+        DIAG(c->tag = L->ffn_exp.tag);
+        fire(c, c->f_ffx_t, (size_t)gmax * (size_t)((g->F + 31) / 32) * 128, 128, x);
+        if (L->rot_mid) fwht(c, at(c, g->g), at(c, g->g), g->n_used * g->F);
+        codes(c, L->ffn_down);
+        DIAG(c->tag = L->ffn_down.tag);
+        fire(c, c->f_ffd_t, (size_t)gmax * (size_t)((g->E + 31) / 32) * 128, 128, d);
+        mv_only(c, L->ffn_shd, 0);
+        DIAG(c->tag = "ffn_mix");
+        fire(c, c->f_ffn_mix_t, (size_t)c->nb * (size_t)g->E, BXW, mx);
+        mark(c, P_FFN);
+        return;
+    }
     if (L->spill) stage_spill_experts(c, il);
     if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), g->E);
     mv(c, L->ffn_exp, 0);
