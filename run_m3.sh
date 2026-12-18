@@ -150,6 +150,21 @@ if command -v "$cxx" >/dev/null 2>&1; then
         root=; want=
         "$out/m3-emu" --ptx none --ids "$out/wide-step.ids" --grid --check ref --place 0 "$out/wide8.gguf" > "$out/emu-wide-place-step.log" 2>&1 || true
         judge "host emulation, real widths, --place 0, steps" "$out/emu-wide-place-step.log"
+        # edition 3 at the real widths: GT1_XS and GT2_XS experts take the packed kernels of a pass
+        # (k_ff_pack_gt_m, k_ffx_gt_packed_m, k_ffd_gt_packed_m), which the small model's widths never reach
+        python3 "$here/tools/make_tiny_gt.py" "$out/widegt" "$out/wide8.gguf" wide &
+        python3 "$here/tools/make_tiny_gt.py" "$out/widegtm" "$out/wide8.gguf" wide mixed &
+        wait
+        root=; want=
+        for b in 33-1 7-1 64-1; do
+            "$out/m3-emu" --ptx none --ids "$out/wide.ids" --grid --check ref --prefill --batch ${b%-*} --tensor ${b#*-} "$out/widegt/tiny_gt.gguf" "$out/wide8.gguf" > "$out/emu-widegt-$b.log" 2>&1 || true
+            judge "host emulation, real widths, edition 3 experts, prefill with ${b%-*} positions in a pass, --tensor ${b#*-}" "$out/emu-widegt-$b.log"
+        done
+        gtroot=$root; root=
+        for b in 33-1 33-0; do
+            "$out/m3-emu" --ptx none --ids "$out/wide.ids" --grid --check ref --prefill --batch ${b%-*} --tensor ${b#*-} "$out/widegtm/tiny_gt.gguf" "$out/wide8.gguf" > "$out/emu-widegtm-$b.log" 2>&1 || true
+            judge "host emulation, real widths, edition 3 experts mixed with IQ4_XS and Q8_0, prefill with ${b%-*} positions in a pass, --tensor ${b#*-}" "$out/emu-widegtm-$b.log"
+        done
         # the experts' down matrices as K types (the real file's), in both layouts of gate and up
         python3 "$here/tools/make_tiny.py" "$out/wideqk.gguf" 1 wide top8 downqk > /dev/null
         # With 33 positions the second warp finishes its columns early.
@@ -161,6 +176,11 @@ if command -v "$cxx" >/dev/null 2>&1; then
             log=$out/emu-mg$mg.log
             "$out/m3-emu-$mg" --ptx none --ids "$out/partial.ids" --grid --check ref --prefill --batch 33 --tensor 1 "$out/wideqk.gguf" > "$log" 2>&1 || { cat "$log"; exit 1; }
             judge "host emulation, real widths, 33 positions, DF_MG=$mg" "$log"
+        done
+        for mg in 1 2; do
+            root=$gtroot; log=$out/emu-widegt-mg$mg.log
+            "$out/m3-emu-$mg" --ptx none --ids "$out/wide.ids" --grid --check ref --prefill --batch 33 --tensor 1 "$out/widegt/tiny_gt.gguf" "$out/wide8.gguf" > "$log" 2>&1 || true
+            judge "host emulation, real widths, edition 3 experts, 33 positions, DF_MG=$mg" "$log"
         done
         for pl in 0 1; do
             root=; want=

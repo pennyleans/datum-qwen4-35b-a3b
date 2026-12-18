@@ -16,7 +16,11 @@ a key or a tensor name, df_gguf.h), and the list of refusal cases check.sh makes
   OUT/tiny_gt.refuse    one line per refusal case: name, offset, bytes (decimal, comma separated), and the
                         text the refusal must contain
   OUT/tiny_gt_e4.refuse the same for tiny_gt_e4.gguf
-usage: make_tiny_gt.py OUT_DIR [TINY.gguf]    (numpy only)"""
+With `wide` (TINY.gguf a model of the real widths, tools/make_tiny.py ... wide top8): OUT/tiny_gt.gguf alone,
+the experts at the model's own n_ff_exp and no n-gram table, so the packed expert kernels of a pass
+(2048 inputs to gate and up, 512 to down) run. `mixed` changes layers 0..3 to IQ4_XS gate and up with
+GT2_XS down; GT1_XS gate and up with Q8_0 down; GT2_XS with GT1_XS down; merged GT2_XS with GT2_XS down.
+usage: make_tiny_gt.py OUT_DIR [TINY.gguf [wide [mixed]]]    (numpy only)"""
 import hashlib, os, struct, sys
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -25,25 +29,28 @@ import gt_codec as C
 
 out = sys.argv[1]
 tiny = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'fixtures', 'tiny.gguf')
+MODE = sys.argv[3:]
+WIDE = 'wide' in MODE
 kvs, tens, _ = G.read(tiny)
 kv = {k: v for k, t, v in kvs}
 A = 'qwen4exp'
 E, NE, NL = kv[f'{A}.embedding_length'], kv[f'{A}.expert_count'], kv[f'{A}.block_count']
-FF, PD, VOC = 256, 128, [101, 103]
+FF, PD, VOC = kv[f'{A}.expert_feed_forward_length'] if WIDE else 256, 128, [101, 103]
 rng = np.random.default_rng(3)
 src_sha = hashlib.sha256(open(tiny, 'rb').read()).hexdigest()
 
 
 def keys(w):
-    w.kv(f'{A}.expert_feed_forward_length', G.U32, FF)
-    w.kv(f'{A}.embedding_length_per_layer_input', G.U32, PD)
-    w.kv(f'{A}.ple.heads_per_ngram', G.U32, 1)
-    w.kv(f'{A}.ple.head_offsets', G.ARR, (G.U64, [0, VOC[0]]))
-    w.kv(f'{A}.ple.head_vocab_sizes', G.ARR, (G.U64, VOC))
+    if not WIDE:
+        w.kv(f'{A}.expert_feed_forward_length', G.U32, FF)
+        w.kv(f'{A}.embedding_length_per_layer_input', G.U32, PD)
+        w.kv(f'{A}.ple.heads_per_ngram', G.U32, 1)
+        w.kv(f'{A}.ple.head_offsets', G.ARR, (G.U64, [0, VOC[0]]))
+        w.kv(f'{A}.ple.head_vocab_sizes', G.ARR, (G.U64, VOC))
     w.kv('datum.gt.law_edition', G.U32, 3)
     w.kv('datum.gt.hadamard_block', G.U32, 64)
     w.kv('datum.gt.routed_hadamard', G.BOOL, True)
-    w.kv('datum.gt.engram_hadamard', G.BOOL, True)
+    w.kv('datum.gt.engram_hadamard', G.BOOL, not WIDE)
     w.kv('datum.gt.source_sha256', G.STR, src_sha)
 
 
@@ -73,10 +80,11 @@ rows = VOC[0] + VOC[1]
 table = C.fwht64_f64(rng.standard_normal((rows, PD)) * 0.5)
 plan = {0: ('s', 1002, 1002), 1: ('s', 1001, 1002), 2: ('m', 1001, 1002), 3: ('s', 1001, 1001),
         4: ('s', 23, 23), 5: ('s', 23, 1002), 6: ('s', 1001, 8), 7: ('s', 1001, 1002)}
+if 'mixed' in MODE: plan.update({0: ('s', 23, 1002), 1: ('s', 1001, 8), 2: ('s', 1002, 1001), 3: ('m', 1002, 1002)})
 os.makedirs(out, exist_ok=True)
 w = G.Writer(os.path.join(out, 'tiny_gt.gguf'))
 keys(w)
-w.tensor('per_layer_token_embd.weight', [PD, rows], 1003, C.quantize_bytes(1003, table).tobytes())
+if not WIDE: w.tensor('per_layer_token_embd.weight', [PD, rows], 1003, C.quantize_bytes(1003, table).tobytes())
 shex = next(t for t in tens if t['name'] == 'blk.0.ffn_gate_inp_shexp.weight')
 with open(tiny, 'rb') as f: f.seek(shex['offset']); shex_bytes = f.read(shex['bytes'])
 w.tensor(shex['name'], shex['ne'], shex['type'], shex_bytes)
@@ -91,6 +99,7 @@ for il in range(NL):
         w.tensor(p + 'ffn_up_exps.weight', [E, FF, NE], gu, make(FF * NE, E))
     w.tensor(p + 'ffn_down_exps.weight', [FF, E, NE], dn, gt(dn, E * NE, FF, True) if dn > 1000 else stock(dn, E * NE, FF))
 base, offs = w.close()
+if WIDE: sys.exit(0)
 
 w2 = G.Writer(os.path.join(out, 'tiny_gt_e2.gguf'))
 keys(w2)
