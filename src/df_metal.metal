@@ -688,19 +688,36 @@ struct run_t { u32 A[4], B[4]; int sa, sb, mn; float dw, dmin; };
    trit i mod 5 of byte i / 5) as base-4 digits t + 1, two bits each, element e at bits 2e. The run
    starts at trit o = 32 j mod 5 of byte 32 j / 5 and reaches at most 7 bytes on. As df_fwd.cu. */
 static inline u32 spread2(u32 v) { return (v | (v << 6) | (v << 12) | (v << 18)) & 0x03030303u; }
-static inline u32 pt5_b4(u32 b) {
-    u32 u = (u32)((int)(i8)(u8)b + 121), r = 0;
-    UNROLL_ALL for (int i = 0; i < 5; i++) { const u32 v = u / 3u; r |= (u - 3u * v) << (2 * i); u = v; }
-    return r;
+/* The base-4 forms of two values u in 0 .. 242 held at bits 0 and 16: digit i of u in base 3 at
+   bits 2i of each half. With q_i = u / 3^i the form is u + q1 + 4 q2 + 16 q3 + 64 q4 (digit i is
+   q_i - 3 q_(i+1)). Each quotient is a multiply and a shift, exact for u <= 242; a product is under
+   2^16 in its half, and the masks drop what the high half's product leaves in bits 7..15. As df_fwd.cu. */
+static inline u32 pt5_pair(u32 x) {
+    const u32 q1 = (x * 171u >> 9) & 0x007F007Fu, q2 = (x * 57u >> 9) & 0x001F001Fu;
+    const u32 q3 = (x * 19u >> 9) & 0x000F000Fu, q4 = (q2 * 57u >> 9) & 0x00030003u;
+    return x + q1 + 4u * q2 + 16u * q3 + 64u * q4;
 }
+/* The base-4 forms of the four PT5 bytes of w: bytes 0 and 2 in *e, 1 and 3 in *o, 16 bits apart.
+   A canonical byte (df_gt_check) is -121 .. +121, so byte ^ 0x80 is 7 .. 249 and taking 7 off it
+   borrows from no other byte. */
+static inline void pt5_four(u32 w, thread u32 *e, thread u32 *o) {
+    const u32 u = (w ^ 0x80808080u) - 0x07070707u;
+    *e = pt5_pair(u & 0x00FF00FFu); *o = pt5_pair(u >> 8 & 0x00FF00FFu);
+}
+/* Bytes p .. p + 3 of the words a, b at p mod 4 = s (bytes 0..3 of a, then of b). */
+static inline u32 bytes_at(u32 a, u32 b, int s) { return (u32)(((u64)b << 32 | (u64)a) >> (8 * s)); }
 static inline u64 gt_run(device const u8 *q, int j) {
-    const int p0 = 32 * j / 5, o = 32 * j - 5 * p0;
-    u64 lo = 0, hi = 0;
-    UNROLL_ALL for (int i = 0; i < 8; i++) {
-        const u64 d = (u64)pt5_b4((u32)q[p0 + i]);
-        lo |= i < 6 ? d << (10 * i) : i == 6 ? d << 60 : (u64)0;
-        hi |= i == 6 ? d >> 4 : i == 7 ? d << 6 : (u64)0;
-    }
+    const int p0 = 32 * j / 5, o = 32 * j - 5 * p0, s = p0 & 3;
+    device const u32 *w = reinterpret_cast<device const u32 *>(q + p0 - s);   /* planes start at multiples of 4 bytes */
+    /* in the plane: j = 7 reads bytes 44..51 in two words; s != 0 (j 1, 3, 4, 6) reads three, at most to
+       byte 47. Keep the guard on w[2]: for j = 7 it would be bytes 52..55, past a GT1_XS block or the tensor. */
+    const u32 w0 = w[0], w1 = w[1], w2 = s ? w[2] : 0u;
+    u32 e0, o0, e1, o1;
+    pt5_four(bytes_at(w0, w1, s), &e0, &o0);
+    pt5_four(bytes_at(w1, w2, s), &e1, &o1);
+    const u64 lo = (u64)(e0 & 1023u) | (u64)(o0 & 1023u) << 10 | (u64)(e0 >> 16) << 20 | (u64)(o0 >> 16) << 30
+                 | (u64)(e1 & 1023u) << 40 | (u64)(o1 & 1023u) << 50 | (u64)(e1 >> 16) << 60;
+    const u64 hi = (u64)((e1 >> 16) >> 4) | (u64)(o1 >> 16) << 6;
     return o ? lo >> (2 * o) | hi << (64 - 2 * o) : lo;
 }
 /* Signed bytes v - k from bytes v >= 0 of at most 8, k = 1 or 4: no borrow crosses a byte. */

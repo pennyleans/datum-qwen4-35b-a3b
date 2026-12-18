@@ -122,6 +122,8 @@ static void mtl_commit_residency(void) {
     }
 }
 
+static double g_gpu_s;     /* GPU seconds of the command buffers waited for: each one's GPUEndTime - GPUStartTime */
+
 static void cu_wait(void) {
     if (g_enc) {
         [g_enc endEncoding];
@@ -134,6 +136,7 @@ static void cu_wait(void) {
             const char *msg = g_cb.error ? [[g_cb.error localizedDescription] UTF8String] : "command buffer failed";
             refuse(msg, (int)g_cb.status);
         }
+        g_gpu_s += g_cb.GPUEndTime - g_cb.GPUStartTime;
         g_cb = nil;
     }
     g_need_barrier = 0;
@@ -654,6 +657,7 @@ struct df_card {
     float *trace_buf;
     df_layer_fn trace; void *trace_user;
     double prof[P_N], t_last;
+    double gpu_pre, gpu_step, gpu_gen;     /* GPU seconds in df_card_prefill, df_card_step, df_card_generate */
     long launches, steps;
     int profile, kprof, dry, n_kt;
     struct { void *fn; const char *tag; size_t threads; long n; double t, tmin; } kt[256];
@@ -1674,6 +1678,7 @@ int df_card_step(df_card *c, int32_t token, float *logits) {
     @autoreleasepool {
         const df_model *m = c->m; const df_dev *g = &c->g;
         int E = m->n_embd, hcd = m->hc * E, p = c->pos, flag = 0;
+        const double g0 = g_gpu_s; (void)g0;
         if (c->bad || token < 0 || token >= m->n_vocab || p >= c->n_ctx) return c->bad = 1;
         DIAG(if (c->profile) c->t_last = now_s());
         c->tok[p] = token;
@@ -1700,6 +1705,7 @@ int df_card_step(df_card *c, int32_t token, float *logits) {
                 const char *msg = g_cb.error ? [[g_cb.error localizedDescription] UTF8String] : "command buffer failed";
                 refuse(msg, (int)g_cb.status);
             }
+            g_gpu_s += g_cb.GPUEndTime - g_cb.GPUStartTime;
             g_cb = nil;
         }
         g_need_barrier = 0;
@@ -1712,7 +1718,7 @@ int df_card_step(df_card *c, int32_t token, float *logits) {
             if (df_nonfinite(logits, (size_t)m->n_vocab)) return c->bad = 1;
         }
         mark(c, P_IO);
-        c->pos++; DIAG(c->steps++);
+        c->pos++; DIAG(c->steps++); DIAG(c->gpu_step += g_gpu_s - g0);
         return 0;
     }
 }
@@ -1732,6 +1738,7 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
     @autoreleasepool {
         const df_model *m = c->m; const df_dev *g = &c->g;
         int E = m->n_embd, hcd = m->hc * E, flag = 0;
+        const double g0 = g_gpu_s; (void)g0;
         if (c->bad || T < 0 || T > c->n_ctx - c->pos) return c->bad = 1;
         if (c->last_only && fn && T > 1 && from < T - 1) return c->bad = 1;
         for (int t = 0; t < T; t++) if (tok[t] < 0 || tok[t] >= m->n_vocab) return c->bad = 1;
@@ -1784,6 +1791,7 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
             c->pre_launches += c->launches - l0; c->launches = l0;
 #endif
         }
+        DIAG(c->gpu_pre += g_gpu_s - g0);
         return 0;
     }
 }
@@ -1837,6 +1845,10 @@ int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *
     @autoreleasepool {
         const df_model *m = c->m; const df_dev *g = &c->g;
         int E = m->n_embd, hcd = m->hc * E, V = m->n_vocab, nw = hcd + E + 128 + DF_ST_N, done = 0;
+        const double g0 = g_gpu_s; (void)g0;
+#ifndef DF_INFERENCE
+        const double s0 = c->gpu_step;     /* a pass with no drafts is a df_card_step: its time is the generation's */
+#endif
         if (c->bad || n < 0 || D < 0 || D > DF_MTP_MAX || y0 < 0 || y0 >= V || c->pos + n > c->n_ctx) return c->bad = 1;
         if (D > 0 && (!c->mtp_on || c->last_only || c->n_slot < D + 1)) return c->bad = 1;
         float *lg = (float *)xalloc((size_t)(D + 1) * (size_t)V, sizeof(float));
@@ -1900,6 +1912,7 @@ int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *
         c->nb = 0; c->snap_on = 0;
         if (next) *next = y;
         free(lg);
+        DIAG(c->gpu_gen += g_gpu_s - g0; c->gpu_step = s0);
         return c->bad;
     }
 }
@@ -1917,6 +1930,7 @@ void df_card_report(const df_card *c, FILE *f) {
                           opt_fuse, c->k_mv_deep.bar, c->k_mv_q8_deep.bar, c->k_up_mix.bar, c->k_up_mix_q6.bar);
     if (c->profile && c->steps + c->pre_n)
         for (int i = 0; i < P_N; i++) fprintf(f, "profile %-18s %9.3f ms per position\n", prof_name[i], 1e3 * c->prof[i] / (double)(c->steps + c->pre_n));
+    fprintf(f, "gpu busy: prefill %.3f s, steps %.3f s, generate %.3f s (each command buffer's GPU start to end)\n", c->gpu_pre, c->gpu_step, c->gpu_gen);
     if (c->pre_n) fprintf(f, "prefill: %ld positions, up to %d in a pass, %.1f launches per position\n", c->pre_n, c->n_slot, (double)c->pre_launches / (double)c->pre_n);
     if (c->kprof && c->steps + c->pre_n) {
         long units = c->steps + c->pre_n;
