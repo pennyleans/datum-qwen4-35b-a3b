@@ -462,7 +462,7 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     j.has_tools = p.tools && p.tools->t == DJ_ARR && p.tools->kid;
     j.tools = p.tools;
     j.created = (long long)time(NULL);
-    int thinking = api != API_OPENAI_TEXT && !p.raw && strcmp(p.effort, "off");
+    int thinking = api != API_OPENAI_TEXT && !(api == API_OLLAMA_GEN && p.raw) && strcmp(p.effort, "off");     /* raw: generate only */
     j.st = df_stream_new(s->c, thinking, stops, n_stops, emit, &j);
     if (p.json) {
         j.g = df_grammar_new(s->gv, p.format, thinking, err, sizeof err);
@@ -744,7 +744,7 @@ int datum_replay(df_run *r, df_chat *c, datum_cfg *cfg, const char *text, size_t
     if (!want || strcmp(sha, want)) { fprintf(stderr, "refused: the prompt ids do not give the receipt's prompt digest\n"); goto out; }
     const char *re = effort_of(dj_str(dj_get(rc, "effort")));       /* the server's default effort, when the request named none */
     if (re) p.effort = re;
-    int thinking = api != API_OPENAI_TEXT && !p.raw && strcmp(p.effort, "off");
+    int thinking = api != API_OPENAI_TEXT && !(api == API_OLLAMA_GEN && p.raw) && strcmp(p.effort, "off");     /* raw: generate only */
     if (p.json && (!(gv = df_gvocab_new(c)) || !(g = df_grammar_new(gv, p.format, thinking, err, sizeof err)))) { fprintf(stderr, "refused: %s\n", gv ? err : "host memory"); goto out; }
     printf("receipt: %d prompt ids, %d answer ids, %s, temp %g top-k %d top-p %g seed %llu%s\n", np, na,
            dj_str(dj_get(rc, "device")) ? dj_str(dj_get(rc, "device")) : "?", (double)p.s.temp, p.s.top_k, p.s.top_p / 1e6,

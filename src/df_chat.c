@@ -499,28 +499,53 @@ static const char *nl(const char *p, const char *end) {      /* past "\n" or "\r
     if (p + 1 < end && p[0] == '\r' && p[1] == '\n') return p + 2;
     return NULL;
 }
-/* The schema type of parameter key of the function named nm among tools (OpenAI or bare form), or NULL. */
-static const dj *param_type(const dj *tools, const char *nm, size_t nn, const char *key, size_t kn) {
+/* The schema of parameter key of the function named nm among tools (OpenAI or bare form), or NULL. */
+static const dj *param_schema(const dj *tools, const char *nm, size_t nn, const char *key, size_t kn) {
     for (const dj *t = tools && tools->t == DJ_ARR ? tools->kid : NULL; t; t = t->next) {
         const dj *f = dj_get(t, "function") ? dj_get(t, "function") : t, *fn = dj_get(f, "name");
         if (!fn || fn->t != DJ_STR || fn->n != nn || memcmp(fn->s, nm, nn)) continue;
         const dj *pr = dj_get(dj_get(f, "parameters"), "properties");
         for (const dj *p = pr && pr->t == DJ_OBJ ? pr->kid : NULL; p; p = p->next)
-            if (p->kn == kn && !memcmp(p->key, key, kn)) return dj_get(p, "type");
+            if (p->kn == kn && !memcmp(p->key, key, kn)) return p;
         return NULL;
     }
     return NULL;
 }
-static int type_has(const dj *ty, const dj *v, const char *name) {      /* name is listed, and v (if any) is of it */
-    for (const dj *m = ty->t == DJ_ARR ? ty->kid : ty; m; m = ty->t == DJ_ARR ? m->next : NULL) {
-        const char *t = dj_str(m);
-        if (!t || (name && strcmp(t, name))) continue;
-        if (!v) return 1;
-        if ((!strcmp(t, "null") && v->t == DJ_NULL) || (!strcmp(t, "boolean") && (v->t == DJ_TRUE || v->t == DJ_FALSE)) ||
-            (!strcmp(t, "string") && v->t == DJ_STR) || (!strcmp(t, "array") && v->t == DJ_ARR) || (!strcmp(t, "object") && v->t == DJ_OBJ) ||
-            ((!strcmp(t, "number") || !strcmp(t, "integer")) && v->t == DJ_NUM)) return 1;
+enum { T_NULL = 1, T_BOOL = 2, T_NUM = 4, T_STR = 8, T_ARR = 16, T_OBJ = 32, T_ANY = 63 };
+static int type_bit(const char *t) {
+    if (!t) return 0;
+    return !strcmp(t, "null") ? T_NULL : !strcmp(t, "boolean") ? T_BOOL : !strcmp(t, "number") || !strcmp(t, "integer") ? T_NUM :
+           !strcmp(t, "string") ? T_STR : !strcmp(t, "array") ? T_ARR : !strcmp(t, "object") ? T_OBJ : 0;
+}
+static int value_bit(const dj *v) {
+    switch (v->t) {
+    case DJ_NULL: return T_NULL;
+    case DJ_TRUE: case DJ_FALSE: return T_BOOL;
+    case DJ_NUM: return T_NUM;
+    case DJ_STR: return T_STR;
+    case DJ_ARR: return T_ARR;
+    default: return T_OBJ;
     }
-    return 0;
+}
+/* The JSON types a parameter's schema admits, as T_ bits, from "type", "enum", "const", "nullable" and the
+   members of "anyOf" and "oneOf"; T_ANY when it names none ($ref, {}, a member that names none). */
+static int admits(const dj *s, int depth) {
+    if (!s || s->t != DJ_OBJ || depth > 8) return T_ANY;
+    int b = 0, named = 0;
+    const dj *ty = dj_get(s, "type");
+    if (ty) { named = 1; for (const dj *m = ty->t == DJ_ARR ? ty->kid : ty; m; m = ty->t == DJ_ARR ? m->next : NULL) b |= type_bit(dj_str(m)); }
+    const dj *e = dj_get(s, "enum"), *c = dj_get(s, "const");
+    if (e && e->t == DJ_ARR) { named = 1; for (const dj *m = e->kid; m; m = m->next) b |= value_bit(m); }
+    if (c) { named = 1; b |= value_bit(c); }
+    static const char *const ofs[] = {"anyOf", "oneOf"};
+    for (int i = 0; i < 2; i++) {
+        const dj *o = dj_get(s, ofs[i]);
+        if (!o || o->t != DJ_ARR) continue;
+        named = 1;
+        for (const dj *m = o->kid; m; m = m->next) b |= admits(m, depth + 1);
+    }
+    if (dj_get(s, "nullable") && dj_get(s, "nullable")->t == DJ_TRUE) b |= T_NULL;
+    return named && b ? b : T_ANY;
 }
 int df_chat_call(const char *s, size_t n, const dj *tools, db *name, db *args) {
     const char *p = s, *end = s + n;
@@ -557,8 +582,11 @@ int df_chat_call(const char *s, size_t n, const dj *tools, db *name, db *args) {
         db_str(args, k, (size_t)(kgt - k));
         db_s(args, ":");
         dj *j = dj_parse(v, (size_t)(vend - v), NULL, 0);
-        const dj *ty = param_type(tools, p, (size_t)(gt - p), k, (size_t)(kgt - k));
-        if (j && ty && type_has(ty, NULL, "string") && !type_has(ty, j, NULL)) { dj_free(j); j = NULL; }    /* a string after all */
+        /* A string is written as its text, anything else as JSON; so where the schema admits a string, a value
+           that reads as a string literal, or as a type the schema does not admit, is the text itself */
+        const dj *sc = param_schema(tools, p, (size_t)(gt - p), k, (size_t)(kgt - k));
+        int ok = sc ? admits(sc, 0) : T_ANY;
+        if (j && sc && (ok & T_STR) && (j->t == DJ_STR || !(ok & value_bit(j)))) { dj_free(j); j = NULL; }
         if (j) { db_json(args, j); dj_free(j); } else db_str(args, v, (size_t)(vend - v));
         q = ve + 13;
     }

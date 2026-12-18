@@ -24,7 +24,7 @@
 # Environment: CC, OUT (build directory), THREADS, CPU=1 (the CPU even when a card is present).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-[ $# -ge 2 ] || { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ $# -ge 2 ] || { awk 'NR > 1 && /^set -eu/ { exit } NR > 1' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 out=${OUT:-${TMPDIR:-/tmp}/datum-build}
 mkdir -p "$out"
 . "$here/tools/cc.sh"

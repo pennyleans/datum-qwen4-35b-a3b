@@ -108,10 +108,15 @@ int main(void) {
     }
     /* a tool call's arguments take the tool's types: a string parameter stays a string even when it parses */
     static const char tools[] = "[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"parameters\":{\"type\":\"object\",\"properties\":"
-        "{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"opt\":{\"type\":[\"string\",\"null\"]}}}}}]";
+        "{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"opt\":{\"type\":[\"string\",\"null\"]},"
+        "\"tag\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]},\"note\":{\"type\":\"string\",\"nullable\":true},"
+        "\"cmd\":{\"type\":\"string\"},\"ref\":{\"$ref\":\"#/$defs/x\"},\"mode\":{\"enum\":[\"a\",1]}}}}}]";
     static const char call[] = "\n<function=read>\n<parameter=path>\n2024\n</parameter>\n<parameter=limit>\n10\n</parameter>\n"
-        "<parameter=opt>\nnull\n</parameter>\n<parameter=more>\n[1]\n</parameter>\n</function>\n";
-    static const char want[] = "{\"path\":\"2024\",\"limit\":10,\"opt\":null,\"more\":[1]}";
+        "<parameter=opt>\nnull\n</parameter>\n<parameter=more>\n[1]\n</parameter>\n<parameter=tag>\n2024\n</parameter>\n"
+        "<parameter=note>\nnull\n</parameter>\n<parameter=cmd>\n\"/opt/my app/run.sh\"\n</parameter>\n<parameter=ref>\n7\n</parameter>\n"
+        "<parameter=mode>\n1\n</parameter>\n</function>\n";
+    static const char want[] = "{\"path\":\"2024\",\"limit\":10,\"opt\":null,\"more\":[1],\"tag\":\"2024\",\"note\":null,"
+        "\"cmd\":\"\\\"/opt/my app/run.sh\\\"\",\"ref\":7,\"mode\":1}";
     char err[256] = "";
     dj *tl = dj_parse(tools, strlen(tools), err, sizeof err);
     db name = {0}, args = {0};

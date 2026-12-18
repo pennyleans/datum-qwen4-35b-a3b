@@ -134,8 +134,10 @@ try:
     # stop strings
     st, nt = call("POST", "/v1/chat/completions", dict(A, reasoning_effort="none"))
     whole = nt["choices"][0]["message"].get("content") or ""
-    if len(whole) > 8:
-        cut = whole[len(whole) // 2:len(whole) // 2 + 3]
+    # three characters from the middle, none of them U+FFFD: that one stands for bytes that are not UTF-8, and the
+    # server matches stop strings against the bytes
+    cut = next((whole[i:i + 3] for i in range(len(whole) // 2, len(whole) - 2) if "\ufffd" not in whole[i:i + 3]), None) if len(whole) > 8 else None
+    if cut:
         st, sp = call("POST", "/v1/chat/completions", dict(A, reasoning_effort="none", stop=[cut]))
         got = sp["choices"][0]["message"].get("content") or ""
         note(st == 200 and got == whole[:whole.index(cut)].rstrip() and sp["choices"][0]["finish_reason"] == "stop", f"stop string {cut!r} ends the text before it")

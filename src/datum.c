@@ -12,7 +12,7 @@
  *           each on one line (ask's PROMPT_COUNT 0 output); the context keeps what the next prompt shares,
  *           and the stash what it set aside
  * FLAGS: --ctx N (positions), --keep N (checkpoints), --max N (answer ids), --effort xhigh|high|low|off,
- *   --temp T --top-k K --top-p P --seed S (L-7; temp 0 is greedy), --hide-think, --name NAME, --segments (ids),
+ *   --think-max N, --temp T --top-k K --top-p P --seed S (L-7; temp 0 is greedy), --hide-think, --name NAME, --segments (ids),
  *   --host H --port P --receipts DIR --stash-mb N --api-key KEY --think-inline --cors-all (serve). */
 #define _POSIX_C_SOURCE 200809L
 #include "datum.h"
