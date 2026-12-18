@@ -7,7 +7,7 @@
 #   EVAL_DIR the eval prompts (tools/think.py prompts, dev slices and --holdout): CALIB must not hold any of them
 #   (tools/mod_scrub.py), or the run stops.
 # Environment: LAYERS (comma list, default 7), FIRST (calibration sequences taken from the top, default 64),
-#   SEQ (2048), BATCH (taps, 64), GROUP (layers a tap pass, 4), NAME (gt1-fidelity-scales), PY (python3 with numpy), CC,
+#   SEQ (2048), BATCH (taps, 64), GROUP (layers a tap pass, 4), MOD_NAME (gt1-fidelity-scales), PY (python3 with numpy), CC,
 #   CPU (1: taps and scores on the CPU, THREADS, default all; the scores equal the card's).
 # Each step is skipped when its output exists, so a run that stops resumes. Writes WORK/receipt.json.
 set -eu
@@ -15,7 +15,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 [ $# -eq 7 ] || { echo "usage: sh tools/mod_fid.sh WORK MODEL.gguf TABLE.gguf_file TEACHER.gguf CALIB.ids HELDOUT.ids EVAL_DIR" >&2; exit 2; }
 work=$1; model=$2; table=$3; teacher=$4; calib=$5; held=$6; eval=$7
 PY=${PY:-python3}; layers=${LAYERS:-7}; first=${FIRST:-64}; seq=${SEQ:-2048}; batch=${BATCH:-64}; group=${GROUP:-4}
-name=${NAME:-gt1-fidelity-scales}
+name=${MOD_NAME:-gt1-fidelity-scales}      # not NAME: some shells export the machine name there
 out=$work/build; sc=$work/scores
 mkdir -p "$out" "$sc" "$work/mod"
 . "$here/tools/cc.sh"
