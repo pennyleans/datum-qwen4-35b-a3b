@@ -4,7 +4,8 @@
 # SEED + n, so a shard, a resumed run and a whole run give the same answer line for it.
 # usage: sh tools/think.sh OUT BENCH MODEL.gguf [TABLE.gguf_file]      (OUT and BENCH from tools/think.py prompts, e.g. omni-dev)
 # Environment: SEED (default 0), TEMPERATURE (0.6; not TEMP, which often names the temporary folder), TOP_K (20), TOP_P (0.95), MAX (most answer ids, default 16384),
-#   FIRST and LAST (a shard: lines FIRST to LAST of BENCH.ids, from 1; default all), CC, CPU=1, STOPS (two stop ids).
+#   FIRST and LAST (a shard: lines FIRST to LAST of BENCH.ids, from 1; default all), CC, CPU=1, STOPS (two stop ids),
+#   SEEDS (a file of one seed a line, one for each line of BENCH.ids, used instead of SEED + n).
 # Writes OUT/BENCH[.FIRST-LAST].answers (one line a prompt) and .log; a stopped run resumes after the last whole line.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -41,8 +42,13 @@ head -n "$done" "$o/$name.answers" > "$o/$name.keep" && mv "$o/$name.keep" "$o/$
 from=$((first + done))
 [ "$from" -le "$last" ] || { echo "$name: $((last - first + 1)) of $((last - first + 1)) answered"; exit 0; }
 seed=$(( ${SEED:-0} + from - 1 ))
-echo "$(date -u +%H:%M:%SZ) $name: prompts $from to $last, seed $seed on, at most ${MAX:-16384} answer ids"
+echo "$(date -u +%H:%M:%SZ) $name: prompts $from to $last, $([ -n "${SEEDS:-}" ] && echo "seeds from $SEEDS" || echo "seed $seed on"), at most ${MAX:-16384} answer ids"
+seeds="--seed $seed"
+if [ -n "${SEEDS:-}" ]; then
+    [ "$(grep -c . "$SEEDS")" = "$n" ] || { echo "SEEDS must hold one seed for each of the $n lines of $o/$b.ids" >&2; exit 2; }
+    grep . "$SEEDS" | sed -n "${from},${last}p" > "$out/$name.seeds"; seeds="--seeds $out/$name.seeds"     # out: never SEEDS itself
+fi
 sed -n "${from},${last}p" "$o/$b.ids" |
-    "$out/generate" --temp "${TEMPERATURE:-0.6}" --top-k "${TOP_K:-20}" --top-p "${TOP_P:-0.95}" --seed "$seed" \
+    "$out/generate" --temp "${TEMPERATURE:-0.6}" --top-k "${TOP_K:-20}" --top-p "${TOP_P:-0.95}" $seeds \
         "$target" 0 "${MAX:-16384}" $stop "$model" ${table:+"$table"} >> "$o/$name.answers" 2>> "$o/$name.log"
 echo "$(date -u +%H:%M:%SZ) $name: $(wc -l < "$o/$name.answers") of $((last - first + 1)) answered"
