@@ -28,6 +28,11 @@ grades of the answers tools/think.sh draws with the L-7 sampler. Python standard
       OUT/BENCH.grade.json for each BENCH with answers (and judge answers where it needs them): per task the think
       ids (up to </think>), whether the thinking closed, the grade; the totals (accuracy; Omniscience hallucination
       rate, index and its AA v5.0.2 points: 10 accuracy + 5 (1 - hallucination); think ids median and mean).
+  think.py first-close TOK MODEL OUT BENCH...
+      For letter benches (gpqa-*, osci-*), from the drawn answers alone: the grade and think ids had the
+      thinking closed at its first, second or third paragraph break that follows a named letter and opens a
+      doubt (train_think.py's close rule without the reference), the letter named last there taken as the
+      answer; OUT/BENCH.first-close.json. An estimate of what a mod that learned the rule could gain.
 A slice is fixed by the dataset's bytes alone: each stratum takes its share of the slice (largest remainder), and
 within a stratum rows go round robin over its sub-strata, each in the order of SHA-256(SALT, id). TOK is the
 tokenizer driver (src/tok.c). Never train or tune on these questions (the Mods' scrub list holds all of them).
@@ -253,6 +258,57 @@ class Answers:
         return rows
 
 
+DOUBT = re.compile(r"\s*(Wait|But\b|Hmm|Actually|Alternatively|However|Hold on|Let me (double|re|check|verify|make sure|confirm|think again)|To be (sure|thorough|safe)|Double-check|Just to)")
+
+
+NAMES = [re.compile(p, re.I) for p in (
+    r"answer\s*(?:is|would be|should be|must be|:)\s*(?:option\s*)?\**\(?(?-i:([ABCD]))\)?\b",
+    r"\b(?:option|choice)\s*\(?(?-i:([ABCD]))\)?\s*(?:is|seems|looks)\s*(?:the\s*)?(?:correct|right|best)",
+    r"\bso\s*(?:it'?s\s*|the\s*answer\s*is\s*)?\(?(?-i:([ABCD]))\)\s*[.\n]")]
+
+
+def last_named(text):
+    """the letter the thinking named last as its answer, or None (letters in capitals only)"""
+    best = (-1, None)
+    for p in NAMES:
+        for m in p.finditer(text): best = max(best, (m.end(), m.group(1)))
+    return best[1]
+
+
+def first_close(tool, model, out, names):
+    """For letter benches: the grade and think ids if the thinking had closed at its Nth paragraph break that
+    follows a named letter and opens a doubt (N = 1, 2, 3; the letter named last there taken as the answer),
+    against the answers as drawn. An estimate from the drawn traces: no model runs."""
+    A = Answers(tool, model)
+    brk = {i for i, p in enumerate(A.pieces) if p.strip(b"\n") == b"" and p.count(b"\n") >= 2}
+    for bench in names:
+        if not bench.startswith(("gpqa", "osci")): raise SystemExit(f"refused: {bench}: first-close takes letter benches")
+        T = [l.rstrip("\n").split("\t") for l in open(os.path.join(out, bench + ".tasks")) if l.strip()]
+        R = A.read(out, bench, len(T))
+        Aid = [[int(x) for x in l.split()] for l in open(os.path.join(out, bench + ".answers")) if l.strip()]
+        rows, tot = [], {"drawn": [0, 0], 1: [0, 0], 2: [0, 0], 3: [0, 0]}
+        for (task, gold), r, ans in zip(T, R, Aid):
+            k = r["think_ids"]
+            m = re.findall(r"Answer\s*:\s*\$?\(?([ABCD])\b", r["answer"])
+            fin = m[-1] if r["closed"] and m else None
+            stops = []
+            for j in range(k):
+                if ans[j] not in brk: continue
+                L = last_named(A.text(ans[:j + 1]))
+                if L and DOUBT.match(A.text(ans[j + 1:j + 24])): stops.append((j, L))
+            row = dict(task=task, gold=gold, drawn=fin, think_ids=k, stops=[[j, L] for j, L in stops])
+            tot["drawn"][0] += fin == gold; tot["drawn"][1] += k
+            for n in (1, 2, 3):
+                j, L = stops[n - 1] if len(stops) >= n else (k, fin)
+                tot[n][0] += L == gold; tot[n][1] += j
+            rows.append(row)
+        N = len(rows)
+        summary = {str(key): dict(correct=c, accuracy=c / N, think_ids_mean=t / N) for key, (c, t) in tot.items()}
+        with open(os.path.join(out, bench + ".first-close.json"), "w") as f: json.dump(dict(totals=summary, tasks=rows), f, indent=1)
+        for key, v in summary.items():
+            print(f"{bench} {'as drawn' if key == 'drawn' else 'close at stop ' + key}: {v['correct']}/{N}, think ids mean {v['think_ids_mean']:.0f}")
+
+
 def benches(out, suffix=".answers"):
     return sorted(f[: -len(suffix)] for f in os.listdir(out) if f.endswith(suffix) and not f[: -len(suffix)].endswith("-judge")
                   and f[: -len(suffix)].split("-")[0] in ("omni", "math", "gpqa", "osci"))
@@ -344,4 +400,5 @@ if __name__ == "__main__":
     elif pos[:1] == ["prompts"] and len(pos) == 5: prompts(*pos[1:], effort=eff, holdout="--holdout" in flags, train=train)
     elif pos[:1] == ["judge"] and len(pos) == 5: judge(*pos[1:])
     elif pos[:1] == ["grade"] and len(pos) == 5: grade(*pos[1:])
+    elif pos[:1] == ["first-close"] and len(pos) >= 5: first_close(pos[1], pos[2], pos[3], pos[4:])
     else: raise SystemExit(__doc__)

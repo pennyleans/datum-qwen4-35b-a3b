@@ -49,6 +49,7 @@ import numpy as np
 import torch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gguf_lite as G
+import think as TH
 import gt_codec as C
 
 
@@ -247,26 +248,8 @@ def kinds(path, recs):
     return K
 
 
-DOUBT = re.compile(r"\s*(Wait|But\b|Hmm|Actually|Alternatively|However|Hold on|Let me (double|re|check|verify|make sure|confirm|think again)|To be (sure|thorough|safe)|Double-check|Just to)")
-
-
-NAMES = [re.compile(p, re.I) for p in (
-    r"answer\s*(?:is|would be|should be|must be|:)\s*(?:option\s*)?\**\(?(?-i:([ABCD]))\)?\b",
-    r"\b(?:option|choice)\s*\(?(?-i:([ABCD]))\)?\s*(?:is|seems|looks)\s*(?:the\s*)?(?:correct|right|best)",
-    r"\bso\s*(?:it'?s\s*|the\s*answer\s*is\s*)?\(?(?-i:([ABCD]))\)\s*[.\n]")]
-
-
-def last_named(text):
-    """the letter the thinking named last as its answer, or None (letters in capitals only)"""
-    best = (-1, None)
-    for p in NAMES:
-        for m in p.finditer(text): best = max(best, (m.end(), m.group(1)))
-    return best[1]
-
-
 def cmd_plan(a):
     import random
-    import think as TH
     A = TH.Answers(a.tok, a.model)
     brk = {i for i, p in enumerate(A.pieces) if p.strip(b"\n") == b"" and p.count(b"\n") >= 2}
     os.makedirs(a.out, exist_ok=True)
@@ -289,9 +272,9 @@ def cmd_plan(a):
             at, kd, first = [], [], None
             for j in range(k):
                 if ans[j] not in brk: continue
-                L = last_named(A.text(ans[:j + 1]))
+                L = TH.last_named(A.text(ans[:j + 1]))
                 if L is None: at.append(j); kd.append(2); continue
-                if not DOUBT.match(A.text(ans[j + 1:j + 24])): continue
+                if not TH.DOUBT.match(A.text(ans[j + 1:j + 24])): continue
                 at.append(j); kd.append(1 if L == gold else 2)
                 if L == gold: first = j if first is None else first
                 else: st["keep_wrong"] += 1
