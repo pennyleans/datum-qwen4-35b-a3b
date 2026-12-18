@@ -289,7 +289,8 @@ Tensors, for each listed layer L, K experts (K from `ffn_down_exps.weight`):
 | `blk.L.mod.ffn_down_exps.scales` | I8 [10 n_ff_exp / 256, n_embd, S] | patch, with `scale_ids` |
 
 Patch: for each id, the loader copies the mod's gate, up and down rows (and router rows, if given) over
-that expert of layer L in a private copy of the mapped pages; the files on disk are unchanged. A patch
+that expert of layer L in a copy of the bank (and of the router) made at load; layer L reads the copy,
+and the mapped files are never written. Only the banks and routers a patch writes are copied. A patch
 writes only into a file the mod pins. The types are the base bank's. The set then gives the bytes of
 base files with those rows written in.
 
@@ -319,10 +320,9 @@ set and prints that the run is not a law run); a set of only mods; a mod after a
 over a base that is not edition 3 with `routed_hadamard`; in a patch, a type other than the base bank's, a
 router patch over a router that is not F32, a write into a file the mod does not pin, an expert written
 by two mods, scales over a bank that is not GT1_XS or GT2_XS or not in a pinned file, a record that fails
-L-8b rule 1 or 3, `.scales` without `scale_ids`, or an expert in both `expert_ids` and `scale_ids`. Tools that read the base itself (`gtcal`) refuse mods. Backends: Windows refuses a patch that writes whole
-experts (a private view there charges the whole file; scales need no private view); the CUDA backend runs patch mods on the patched bytes and
-refuses splice mods until it has their kernels, and uploads a bank with a mod's scales from a copy;
-Metal refuses every mod until checked.
+L-8b rule 1 or 3, `.scales` without `scale_ids`, or an expert in both `expert_ids` and `scale_ids`. Tools that read the base itself (`gtcal`) refuse mods. Backends: every system runs patch and scales
+mods (no private view of a file is taken); the CUDA and Metal backends run a patch mod on its bank copies,
+put a bank with a mod's scales on the card from a copy, and refuse splice mods until they have their kernels.
 
 ## Evidence at edition 3 (`sh check.sh`)
 

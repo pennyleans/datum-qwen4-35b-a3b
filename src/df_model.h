@@ -70,6 +70,7 @@ typedef struct {
     /* L-9: mounted mods, in the order of the paths */
     df_gguf *mod[DF_MAX_MOD]; int n_mod, n_splice, k_sp_max;
     int n_scaled;                        /* L-9: base experts whose block scales a patch mod gives */
+    df_tensor *mod_copy[4 * DF_MAX_LAYER]; int n_mod_copy;   /* L-9: the banks and routers patch mods write, copied at load */
 } df_model;
 
 typedef struct df_ctx df_ctx;

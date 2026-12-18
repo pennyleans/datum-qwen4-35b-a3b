@@ -721,6 +721,17 @@ static void place_row(int pl, const uint8_t *in, uint8_t *out) {
     }
 }
 
+/* A spilled bank's copy in RAM, with a mod's block scales when it has any (L-9); the file's pages behind it
+   are let go (a patch mod's copy of a bank is not a file's). */
+static uint8_t *spill_copy(const df_model *m, const df_tensor *t) {
+    uint8_t *h = m->n_scaled ? df_mod_scaled_copy(m, t) : NULL;
+    if (!h) { h = (uint8_t *)xalloc(t->bytes, 1); memcpy(h, t->data, t->bytes); }
+    int copy = 0;
+    for (int i = 0; i < m->n_mod_copy; i++) copy |= m->mod_copy[i] == t;
+    if (!copy) madvise((void *)t->data, t->bytes, MADV_DONTNEED);
+    return h;
+}
+
 static struct { const df_tensor *t; cu_ptr p; int pl; } seen[2048];
 static int n_seen;
 
@@ -739,9 +750,12 @@ static cu_ptr tensor(df_card *c, const df_tensor *t, int pl) {
         seen[n_seen].p = put(c, h, (size_t)rows * rb);
         free(h);
     } else {
-        /* Zero-copy unified memory mapping directly over the GGUF mmap! */
-        seen[n_seen].p = dev_zerocopy_ro(t->data, t->bytes);
-        DIAG(c->bytes += t->bytes);
+        /* L-9 scales: an expert bank goes up with a mod's block scales in its copy; anything else (a patch
+           mod's bank copy too) is wrapped where it lies, without a copy */
+        uint8_t *h = c->m->n_scaled ? df_mod_scaled_copy(c->m, t) : NULL;
+        seen[n_seen].p = h ? put(c, h, t->bytes) : dev_zerocopy_ro(t->data, t->bytes);
+        free(h);
+        DIAG(if (!h) c->bytes += t->bytes);
     }
     return seen[n_seen++].p;
 }
@@ -911,7 +925,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             m->idx_dim < 64 || m->n_used > 32 || m->n_expert > 256 || m->ssm_state > 32 * DF_GQ || m->ssm_conv_k > 4 ||
             m->kpool > 32 || m->n_head_kv < 1 || m->n_head % m->n_head_kv || m->n_head / m->n_head_kv > DF_QR)
             refuse("model shape outside the card kernels", 0);
-        if (m->n_mod) refuse("mods (L-9) are not yet checked on Metal; run them on the CPU", 0);
+        if (m->n_splice) refuse("a splice mod (L-9) has no card kernels yet; run it on the CPU", 0);
 
         int E = m->n_embd, hc = m->hc, hcd = hc * E, lr = m->hc_lr, hd = m->head_dim, nh = m->n_head, nkv = m->n_head_kv;
         int S = m->ssm_state, kd = S * m->ssm_k_heads, vd = S * m->ssm_v_heads, cd = 2 * kd + vd, U = m->n_used, F = m->n_ff_exp, Fs = m->n_ff_shexp;
@@ -1108,21 +1122,9 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             L->spill = spill;
             if (spill) {
                 c->n_spill++;
-                if (y->gate_up_exps) {
-                    L->spill_tg = (uint8_t *)xalloc(y->gate_up_exps->bytes, 1);
-                    memcpy(L->spill_tg, y->gate_up_exps->data, y->gate_up_exps->bytes);
-                    madvise((void *)y->gate_up_exps->data, y->gate_up_exps->bytes, MADV_DONTNEED);
-                } else {
-                    L->spill_tg = (uint8_t *)xalloc(y->gate_exps->bytes, 1);
-                    memcpy(L->spill_tg, y->gate_exps->data, y->gate_exps->bytes);
-                    madvise((void *)y->gate_exps->data, y->gate_exps->bytes, MADV_DONTNEED);
-                    L->spill_tu = (uint8_t *)xalloc(y->up_exps->bytes, 1);
-                    memcpy(L->spill_tu, y->up_exps->data, y->up_exps->bytes);
-                    madvise((void *)y->up_exps->data, y->up_exps->bytes, MADV_DONTNEED);
-                }
-                L->spill_dn = (uint8_t *)xalloc(y->down_exps->bytes, 1);
-                memcpy(L->spill_dn, y->down_exps->data, y->down_exps->bytes);
-                madvise((void *)y->down_exps->data, y->down_exps->bytes, MADV_DONTNEED);
+                if (y->gate_up_exps) L->spill_tg = spill_copy(m, y->gate_up_exps);
+                else { L->spill_tg = spill_copy(m, y->gate_exps); L->spill_tu = spill_copy(m, y->up_exps); }
+                L->spill_dn = spill_copy(m, y->down_exps);
             }
 
             for (int a = 0; a < U; a++) {

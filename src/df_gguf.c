@@ -1,4 +1,7 @@
 /* GGUF reader. The header is parsed from the mapping; nothing is copied but names. */
+#if !defined(_WIN32) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE              /* MAP_ANONYMOUS under -std=c17 */
+#endif
 #include "df_gguf.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -195,17 +198,20 @@ int df_gguf_map(const df_gguf *g, int i, const uint8_t **p, size_t *n) {
     *p = g->map[i]; *n = g->map_n[i]; return 0;
 }
 
-int df_gguf_write(const df_gguf *g, const uint8_t *dst, const void *src, size_t n) {
-    int in = 0;
-    for (int i = 0; i < g->n_map; i++) in |= dst >= g->map[i] && n <= g->map_n[i] && (size_t)(dst - g->map[i]) <= g->map_n[i] - n;
-    if (!in) return 1;
+void *df_pages(size_t n) {
 #ifdef _WIN32
-    (void)src; return 1;       /* a copy-on-write view charges commit for the whole file: not taken yet */
+    return VirtualAlloc(NULL, n ? n : 1, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 #else
-    uintptr_t pg = (uintptr_t)sysconf(_SC_PAGESIZE), a = (uintptr_t)dst & ~(pg - 1), b = ((uintptr_t)dst + n + pg - 1) & ~(pg - 1);
-    if (mprotect((void *)a, b - a, PROT_READ | PROT_WRITE)) return 1;    /* MAP_PRIVATE: the pages become this process's copy */
-    memcpy((void *)(uintptr_t)dst, src, n);
-    return mprotect((void *)a, b - a, PROT_READ) ? 1 : 0;
+    void *p = mmap(NULL, n ? n : 1, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+#endif
+}
+void df_pages_free(void *p, size_t n) {
+    if (!p) return;
+#ifdef _WIN32
+    (void)n; VirtualFree(p, 0, MEM_RELEASE);
+#else
+    munmap(p, n ? n : 1);
 #endif
 }
 

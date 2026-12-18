@@ -395,7 +395,7 @@ check_card_gt() {
         [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$(pin tiny_gt_logits)" ] &&
         [ "$(awk '/^grid root/ {print $3}' "$log")" = "$(pin tiny_gt_root)" ]
 }
-# mods (L-9, CUDA): patch.mod.dpf in front of tiny_gt.gguf and tiny.gguf, every layer and the logits against the CPU
+# mods (L-9, CUDA and Metal): patch.mod.dpf in front of tiny_gt.gguf and tiny.gguf, every layer and the logits against the CPU
 check_card_mod() {
     log=$1; shift
     "$out/m3" $kern_arg "$kern_file" --ids "$here/fixtures/tiny.ids" --grid --check ref "$@" "$mx/patch.mod.dpf" "$gtf" "$tiny" > "$log" 2>&1 &&
@@ -404,7 +404,7 @@ check_card_mod() {
         [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$(pin mod_patch_logits)" ] &&
         [ "$(awk '/^grid root/ {print $3}' "$log")" = "$(pin mod_patch_root)" ]
 }
-# scales (CUDA): scales.mod.dpf in front of the same pair; the bank goes up with the records in its copy
+# scales (CUDA and Metal): scales.mod.dpf in front of the same pair; the bank goes up with the records in its copy
 check_card_scales() {
     log=$1; shift
     "$out/m3" $kern_arg "$kern_file" --ids "$here/fixtures/tiny.ids" --grid --check ref "$@" "$mx/scales.mod.dpf" "$gtf" "$tiny" > "$log" 2>&1 &&
@@ -472,20 +472,12 @@ elif [ "$card" = 1 ]; then
         else
             note FAIL "card: edition 3 synthetic model differs (logs: $out/card-gt.log, $out/card-gt-prefill.log)"
         fi
-        if [ "$card_be" = cuda ]; then
-            if check_card_mod "$out/card-mod.log" && check_card_mod "$out/card-mod-prefill.log" --prefill --batch 33 &&
-               check_card_scales "$out/card-mod-scales.log" && check_card_scales "$out/card-mod-scales-prefill.log" --prefill --batch 33 &&
-               check_card_mod_refused "$out/card-mod-splice.log" "a splice mod (L-9) has no card kernels yet" "$mx/in.mod.dpf"; then
-                note PASS "card: a patch mod and a scales mod match the CPU at every layer and in the logits, step and prefill; a splice mod is refused by name"
-            else
-                note FAIL "card: mods (logs: $out/card-mod*.log)"
-            fi
-        elif check_card_mod_refused "$out/card-mod-metal.log" "mods (L-9) are not yet checked on Metal" "$mx/patch.mod.dpf" &&
-             check_card_mod_refused "$out/card-mod-metal-splice.log" "mods (L-9) are not yet checked on Metal" "$mx/in.mod.dpf" &&
-             check_card_mod_refused "$out/card-mod-metal-scales.log" "mods (L-9) are not yet checked on Metal" "$mx/scales.mod.dpf"; then
-            note PASS "card: Metal refuses mods by name (patch, splice and scales)"
+        if check_card_mod "$out/card-mod.log" && check_card_mod "$out/card-mod-prefill.log" --prefill --batch 33 &&
+           check_card_scales "$out/card-mod-scales.log" && check_card_scales "$out/card-mod-scales-prefill.log" --prefill --batch 33 &&
+           check_card_mod_refused "$out/card-mod-splice.log" "a splice mod (L-9) has no card kernels yet" "$mx/in.mod.dpf"; then
+            note PASS "card: a patch mod and a scales mod match the CPU at every layer and in the logits, step and prefill; a splice mod is refused by name"
         else
-            note FAIL "card: Metal ran a mod or refused it without its reason (log: $out/card-mod-metal.log)"
+            note FAIL "card: mods (logs: $out/card-mod*.log)"
         fi
         if [ -n "$mtp_logits" ]; then
             if check_card_mtp "$out/card-mtp.log" "$mtp_logits" "$mtp_d3" --mtp 3 &&

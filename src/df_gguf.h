@@ -45,10 +45,10 @@ int df_gguf_strs(const df_gguf *g, const char *key, uint64_t *count, const uint8
 
 /* The mapping of the set's i-th file (0 = the first opened): nonzero when there is none. */
 int df_gguf_map(const df_gguf *g, int i, const uint8_t **p, size_t *n);
-/* L-9: write n bytes at dst, which lies in one of the set's mappings, by copy-on-write. The file does
- * not change and the pages are read-only again after. Nonzero when dst is outside the mappings or the
- * system cannot do it (Windows: not yet). */
-int df_gguf_write(const df_gguf *g, const uint8_t *dst, const void *src, size_t n);
+/* L-9: n bytes of zeroed memory on whole pages of their own (a card can wrap them without a copy), or NULL;
+ * df_pages_free(p, n) gives them back. */
+void *df_pages(size_t n);
+void df_pages_free(void *p, size_t n);
 
 /* Bytes of one row block and elements per block for a tensor type; 0 when unsupported. */
 int df_type_block(int type, int *elems);

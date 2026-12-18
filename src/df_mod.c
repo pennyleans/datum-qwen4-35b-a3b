@@ -1,5 +1,6 @@
 /* Mods (LAW.md L-9): small files mounted ahead of a pinned base. A patch mod replaces some experts of
- * a layer's bank in place (copy-on-write pages, the file does not change); a splice mod adds experts
+ * a layer's bank: the layer reads a copy of the bank made at load (the base's pages are never written, so
+ * every system and backend runs it alike); a splice mod adds experts
  * after the bank, which enter the top n_used only past a margin (df_model.c, ffn). Everything about
  * the file is checked here, once, at load. The name lives in MOD_KEY and MOD_TENSOR here and in L-9.
  * A mod pins the set's first file that is not a mod (base_sha256) and may pin its second (engram_sha256);
@@ -68,11 +69,28 @@ static int file_of(const df_model *m, const uint8_t *p, size_t n) {
     for (int i = 0; !df_gguf_map(m->g, i, &b, &bn); i++) if (p >= b && n <= bn && (size_t)(p - b) <= bn - n) return i;
     return -1;
 }
-/* Copy n bytes into the base by copy-on-write, only into a file the mod pins (pins: 1 the first file, 2 also the second). */
-static void put(pf_t *f, const df_model *m, const char *pn, int pins, const uint8_t *dst, const uint8_t *src, size_t n) {
-    int fi = f->bad ? 0 : file_of(m, dst, n);
-    if (!f->bad && (fi < 0 || fi >= pins)) pfail(f, "mod %s: %s", pn, "a patch writes into a file the mod does not pin (base_sha256, engram_sha256)");
-    if (!f->bad && df_gguf_write(m->g, dst, src, n)) pfail(f, "mod %s: %s", pn, "the base's pages cannot be patched on this system");
+/* L-9 patch: the copy of the base tensor in *slot that this set's mods write, made at the first write and
+   put in *slot (a layer's bank or router); NULL with the reason in f when there is no memory for it. */
+static uint8_t *copy_of(pf_t *f, df_model *m, const char *pn, const df_tensor **slot) {
+    for (int i = 0; i < m->n_mod_copy; i++) if (m->mod_copy[i] == *slot) return (uint8_t *)m->mod_copy[i]->data;
+    df_tensor *t = m->n_mod_copy < 4 * DF_MAX_LAYER ? (df_tensor *)malloc(sizeof *t) : NULL;
+    uint8_t *b = t ? (uint8_t *)df_pages((*slot)->bytes) : NULL;
+    if (!b) { free(t); pfail(f, "mod %s: %s", pn, "no memory for the copy of a bank it patches"); return NULL; }
+    *t = **slot; memcpy(b, (*slot)->data, (*slot)->bytes); t->data = b;
+    m->mod_copy[m->n_mod_copy++] = t; *slot = t;
+    return b;
+}
+/* The base's own tensor behind a layer's slot (itself, or the tensor its copy was made from). */
+static const df_tensor *base_of(const df_model *m, const df_tensor *t) { return df_gguf_tensor(m->g, t->name); }
+/* Write n bytes at offset off of the tensor in *slot, into this set's copy of it; only a tensor of a file the
+   mod pins (pins: 1 the first file, 2 also the second) takes a patch. */
+static void put(pf_t *f, df_model *m, const char *pn, int pins, const df_tensor **slot, size_t off, const uint8_t *src, size_t n) {
+    if (f->bad) return;
+    const df_tensor *o = base_of(m, *slot);
+    int fi = o ? file_of(m, o->data, o->bytes) : -1;
+    if (fi < 0 || fi >= pins) { pfail(f, "mod %s: %s", pn, "a patch writes into a file the mod does not pin (base_sha256, engram_sha256)"); return; }
+    uint8_t *c = copy_of(f, m, pn, slot);
+    if (c) memcpy(c + off, src, n);
 }
 /* SHA-256 of file i of the set as 64 hex digits into hex (computed once); 1 if the set has no file i */
 static int file_sha(const df_model *m, int i, char *hex) {
@@ -132,7 +150,8 @@ static void scales(pf_t *f, df_model *m, const df_gguf *p, const char *pn, int i
         if (bank[j]->type != DF_GT1_XS && bank[j]->type != DF_GT2_XS) { pfail(f, "mod %s: layer %s: scales need GT1_XS or GT2_XS banks", pn, nm); return; }
     if (E % DF_QK || F % DF_QK) { pfail(f, "mod %s: layer %s: scales need rows of whole blocks", pn, nm); return; }
     for (int j = 0; j < 3; j++) {      /* the records stand for a write: only into a bank of a pinned file */
-        int fi = file_of(m, bank[j]->data, bank[j]->bytes);
+        const df_tensor *o = base_of(m, bank[j]);
+        int fi = o ? file_of(m, o->data, o->bytes) : -1;
         if (fi < 0 || fi >= pins) { pfail(f, "mod %s: %s", pn, "a patch writes into a file the mod does not pin (base_sha256, engram_sha256)"); return; }
     }
     static const char *const pt[3] = {"ffn_gate_exps.scales", "ffn_up_exps.scales", "ffn_down_exps.scales"};
@@ -276,17 +295,18 @@ int df_mod_mount(df_model *m, int flags, char *err, int cap) {
                 else owner[il][ids[k]] = (uint8_t)(pi + 1);
             }
             size_t rg = df_row_bytes(g->type, E), rd = df_row_bytes(d->type, F);
+            const df_tensor **sg = y->gate_up_exps ? &y->gate_up_exps : &y->gate_exps, **su = y->gate_up_exps ? &y->gate_up_exps : &y->up_exps;
             for (int k = 0; k < K && !f.bad; k++) {
                 size_t e = (size_t)ids[k];
                 if (y->gate_up_exps) {
-                    put(&f, m, pn, pins, bg->data + e * 2 * (size_t)F * rg, g->data + (size_t)k * F * rg, (size_t)F * rg);
-                    put(&f, m, pn, pins, bg->data + (e * 2 + 1) * (size_t)F * rg, u->data + (size_t)k * F * rg, (size_t)F * rg);
+                    put(&f, m, pn, pins, sg, e * 2 * (size_t)F * rg, g->data + (size_t)k * F * rg, (size_t)F * rg);
+                    put(&f, m, pn, pins, su, (e * 2 + 1) * (size_t)F * rg, u->data + (size_t)k * F * rg, (size_t)F * rg);
                 } else {
-                    put(&f, m, pn, pins, bg->data + e * (size_t)F * rg, g->data + (size_t)k * F * rg, (size_t)F * rg);
-                    put(&f, m, pn, pins, bu->data + e * (size_t)F * rg, u->data + (size_t)k * F * rg, (size_t)F * rg);
+                    put(&f, m, pn, pins, sg, e * (size_t)F * rg, g->data + (size_t)k * F * rg, (size_t)F * rg);
+                    put(&f, m, pn, pins, su, e * (size_t)F * rg, u->data + (size_t)k * F * rg, (size_t)F * rg);
                 }
-                put(&f, m, pn, pins, y->down_exps->data + e * (size_t)E * rd, d->data + (size_t)k * E * rd, (size_t)E * rd);
-                if (r) put(&f, m, pn, pins, y->gate_inp->data + e * (size_t)E * 4, r->data + (size_t)k * E * 4, (size_t)E * 4);
+                put(&f, m, pn, pins, &y->down_exps, e * (size_t)E * rd, d->data + (size_t)k * E * rd, (size_t)E * rd);
+                if (r) put(&f, m, pn, pins, &y->gate_inp, e * (size_t)E * 4, r->data + (size_t)k * E * 4, (size_t)E * 4);
             }
             if (sc && !f.bad) scales(&f, m, p, pn, il, pi, pins, owner);
         }

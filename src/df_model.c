@@ -344,6 +344,7 @@ void df_model_free(df_model *m) {
     df_gguf_close(m->g);
     for (int i = 0; i < m->n_mod; i++) df_gguf_close(m->mod[i]);
     for (int il = 0; il < DF_MAX_LAYER; il++) free((void *)m->L[il].scales);
+    for (int i = 0; i < m->n_mod_copy; i++) { df_pages_free((void *)m->mod_copy[i]->data, m->mod_copy[i]->bytes); free(m->mod_copy[i]); }
     free(m);
 }
 
