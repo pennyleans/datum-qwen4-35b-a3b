@@ -12,7 +12,7 @@
  *           each on one line (ask's PROMPT_COUNT 0 output); the context keeps what the next prompt shares,
  *           and the stash what it set aside
  * FLAGS: --ctx N (positions), --keep N (checkpoints), --max N (answer ids), --effort xhigh|high|low|off,
- *   --think-max N, --temp T --top-k K --top-p P --seed S (L-7; temp 0 is greedy), --hide-think, --name NAME, --segments (ids),
+ *   --think-max N (default 3000; 0: no limit), --temp T --top-k K --top-p P --seed S (L-7; temp 0 is greedy), --hide-think, --name NAME, --segments (ids),
  *   --host H --port P --receipts DIR --stash-mb N --api-key KEY --think-inline --cors-all (serve). */
 #define _POSIX_C_SOURCE 200809L
 #include "datum.h"
@@ -141,7 +141,8 @@ int main(int argc, char **argv) {
         "usage: datum chat|serve|ids|feed [FLAGS] TARGET MODEL [TABLE]\n"
         "       datum replay [FLAGS] TARGET RECEIPT MODEL [TABLE]\n"
         "  TARGET: the PTX file (CUDA), the Metal source (Metal) or the CPU thread count; --target T also gives it\n"
-        "  FLAGS: --ctx N --keep N --max N --effort xhigh|high|low|off --think-max N --temp T --top-k K --top-p P --seed S\n"
+        "  FLAGS: --ctx N --keep N --max N --effort xhigh|high|low|off --think-max N (3000; 0 none)\n"
+        "         --temp T --top-k K --top-p P --seed S\n"
         "         --hide-think (chat) --segments (ids) --name NAME --host H --port P --api-key KEY --receipts DIR\n"
         "         --stash-mb N --think-inline --cors-all (serve)\n";
     if (argc < 2) { fputs(usage, stderr); return 2; }
@@ -150,6 +151,7 @@ int main(int argc, char **argv) {
     memset(&cfg, 0, sizeof cfg);
     df_sampler s0 = DF_SAMPLER_INIT;
     cfg.s = s0; cfg.ctx = 16384; cfg.keep = 8; cfg.effort = "high"; cfg.think = 1;
+    cfg.think_max = 3000;       /* reasoning ids before </think> is forced (chat, serve); 0: no limit */
     cfg.host = "127.0.0.1"; cfg.port = 11434;
 #ifdef DF_METAL
     cfg.stash_mb = 512;         /* the model shares this memory */
