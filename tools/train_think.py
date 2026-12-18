@@ -86,14 +86,30 @@ class Set:
         if p.returncode: raise SystemExit(f"refused: gtcal decode {name}: {p.stderr.decode().strip()}")
         return np.frombuffer(p.stdout, np.float32).reshape(-1, cols)
 
-    def bank(self, name, rows, cols):
-        """(type, d [NE, rows, nb], ls [NE, rows, nb, 8], w [NE, rows, cols]) of a GT1_XS or GT2_XS bank"""
+    def bank(self, name, rows, cols, r0=0, r1=None):
+        """rows r0 .. r1 of each expert of a GT1_XS or GT2_XS bank of [NE, rows, cols], read expert by expert"""
         t = self.ts[name]
         if t["type"] not in (C.GT1_XS, C.GT2_XS): raise SystemExit(f"refused: {name} is not GT1_XS or GT2_XS")
-        nb = cols // 256; n = t["bytes"] // C.BYTES[t["type"]]
-        with open(t["path"], "rb") as f: f.seek(t["offset"]); raw = np.frombuffer(f.read(t["bytes"]), np.uint8)
-        d, ls, w = C.fields(t["type"], raw.reshape(n, C.BYTES[t["type"]]))
-        return t["type"], d.reshape(-1, rows, nb), ls.reshape(-1, rows, nb, 8), w.reshape(-1, rows, cols)
+        return Bank(t, rows, cols, r0, rows if r1 is None else r1)
+
+
+class Bank:
+    """A routed bank in its file (a memory map), decoded only for the experts asked: a whole bank's integer fields
+    would take 4 bytes a weight, 3.2 GB a layer of this model."""
+    def __init__(self, t, rows, cols, r0, r1):
+        self.ty, self.cols, self.r0, self.r1, self.nb = t["type"], cols, r0, r1, cols // 256
+        self.n_exp = t["bytes"] // (C.BYTES[self.ty] * rows * self.nb)
+        self.raw = np.memmap(t["path"], np.uint8, "r", t["offset"], t["bytes"]).reshape(self.n_exp, rows * self.nb, C.BYTES[self.ty])
+
+    def get(self, ids):
+        """(d [k, rows, nb], ls [k, rows, nb, 8], w [k, rows, cols]) of the experts ids, rows r0 .. r1"""
+        b = np.ascontiguousarray(self.raw[np.asarray(ids)][:, self.r0 * self.nb:self.r1 * self.nb]).reshape(-1, C.BYTES[self.ty])
+        d, ls, w = C.fields(self.ty, b)
+        k, r = len(ids), self.r1 - self.r0
+        return d.reshape(k, r, self.nb), ls.reshape(k, r, self.nb, 8), w.reshape(k, r, self.cols)
+
+    def dequant(self, ids):
+        return dequant(self.ty, *self.get(ids))
 
 
 def act(x, coded):
@@ -132,15 +148,18 @@ class Layer:
         merged = f"blk.{L}.ffn_gate_up_exps.weight" in s.ts
         self.bank = {}
         if merged:
-            ty, d, ls, w = s.bank(f"blk.{L}.ffn_gate_up_exps.weight", 2 * F, E)
-            self.bank["gate"] = (ty, d[:, :F], ls[:, :F], w[:, :F]); self.bank["up"] = (ty, d[:, F:], ls[:, F:], w[:, F:])
+            self.bank["gate"] = s.bank(f"blk.{L}.ffn_gate_up_exps.weight", 2 * F, E, 0, F)
+            self.bank["up"] = s.bank(f"blk.{L}.ffn_gate_up_exps.weight", 2 * F, E, F, 2 * F)
         else:
             for nm in ("gate", "up"): self.bank[nm] = s.bank(f"blk.{L}.ffn_{nm}_exps.weight", F, E)
         self.bank["down"] = s.bank(f"blk.{L}.ffn_down_exps.weight", E, F)
         self.rot_in = self.rot_mid = s.rot                                                     # both banks are edition 3 here
         self.c_router = self.coded(f"blk.{L}.ffn_gate_inp.weight")
         if not full: return
-        self.W = {nm: t(dequant(*b)) for nm, b in self.bank.items()}                          # [NE, rows, cols]
+        self.W = {}                                                                            # [NE, rows, cols]
+        for nm, b in self.bank.items():
+            self.W[nm] = torch.empty(NE, b.r1 - b.r0, b.cols, device=dev)
+            for e0 in range(0, NE, 16): self.W[nm][e0:e0 + 16] = t(b.dequant(range(e0, min(e0 + 16, NE))))
         Fs = s.kv["qwen4exp.expert_shared_feed_forward_length"]
         self.sh_gate = t(s.decode(gtcal, f"blk.{L}.ffn_gate_shexp.weight", E))               # [Fs, E]
         self.sh_up = t(s.decode(gtcal, f"blk.{L}.ffn_up_shexp.weight", E))
@@ -377,13 +396,13 @@ class Patch(torch.nn.Module):
         self.s, self.t, self.lv, self.t0 = {}, torch.nn.ParameterDict(), {}, {}
         for L, lay in lays.items():
             for nm in ("gate", "up", "down"):
-                ty, d, ls, w = lay.bank[nm]
-                k = f"{nm}_{L}"; e = ids[L]
-                sc = (d[e].astype(np.float32)[..., None] * ls[e].astype(np.float32)).astype(np.float32)
+                b = lay.bank[nm]; d, ls, w = b.get(ids[L])
+                k = f"{nm}_{L}"
+                sc = (d.astype(np.float32)[..., None] * ls.astype(np.float32)).astype(np.float32)
                 self.s[k] = torch.from_numpy(np.repeat(sc.reshape(*sc.shape[:2], -1), 32, -1)).to(lay.dev)
-                self.t0[k] = torch.from_numpy(w[e].astype(np.float32)).to(lay.dev)
+                self.t0[k] = torch.from_numpy(w.astype(np.float32)).to(lay.dev)
                 self.t[k] = torch.nn.Parameter(self.t0[k].clone())
-                self.lv[k] = C.LEVELS[ty]
+                self.lv[k] = C.LEVELS[b.ty]
 
     def weights(self, base=False):
         """{L: {expert: (gate, up, down)}}, the patched weights (base: the base's)"""
@@ -430,7 +449,7 @@ class Flipper:
 def mod_bytes(s, lays, k):
     """bytes of a patch mod's tensors with k experts in each of lays"""
     E, F = s.E, s.F
-    return sum(k * (rows * cols // 256) * C.BYTES[lay.bank[nm][0]] for lay in lays.values()
+    return sum(k * (rows * cols // 256) * C.BYTES[lay.bank[nm].ty] for lay in lays.values()
                for nm, rows, cols in (("gate", F, E), ("up", F, E), ("down", E, F)))
 
 
@@ -595,8 +614,7 @@ def cmd_probe(a):
                 for e, W in P.items():
                     n_, k_ = (pk == e).nonzero(as_tuple=True)
                     if not len(n_): continue
-                    W0 = tuple(torch.from_numpy(dequant(ty, d0[e:e + 1], ls0[e:e + 1], w0[e:e + 1])[0]).to(dev)
-                               for ty, d0, ls0, w0 in (lay.bank[nm] for nm in ("gate", "up", "down")))
+                    W0 = tuple(torch.from_numpy(lay.bank[nm].dequant([e])[0]).to(dev) for nm in ("gate", "up", "down"))
                     d = d.index_put((n_,), (lay.expert(W, c[n_], xr[n_]) - lay.expert(W0, c[n_], xr[n_])) * g[n_, k_][:, None], accumulate=True)
                 o = o + d[:, None, :] * (2 * torch.sigmoid(inj[:, j]))[:, :, None]
             lb, lpd = last.head(R), last.head(o)
@@ -641,9 +659,9 @@ def write_mod(a, s, lays, patch, ids):
         lay, e = lays[L], ids[L]; K = len(e)
         w.tensor(f"blk.{L}.mod.expert_ids", [K], 26, np.array(e, np.int32).tobytes(), nbytes_=4 * K)
         for nm, rows, cols in (("gate", F, E), ("up", F, E), ("down", E, F)):
-            ty, d, ls, _ = lay.bank[nm]
+            b = lay.bank[nm]; d, ls, _ = b.get(e); ty = b.ty
             t = patch.t[f"{nm}_{L}"].detach().cpu().numpy().astype(np.int32)
-            raw = C.encode(ty, d[e].reshape(-1).astype(np.float16), ls[e].reshape(-1, 8), t.reshape(-1, 256))
+            raw = C.encode(ty, d.reshape(-1).astype(np.float16), ls.reshape(-1, 8), t.reshape(-1, 256))
             w.tensor(f"blk.{L}.mod.ffn_{nm}_exps.weight", [cols, rows, K], ty, raw.tobytes(), nbytes_=raw.size)
     w.close()
     log(f"wrote {path} ({os.path.getsize(path)} bytes)")
