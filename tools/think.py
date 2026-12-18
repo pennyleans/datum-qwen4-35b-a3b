@@ -15,8 +15,9 @@ grades of the answers tools/think.sh draws with the L-7 sampler. Python standard
       science questions, CC-BY-4.0, decontaminated by its makers against GPQA, MMLU and MMLU-Pro), whole lines
       only, as DATA/osci.jsonl; prints its SHA-256. A public dataset: no token is sent. For training a Mod,
       never for grading one.
-  think.py prompts DATA TOK MODEL OUT --train N
-      OUT/osci-N.ids and .tasks: N questions of osci.jsonl in the order of SHA-256(SALT, line), in the GPQA
+  think.py prompts DATA TOK MODEL OUT --train N|hardN
+      OUT/osci-N.ids and .tasks: N questions of osci.jsonl in the order of SHA-256(SALT, line) (hardN: of the fifth
+      with the longest reference solutions, as OUT/osci-hardN), in the GPQA
       prompt's layout, each with the letter its reference solution ends on; the options in one shuffled order a
       question (its own SHA-256), as GPQA's, unless an option names others (all of the above, A and C, ...). Scrub them (tools/mod_scrub.py)
       before a trainer sees them.
@@ -100,7 +101,8 @@ def fetch_train(data, mb=48):
 
 
 def osci_rows(data):
-    """(id, question, [A, B, C, D], letter) of each parseable line of osci.jsonl; id = the line's SHA-256"""
+    """(id, question, [A, B, C, D], letter, length of the reference solution) of each parseable line of osci.jsonl;
+    id = the line's SHA-256"""
     rows = []
     for l in open(os.path.join(data, "osci.jsonl"), encoding="utf-8"):
         if not l.strip(): continue
@@ -108,7 +110,8 @@ def osci_rows(data):
         m = re.match(r"(.*?)\s*A:\s*(.*?)\s*B:\s*(.*?)\s*C:\s*(.*?)\s*D:\s*(.*?)\s*$", r.get("input", ""), re.S)
         a = re.findall(r"\\boxed\{\s*\(?([ABCD])\)?\s*\}|[Aa]nswer(?: is)?\s*:?\s*\**\(?([ABCD])\b", r.get("output", "").split("</think>")[-1])
         if not m or not a: continue
-        rows.append((hashlib.sha256(l.strip().encode()).hexdigest()[:16], m.group(1).strip(), [m.group(i).strip() for i in range(2, 6)], "".join(a[-1])))
+        rows.append((hashlib.sha256(l.strip().encode()).hexdigest()[:16], m.group(1).strip(), [m.group(i).strip() for i in range(2, 6)], "".join(a[-1]),
+                     len(r.get("output", ""))))
     return rows
 
 
@@ -154,9 +157,13 @@ def tasks(data, bench):
     """[(task line, prompt text)] of a slice; [] when its data is absent"""
     name, part = bench.split("-")
     if name == "osci":
-        rows = sorted(osci_rows(data), key=lambda r: key(r[0]))[: int(part)]
+        rows = osci_rows(data)
+        if part.startswith("hard"):         # the fifth with the longest reference solutions: the questions that make a model doubt
+            cut5 = sorted(r[4] for r in rows)[len(rows) * 4 // 5]
+            rows, part = [r for r in rows if r[4] >= cut5], part[4:]
+        rows = sorted(rows, key=lambda r: key(r[0]))[: int(part)]
         out = []
-        for i, q, o, c in rows:      # its letters lean to C: one order per question, as GPQA's, unless an option names others
+        for i, q, o, c, _ in rows:      # its letters lean to C: one order per question, as GPQA's, unless an option names others
             order = list(range(4))
             if not any(re.search(r"\b(above|below|both|neither|all of|none of)\b|\b[ABCD]\s*(and|or|,)\s*[ABCD]\b", x, re.I) for x in o):
                 random.Random(hashlib.sha256(i.encode()).digest()).shuffle(order)
@@ -214,7 +221,7 @@ def layout(tool, model, effort):
     return head.decode().split(), tail.decode().split()
 
 
-def prompts(data, tool, model, out, effort="high", holdout=False, train=0):
+def prompts(data, tool, model, out, effort="high", holdout=False, train=""):
     if effort not in ("xhigh", "high", "low"): raise SystemExit("refused: --effort is xhigh, high or low (thinking on)")
     os.makedirs(out, exist_ok=True)
     head, tail = layout(tool, model, effort)
@@ -329,7 +336,8 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     flags = {x for x in a if x == "--holdout"}
     eff = a[a.index("--effort") + 1] if "--effort" in a else "high"
-    train = int(a[a.index("--train") + 1]) if "--train" in a else 0
+    train = a[a.index("--train") + 1] if "--train" in a else ""
+    if train and not re.fullmatch(r"(hard)?[1-9][0-9]*", train): raise SystemExit("refused: --train N or hardN")
     pos = [x for i, x in enumerate(a) if not x.startswith("--") and (i == 0 or a[i - 1] not in ("--effort", "--train"))]
     if pos[:1] == ["fetch"] and len(pos) == 2: fetch(pos[1])
     elif pos[:1] == ["fetch-train"] and len(pos) in (2, 3): fetch_train(*pos[1:])

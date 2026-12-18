@@ -23,16 +23,19 @@ and the output matrix (GRAPH.md "Trunk").
       cut at the cap: when the letter the thinking named last is the reference's and a doubt follows (Wait,
       But, Hmm, Let me double-check ...), a close point; when it is another letter and a doubt follows, or
       no letter is named yet, a keep point; R random thinking positions an answer are keep points too
-      (default 24). DIR/plan.json counts them and the think ids a close at the first close point would have
+      (default 64). DIR/plan.json counts them and the think ids a close at the first close point would have
       saved.
   train_think.py train --gtcal BUILD/gtcal --taps FILE --kinds FILE --close ID --out DIR [--experts K]
-                      [--steps N] [--lr X] [--alpha A] [--close-weight W] [--name NAME] [--base-sha HEX] SET...
+                      [--steps N] [--lr X] [--every E] [--kl-budget B] [--alpha A] [--close-weight W] [--name NAME]
+                      [--base-sha HEX] SET...
       KINDS gives, per line of the tap file, one kind a record: 0 keep the base's next-token distribution
       (KL to it), 1 a point to close the thinking (the target is the base's distribution with A of its mass
       moved to ID, the id of </think>). The K experts with the most routing weight at the close points
       (base routing) become trainable: their trits, on the base's own block scales (d and ls), with a
-      straight-through gradient; routing and everything else stay. Every tenth line is held out and
-      reported: KL on keep points, mean P(ID) on close points, before and after. DIR/NAME.mod.dpf: a patch
+      straight-through gradient (Adam, LR default 0.002); routing and everything else stay. A fourth of the
+      lines with close points and a tenth of the rest are held out; every EVERY steps (20) the held-out KL on
+      keep points and mean P(ID) at close points are measured, and the mod keeps the step with the highest
+      P(ID) whose KL stays within KL_BUDGET nats (--kl-budget, 0.02); none, no mod. DIR/NAME.mod.dpf: a patch
       mod of those K experts of the last trunk layer, pinning the model file (--base-sha, else hashed here).
 
 SET: the model's files in Datum's order (GT1 then its n-gram table; the tiny fixtures: tiny_gt.gguf tiny.gguf).
@@ -344,7 +347,12 @@ def cmd_train(a):
     res, inj, cur = (cat(i)[0] for i in range(3))
     kind = torch.from_numpy(np.concatenate(kd)).to(dev)
     line = torch.from_numpy(np.concatenate([np.full(len(k), j) for j, k in enumerate(kd)])).to(dev)
-    held = line % 10 == 9
+    has_close = torch.zeros(len(kd), dtype=torch.bool, device=dev).index_fill_(0, line[kind == 1].unique(), True)
+    rank = torch.zeros(len(kd), dtype=torch.long, device=dev)          # a line's rank among lines like it
+    for c in (False, True):
+        sel = torch.nonzero(has_close == c).reshape(-1); rank[sel] = torch.arange(len(sel), device=dev)
+    held_line = torch.where(has_close, rank % 4 == 3, rank % 10 == 9)    # a fourth of the lines with close points, a tenth of the rest
+    held = held_line[line]
     log(f"{len(cur)} records ({int((kind == 1).sum())} close points), {int(held.sum())} held out")
     with torch.no_grad():
         pick, w = lay.route(cur)
@@ -366,6 +374,7 @@ def cmd_train(a):
         return (kl * wt).sum() / wt.sum(), kl, lp
 
     def report(tag):
+        """held-out KL on keep points and mean P(close) at close points"""
         with torch.no_grad():
             W = patch.weights(); kl_k, pc, n_k, n_c = 0.0, 0.0, 0, 0
             for i in range(0, len(cur), a.batch):
@@ -376,9 +385,11 @@ def cmd_train(a):
                 k = kind[idx] == 1
                 kl_k += float(kl[~k].sum()); n_k += int((~k).sum())
                 pc += float(lp[k, a.close].exp().sum()); n_c += int(k.sum())
-            log(f"{tag}: held out KL on keep points {kl_k / max(n_k, 1):.5f} nats ({n_k}), mean P(close) at close points {pc / max(n_c, 1):.4f} ({n_c})")
+            r = (kl_k / max(n_k, 1), pc / max(n_c, 1))
+            log(f"{tag}: held out KL on keep points {r[0]:.5f} nats ({n_k}), mean P(close) at close points {r[1]:.4f} ({n_c})")
+            return r
 
-    report("base")
+    best = (report("base")[1], 0, {nm: u.detach().clone() for nm, u in patch.u.items()})
     train = torch.nonzero(~held).reshape(-1)
     g = torch.Generator(device="cpu").manual_seed(0)
     for step in range(1, a.steps + 1):
@@ -388,6 +399,13 @@ def cmd_train(a):
         if step % max(a.steps // 10, 1) == 0:
             moved = sum(int((torch.round(patch.u[nm]).clamp(-patch.lv[nm], patch.lv[nm]) != torch.from_numpy(lay.bank[nm][3][ids].astype(np.float32)).to(dev)).sum()) for nm in patch.u)
             log(f"step {step}: loss {loss.item():.5f}, trits moved {moved}")
+        if step % a.every == 0:
+            kl, pc = report(f"step {step}")
+            if kl <= a.kl_budget and pc > best[0]: best = (pc, step, {nm: u.detach().clone() for nm, u in patch.u.items()})
+    with torch.no_grad():
+        for nm, u in best[2].items(): patch.u[nm].copy_(u)
+    if not best[1]: raise SystemExit(f"refused: no step kept held-out KL within {a.kl_budget} nats and raised P(close); no mod written")
+    log(f"kept step {best[1]}: the highest held-out P(close) with KL on keep points within {a.kl_budget} nats")
     report("patched")
     write_mod(a, s, lay, patch, ids)
 
@@ -426,12 +444,13 @@ def main():
         q.add_argument("set", nargs="+")
     q = sub.add_parser("plan")
     q.add_argument("--tok", required=True); q.add_argument("--model", required=True); q.add_argument("--out", required=True)
-    q.add_argument("--random", type=int, default=24); q.add_argument("dir"); q.add_argument("benches", nargs="+")
+    q.add_argument("--random", type=int, default=64); q.add_argument("dir"); q.add_argument("benches", nargs="+")
     q = sub.add_parser("train")
     q.add_argument("--gtcal", required=True); q.add_argument("--taps", required=True); q.add_argument("--kinds", required=True)
     q.add_argument("--close", type=int, required=True); q.add_argument("--out", required=True)
     q.add_argument("--experts", type=int, default=16); q.add_argument("--steps", type=int, default=300)
-    q.add_argument("--batch", type=int, default=256); q.add_argument("--lr", type=float, default=0.02)
+    q.add_argument("--batch", type=int, default=256); q.add_argument("--lr", type=float, default=0.002)
+    q.add_argument("--every", type=int, default=20); q.add_argument("--kl-budget", type=float, default=0.02)
     q.add_argument("--alpha", type=float, default=0.5); q.add_argument("--close-weight", type=float, default=4.0)
     q.add_argument("--name", default="05-think-compact"); q.add_argument("--base-sha")
     q.add_argument("--dev", default="cuda" if torch.cuda.is_available() else "cpu")
