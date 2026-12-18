@@ -1,7 +1,7 @@
 /* M3 harness: the forward pass on an NVIDIA card under the law, with the CPU pass as referee.
  * usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid]
  *           [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph]
- *           [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par] [--fuse N] [--prefill] [--batch N]
+ *           [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par|--no-par] [--fuse N] [--prefill] [--batch N]
  *           [--tensor 0|1] [--place 0|1] [--step-first K] [--mtp D [--oracle FILE]] [--seqs] MODEL.gguf [MORE.gguf ...]
  * --seqs     with --prefill: each line of the ids file is a text of its own, fed from position 0 on a
  *            fresh context (df_card_reset) with the weights loaded once; the logits rows go out text by
@@ -27,7 +27,8 @@
  *            when the card has them (sm_80 on; ptx/df_fwd80.ptx beside the --ptx file); 0: never.
  *            The same bytes either way.
  * --mma-min N a pass of fewer than N positions (an MTP trunk pass, a short prefill) runs each
- *            position's step bodies instead (1 unless given; same bytes)
+ *            position's step bodies instead (9 unless given: on the 3090 Ti an MTP 3 trunk pass took
+ *            14.5 ms this way against 47.7 on the tensor cores; 1: every pass on them; same bytes)
  * --grid     one SHA-256 per (position, layer) of the residual streams (a cell), chained into
  *            "state digest"; "grid root" is the RFC 6962 Merkle tree hash over the cell digests,
  *            position by position and layer by layer within a position
@@ -48,10 +49,10 @@
  *            N registers and spills the rest (more warps fit a multiprocessor); same bytes out
  * --fuse N   in a step a kernel that writes a vector writes its L-5 codes too, in place of a launch
  *            for them: 1 the mixer's norm, 2 its down product, 4 its up product, 8 the edition 3 turns
- *            (H_64 of the experts' input and of the picked experts' vectors), or a sum (13 unless given:
- *            5 measured fastest on the 3090 Ti, and 8, which only edition 3 files use; 0 none); same bytes out
+ *            (H_64 of the experts' input and of the picked experts' vectors), or a sum (15 unless given:
+ *            all four; on the 3090 Ti with --par, 15 measured 164 tok/s against 159 for 13; 0 none); same bytes out
  * --par      in a recorded step the launches of one stage (one per weight format) do not
- *            wait for each other
+ *            wait for each other (the default; --no-par: they do)
  * --f32-down hold the hyper-connection down weights on the card as the binary32 values the
  *            decoder gives (more card memory, no decode in that product); same bytes out
  * Prints the same "logits digest" line as m2, so a card and a CPU compare by one line.
@@ -174,6 +175,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--block-deep") && i + 1 < argc) block_deep = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--f32-down")) f32_down = 1;
         else if (!strcmp(argv[i], "--par")) par = 1;
+        else if (!strcmp(argv[i], "--no-par")) par = 0;
         else if (!strcmp(argv[i], "--fuse") && i + 1 < argc) fuse = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--block-wide") && i + 1 < argc) block_wide = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--prefill")) prefill = 1;
@@ -203,7 +205,7 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "refused: more than 8 files\n"); return 2; }
     }
     if (!ptx || !ids || np == 0) {
-        fprintf(stderr, "usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid] [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph] [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par] [--fuse N] [--prefill] [--batch N] [--tensor 0|1] [--step-first K] [--mtp D [--oracle FILE]] MODEL.gguf [MORE.gguf]\n");
+        fprintf(stderr, "usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid] [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph] [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par|--no-par] [--fuse N] [--prefill] [--batch N] [--tensor 0|1] [--step-first K] [--mtp D [--oracle FILE]] MODEL.gguf [MORE.gguf]\n");
         return 2;
     }
     if (pickc && (check || lout || seqs)) { fprintf(stderr, "refused: --pick-card takes none of --check, --logits, --seqs\n"); return 2; }

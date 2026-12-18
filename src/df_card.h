@@ -14,7 +14,7 @@ typedef struct df_card df_card;
 /* Shared command-line defaults for m3 and ask. */
 enum {
     DF_CARD_BLOCK = 64, DF_CARD_WIDE = 256, DF_CARD_DEEP = 256,
-    DF_CARD_F32_DOWN = 0, DF_CARD_PAR = 0, DF_CARD_FUSE = 13,
+    DF_CARD_F32_DOWN = 0, DF_CARD_PAR = 1, DF_CARD_FUSE = 15, DF_CARD_MMA_MIN = 9,
     DF_CARD_BATCH = 64, DF_CARD_GRAPH = 1
 };
 
@@ -61,7 +61,7 @@ int df_card_last_slots(int n);
 int df_card_place(int on);
 int df_card_tensor(int on);
 /* A pass of fewer than n positions runs each position's step bodies (the _b twins), not the tensor
-   cores (1 unless set: every pass; same bytes either way). Any time. */
+   cores (DF_CARD_MMA_MIN unless set: an MTP trunk pass of up to 8 rows; 1: every pass; same bytes either way). Any time. */
 int df_card_mma_min(int n);
 /* Record a step once per shape and replay it with one driver call. Traced and profiled
  * steps stay queued. Nonzero if graph entry points are unavailable. */
