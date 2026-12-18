@@ -20,10 +20,12 @@ mkdir -p "$work/dg2"
 stamp() { echo "$(date -u +%H:%M:%SZ) $*"; echo "$(date -u +%s) $*" >> "$work/dg2/box.steps"; }
 # CPUs: a CPU quota (a container) counts, and OpenMP waits passively under one (a spinning wait stalls there)
 n=$(nproc)
-if [ -r /sys/fs/cgroup/cpu.max ]; then
-    read -r q p < /sys/fs/cgroup/cpu.max
-    if [ "$q" != max ]; then c=$(( (q + p - 1) / p )); [ "$c" -lt "$n" ] && n=$c; export OMP_WAIT_POLICY=passive; fi
+q=max
+if [ -r /sys/fs/cgroup/cpu.max ]; then read -r q p < /sys/fs/cgroup/cpu.max                  # cgroup v2
+elif [ -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us ]; then                                          # cgroup v1: -1 is no quota
+    q=$(cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us); p=$(cat /sys/fs/cgroup/cpu/cpu.cfs_period_us); [ "$q" -gt 0 ] || q=max
 fi
+if [ "$q" != max ]; then c=$(( (q + p - 1) / p )); [ "$c" -lt "$n" ] && n=$c; export OMP_WAIT_POLICY=passive; fi
 THREADS=${THREADS:-$n}; export THREADS OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-$THREADS}
 stamp "start: layers $layers, $THREADS threads"
 # ---- python with the pinned numpy (its wheel carries its own OpenBLAS) ----
