@@ -2,7 +2,7 @@
 
 One file per run, as `check.sh`, `speed.sh`, `speed_gt.sh`, `g0.sh`, `dg2.sh` and `tools/g3_modal.py` wrote it (exact bytes); each receipt records its `source_commit`. Commands name the neutral paths the runs used (`/x`, `/y`, `/tmp/x`, `/tmp/y`), not a user's folders.
 
-The r3 and `speed-gt-3090ti.json` receipts name the files by their build names, `Qwen4-35B-A3B-Datum-GT.gguf` and `Qwen4-35B-A3B-engram-GT4.gguf_file`: the same bytes as the release files `Qwen4-35B-A3B-GT1.gguf` (`72538268`) and `Qwen4-35B-A3B-GT1-engram.gguf_file` (`c7810a76`).
+The r3 and `speed-gt-3090ti.json` receipts name the files by their build names, `Qwen4-35B-A3B-Datum-GT.gguf` and `Qwen4-35B-A3B-engram-GT4.gguf_file`: the same bytes as the release files `Qwen4-35B-A3B-GT1.dpf` (`72538268`) and `Qwen4-35B-A3B-GT1-engram.dpf` (`c7810a76`).
 
 | Receipt | System | Compiler | Path | Card |
 |---|---|---|---|---|

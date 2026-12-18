@@ -14,7 +14,7 @@ case ${FILES:-stock} in
     stock) hub_default='i64systems/Qwen4-35B-A3B-Datum'
            model_name=Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf; table_name=Qwen4-35B-A3B-engram-Q8_0.gguf_file ;;
     gt)    hub_default='i64systems/Qwen4-35B-A3B-GT1'
-           model_name=Qwen4-35B-A3B-GT1.gguf; table_name=Qwen4-35B-A3B-GT1-engram.gguf_file ;;
+           model_name=Qwen4-35B-A3B-GT1.dpf; table_name=Qwen4-35B-A3B-GT1-engram.dpf ;;
     *) echo "FILES takes stock or gt" >&2; exit 2 ;;
 esac
 hub=${HUB:-$hub_default}

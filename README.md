@@ -4,11 +4,12 @@
 
 [Quick start](#quick-start) · [Performance](#performance) · [Quality](#quality) · [Verification](#bit-exact-verification) · [FAQ](#frequently-asked-questions) · [Arithmetic](LAW.md) · [Receipts](receipts/) · [Apache-2.0](LICENSE)
 
-**Fast Deterministic Inference.** Datum runs [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) at native GPU speed with **cryptographic bit-for-bit reproducibility** across **x86-64 CPUs (AVX2), Apple Silicon CPUs (NEON), Apple Metal GPUs, and NVIDIA CUDA GPUs**. Across 32 reference positions and **7,946,240 output logits**, every backend produces the identical SHA-256 digest (`439cbeac`), both in plain greedy decoding and with speculative multi-token prediction (`MTP`) drafts.
+**Fast Deterministic Inference.** Datum runs [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) at **133.4 tok/s on an RTX 3090 Ti** and **14.23 tok/s on a 24 GB M4 Mac mini**, with **SHA-256-verified bit-for-bit reproducibility** across every tested backend: an x86-64 CPU (AVX2), an Apple M4 CPU (NEON), an Apple M4 GPU (Metal) and an NVIDIA RTX 3090 Ti (CUDA). Across 32 reference positions and **7,946,240 output logits**, all four produce the identical SHA-256 digest (`439cbeac`), in plain greedy decoding and with speculative multi-token prediction (`MTP`, `D = 3`) drafts.
 
-- **35B MoE 100% GPU-resident on a 24 GB Apple M4 Mac mini (`1.88x` faster decode):** Stock 4-bit `UD-IQ4_XS` spills 11 expert layers to SSD on 24 GB unified memory (`7.56 tok/s`). **Datum *GT*** ([`Qwen4-35B-A3B-GT1`](https://huggingface.co/i64systems/Qwen4-35B-A3B-GT1)) packs routed experts into balanced-ternary (`PT5`) and Hadamard-rotated (`(1/8) H_64`) blocks, locking all 40 trunk layers in **16.36 GiB** on the M4 GPU with **zero spilled layers** and decoding at **14.23 tok/s**.
-- **133.4 tok/s on a single 24 GB RTX 3090 Ti in 4.46 GiB less VRAM:** Holds **16.65 GiB** of VRAM instead of `21.11 GiB` for stock 4-bit `UD-IQ4_XS`, delivering 98% of clean stock CUDA decode throughput (`133.4` vs `136.1 tok/s`) and `3,131 tok/s` integer Tensor Core prefill (`3,470` clean stock). On unmodified stock `UD-IQ4_XS` GGUF files, Datum **beats stock `llama.cpp`** (`136.1` vs `127.2 tok/s` decode; `3,470` vs `3,355 tok/s` prefill).
-- **Full 4-bit coding intelligence in 27.25 GB:** Matches stock 4-bit `UD-IQ4_XS` on **HumanEval+ (`145/164`, 88.4%)** and **beats stock on LiveCodeBench (`143/342` vs `139/342`, `+4`)** from a **27.25 GB** release pair (`-35.6%` vs 42.28 GB stock `UD-IQ4_XS` + `Q8_0`), in pure C / CUDA / Metal with zero Python or `llama.cpp` runtime dependencies.
+- **All 40 layers GPU-resident on a 24 GB Apple M4 Mac mini (`1.88x` faster decode):** On 24 GB unified memory, stock 4-bit `UD-IQ4_XS` keeps 11 expert layers outside GPU memory and stages their active experts from RAM every step (`7.56 tok/s`). **Datum *GT*** ([`Qwen4-35B-A3B-GT1`](https://huggingface.co/i64systems/Qwen4-35B-A3B-GT1)) packs routed experts into balanced-ternary (`PT5`) and Hadamard-rotated (`(1/8) H_64`) blocks, holding all 40 trunk layers in **16.36 GiB** on the M4 GPU with **zero spilled layers** and decoding at **14.23 tok/s** (one timed round each).
+- **133.4 tok/s on a single 24 GB RTX 3090 Ti in 4.46 GiB less VRAM:** Holds **16.65 GiB** of VRAM instead of `21.11 GiB` for stock 4-bit `UD-IQ4_XS`, decoding at 98% of the Datum 0.1.0 stock baseline (`133.4` vs `136.1 tok/s`) with `3,131 tok/s` integer Tensor Core prefill (`3,470` in 0.1.0). On unmodified stock `UD-IQ4_XS` files, Datum 0.1.0 **beat stock `llama.cpp`** (`136.1` vs `127.2 tok/s` decode; `3,470` vs `3,355 tok/s` prefill).
+- **Matches 4-bit stock on HumanEval+ in 27.25 GB:** Ties stock `UD-IQ4_XS` on **HumanEval+ (`145/164`, 88.4%)**, **beats it on LiveCodeBench (`143/342` vs `139/342`)** and scores `286/378` vs `291/378` on MBPP+ (held-out NLL `+0.0295` nats), from a **27.25 GB** release pair (`-35.5%` vs 42.28 GB stock `UD-IQ4_XS` + `Q8_0`), in C, CUDA and Metal with no Python or `llama.cpp` runtime dependency.
+
 ## Quick start
 
 With GCC or Clang on Linux, macOS or WSL, run the local check. It builds Datum, tests 15 kernels, verifies synthetic Edition 2, Edition 3 and MTP models, and checks 15 format refusals. No model download, Python installation or CUDA toolkit is required.
@@ -23,14 +24,14 @@ A successful run ends with `PASS`. Each step reports `PASS`, `SKIP` or `FAIL`. T
 
 ### Run Qwen4-35B-A3B-GT1 (24 GB Apple M4 Mac mini or 24 GB GPU)
 
-`FILES=gt sh verify.sh` downloads [`Qwen4-35B-A3B-GT1.gguf`](https://huggingface.co/i64systems/Qwen4-35B-A3B-GT1) (15.73 GB) and [`Qwen4-35B-A3B-GT1-engram.gguf_file`](https://huggingface.co/i64systems/Qwen4-35B-A3B-GT1) (11.52 GB) into `models/` (27.25 GB total), checks both SHA-256 hashes and the tokenizer, and verifies the CPU and GPU outputs against `gt_model_logits`.
+`FILES=gt sh verify.sh` downloads [`Qwen4-35B-A3B-GT1.dpf`](https://huggingface.co/i64systems/Qwen4-35B-A3B-GT1) (15.73 GB) and [`Qwen4-35B-A3B-GT1-engram.dpf`](https://huggingface.co/i64systems/Qwen4-35B-A3B-GT1) (11.52 GB) into `models/` (27.25 GB total), checks both SHA-256 hashes and the tokenizer, and verifies the CPU and GPU outputs against `gt_model_logits`.
 
 ```sh
 FILES=gt sh verify.sh
 ```
 
 > [!NOTE]
-> `Qwen4-35B-A3B-GT1` uses Datum arithmetic law Edition 3 block types (`DF_GT1_XS`, `DF_GT2_XS`, `DF_GT4_E128`) and requires **Datum 0.3.0** or later. Stock `llama.cpp`, Ollama and LM Studio cannot load these files. GPU execution holds 16.36 GiB on Apple Metal and 16.65 GiB on NVIDIA CUDA, tested on a **24 GB** Mac mini and a **24 GB** RTX 3090 Ti. `CARD=0 FILES=gt sh verify.sh` verifies on the CPU only; a 16 GB machine has not been tested.
+> `Qwen4-35B-A3B-GT1` uses Datum arithmetic law Edition 3 block types (`DF_GT1_XS`, `DF_GT2_XS`, `DF_GT4_E128`) and requires **Datum 0.3.0** or later. Its files use the `.dpf` extension (Datum Packed Format: the GGUF container layout holding the [LAW.md](LAW.md) Edition 3 block types), so tools that expect standard GGUF blocks do not pick them up. Stock `llama.cpp`, Ollama and LM Studio cannot load these files. GPU execution holds 16.36 GiB on Apple Metal and 16.65 GiB on NVIDIA CUDA, tested on a **24 GB** Mac mini and a **24 GB** RTX 3090 Ti. `CARD=0 FILES=gt sh verify.sh` verifies on the CPU only; a 16 GB machine has not been tested.
 
 ### Run the stock GGUF files
 
@@ -48,8 +49,8 @@ Use `CARD=0` for CPU only or `CARD=1` to require both CPU and GPU checks.
 
 ```sh
 sh ask.sh -e off \
-  models/Qwen4-35B-A3B-GT1.gguf \
-  models/Qwen4-35B-A3B-GT1-engram.gguf_file \
+  models/Qwen4-35B-A3B-GT1.dpf \
+  models/Qwen4-35B-A3B-GT1-engram.dpf \
   "What is the capital of France?"
 ```
 
