@@ -156,8 +156,8 @@ struct df_card {
     void *f_copy, *f_mtp_pair;
 #ifndef DF_INFERENCE
     df_draft_fn draft; void *draft_user;
-    df_ffn_tap_fn ffn_tap; void *ffn_tap_user;     /* converter taps (df_card_ffn_tap) */
-    uint8_t tap_want[DF_MAX_LAYER];
+    df_ffn_tap_fn ffn_tap; void *ffn_tap_user;     /* converter taps (df_card_ffn_tap, df_card_res_tap) */
+    uint8_t tap_want[DF_MAX_LAYER], tap_res;
     float *tap_buf;
 #endif
 #ifdef DF_PACKED_EXPERT
@@ -1192,7 +1192,15 @@ static void ffn_tap(df_card *c, int il) {
     int E = g->E, U = g->n_used, F = g->F, n = c->nb ? c->nb : 1, nr = E + U * (2 + F), pick[32];
     float pw[32];
     wait_all();
-    for (int b = 0; b < n; b++) {
+    for (int b = 0; c->tap_res && b < n; b++) {     /* df_card_res_tap: the residual, the inject, cur */
+        cu_ptr so = c->so + (cu_ptr)b * c->slab;
+        int hcd = m->hc * E;
+        dtoh(c->tap_buf, g->res + so, 4 * (size_t)hcd);
+        dtoh(c->tap_buf + hcd, g->inj + so, 4 * (size_t)m->hc);
+        dtoh(c->tap_buf + hcd + m->hc, g->cur + so, 4 * (size_t)E);
+        c->ffn_tap(c->ffn_tap_user, c->pos + b, il, c->tap_buf, hcd + m->hc + E);
+    }
+    for (int b = 0; !c->tap_res && b < n; b++) {
         cu_ptr so = c->so + (cu_ptr)b * c->slab;
         float p[DF_STRIPES] = {0.0f}, ws, *rec = c->tap_buf;
         dtoh(rec, g->cur + so, 4 * (size_t)E);
@@ -1570,8 +1578,12 @@ void df_card_reset(df_card *c) {
 void df_card_ffn_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *user) {
     const df_model *m = c->m;
     memcpy(c->tap_want, want, sizeof c->tap_want);
-    c->ffn_tap = fn; c->ffn_tap_user = user;
-    if (!c->tap_buf) c->tap_buf = (float *)xalloc((size_t)(m->n_embd + m->n_used * (2 + m->n_ff_exp)), sizeof(float));
+    c->ffn_tap = fn; c->ffn_tap_user = user; c->tap_res = 0;
+    if (!c->tap_buf) c->tap_buf = (float *)xalloc((size_t)(m->n_embd + m->n_used * (2 + m->n_ff_exp)) + (size_t)(m->hc + 1) * (size_t)m->n_embd + (size_t)m->hc, sizeof(float));
+}
+void df_card_res_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *user) {
+    df_card_ffn_tap(c, want, fn, user);
+    c->tap_res = 1;
 }
 #endif
 

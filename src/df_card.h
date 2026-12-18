@@ -88,6 +88,10 @@ void df_card_reset(df_card *c);
    SwiGLU output [n_ff_exp], before any H_64. A tapped layer's experts run position by position. */
 typedef void (*df_ffn_tap_fn)(void *user, int pos, int layer, const float *rec, int n);
 void df_card_ffn_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *user);
+/* The same taps with another record (gtcal tap-res-card, tools/train_think.py): the residual streams
+   [hc][n_embd] the FFN's output joins, the FFN's inject [hc] and its input cur [n_embd], what df_ctx_tap's
+   ffn_res, ffn_inject and ffn_inp give. */
+void df_card_res_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *user);
 #endif
 
 #ifndef DF_INFERENCE

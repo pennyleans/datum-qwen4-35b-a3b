@@ -886,6 +886,8 @@ static int layer(df_ctx *c, int il, float *xn, float *cur) {
     else if (qsa(c, il, cur)) return 1;
     hc_combine(c, cur, inject, il);
     hc_mix(c, y->hc_norm[1], y->hc_down_inject[1], y->hc_down[1], y->hc_inject[1], y->hc_up[1], xn, cur, inject, il);
+    TAP("ffn_res", il, c->res, m->hc * m->n_embd);      /* the residual and the inject the FFN's output joins */
+    TAP("ffn_inject", il, inject, m->hc);
     ffn(c, il, cur);
     hc_combine(c, cur, inject, il);
     TAP("l_last", il, c->res, m->hc * m->n_embd);

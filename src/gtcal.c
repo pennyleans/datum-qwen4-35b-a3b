@@ -10,6 +10,14 @@
  *            positions (df_card_prefill); the same bytes as tap. LAYERS may instead name the MTP block
  *            (n_layer) alone: its record at index i is that of the pair (trunk at i, token i + 1), so a
  *            sequence gives SEQ - 1 of them.
+ *        gtcal tap-res LAYER THREADS IDS FROM FILE...
+ *        gtcal tap-res-card LAYER BATCH IDS FROM PTX FILE...   (a build with -DDF_CUDA and src/df_card.c)
+ *            for tools/train_think.py: IDS holds one sequence a line, each run in a fresh context (on the card
+ *            fed layer by layer in passes of up to BATCH positions), only through LAYER; FROM is a file of
+ *            one position a line (the first one to write; "-": 0 for every line). A text line comes first:
+ *            GTRES1 n_embd hc n_lines LAYER; then per line an int32 count and, per written position, the
+ *            residual streams [hc][n_embd] the FFN's output joins, the FFN's inject [hc] and its input cur
+ *            [n_embd], binary32. The card's records are the CPU's bytes.
  *        gtcal table TYPE THREADS FILE...
  *            the set's n-gram table (per_layer_token_embd.weight, Q8_0) as TYPE 1003, 1004 or 1005 blocks on
  *            stdout, row by row: the same bytes as tools/quant_gt.py table without --gtcal.
@@ -40,6 +48,102 @@ static void tap(void *user, const char *name, int layer, const float *x, int n) 
     if (layer < 0 || layer >= DF_MAX_LAYER || !want[layer]) return;
     if (!strcmp(name, "ffn_inp") || !strcmp(name, "ffn_pick") || !strcmp(name, "ffn_swiglu"))
         fwrite(x, 4, (size_t)n, out);
+}
+
+/* ---- gtcal tap-res: one layer's FFN side, position by position, for tools/train_think.py ---- */
+static float *rs_rec; static int rs_layer, rs_pos, rs_from, rs_hcd, rs_hc, rs_e;
+static void rs_write(const float *rec, int pos) { if (pos >= rs_from) fwrite(rec, 4, (size_t)(rs_hcd + rs_hc + rs_e), out); }
+static void tap_rs(void *user, const char *name, int layer, const float *x, int n) {
+    (void)user;
+    if (layer != rs_layer) return;
+    if (!strcmp(name, "ffn_res")) memcpy(rs_rec, x, sizeof(float) * (size_t)n);
+    else if (!strcmp(name, "ffn_inject")) memcpy(rs_rec + rs_hcd, x, sizeof(float) * (size_t)n);
+    else if (!strcmp(name, "ffn_inp")) { memcpy(rs_rec + rs_hcd + rs_hc, x, sizeof(float) * (size_t)n); rs_write(rs_rec, rs_pos); }
+}
+#ifdef DF_CUDA
+static void tap_rs_card(void *user, int pos, int layer, const float *rec, int n) { (void)user; (void)n; if (layer == rs_layer) rs_write(rec, pos); }
+#endif
+/* the lines of a file of decimal integers: tok[off[i] .. off[i + 1]) is line i; blank lines are skipped */
+static int32_t *read_lines(const char *path, int **off_out, int *n_lines) {
+    FILE *f = fopen(path, "r");
+    if (!f) return NULL;
+    int32_t *tok = NULL; int *off = (int *)malloc(sizeof(int)); int n = 0, cap = 0, nl = 0, ch, in_line = 0;
+    long v = 0; int digits = 0;
+    off[0] = 0;
+    while ((ch = fgetc(f)) != EOF || digits || in_line) {
+        if (ch >= '0' && ch <= '9') { v = v * 10 + (ch - '0'); digits = 1; continue; }
+        if (digits) {
+            if (n == cap) { cap = cap ? 2 * cap : 1 << 16; tok = (int32_t *)realloc(tok, sizeof *tok * (size_t)cap); }
+            tok[n++] = (int32_t)v; v = 0; digits = 0; in_line = 1;
+        }
+        if (ch == '\n' || ch == EOF) {
+            if (in_line) { off = (int *)realloc(off, sizeof(int) * (size_t)(nl + 2)); off[++nl] = n; in_line = 0; }
+            if (ch == EOF) break;
+        }
+    }
+    fclose(f);
+    *off_out = off; *n_lines = nl;
+    return tok ? tok : (int32_t *)malloc(sizeof(int32_t));
+}
+static int tap_res(int argc, char **argv, int card) {
+    char err[256];
+    int L = atoi(argv[2]), arg = atoi(argv[3]), n_lines, *off, n_from = 0, *from_off = NULL;
+    int32_t *tok = read_lines(argv[4], &off, &n_lines), *from = NULL;
+    if (!tok) { fprintf(stderr, "refused: cannot read %s\n", argv[4]); return 3; }
+    if (strcmp(argv[5], "-") && (!(from = read_lines(argv[5], &from_off, &n_from)) || n_from != n_lines || from_off[n_from] != n_from)) {
+        fprintf(stderr, "refused: FROM %s needs one position a line for each of the %d lines\n", argv[5], n_lines); return 3;
+    }
+    df_model *m = df_model_load((const char **)(argv + 6 + card), argc - 6 - card, err, sizeof err);
+    if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
+    if (m->n_mod) { fprintf(stderr, "refused: %s\n", "gtcal takes no mods (L-9): its taps are of the base"); return 3; }
+    if (L < 0 || L >= m->n_layer || arg < 1) { fprintf(stderr, "refused: LAYER 0 .. %d, THREADS or BATCH at least 1\n", m->n_layer - 1); return 3; }
+    m->n_layer = L + 1; m->mtp = 0;      /* later layers do not change the taps of this one */
+    rs_layer = L; rs_e = m->n_embd; rs_hc = m->hc; rs_hcd = m->hc * m->n_embd;
+    rs_rec = (float *)malloc(sizeof(float) * (size_t)(rs_hcd + rs_hc + rs_e));
+    int longest = 1;
+    for (int i = 0; i < n_lines; i++) if (off[i + 1] - off[i] > longest) longest = off[i + 1] - off[i];
+    fprintf(out, "GTRES1 %d %d %d %d\n", m->n_embd, m->hc, n_lines, L);
+    fprintf(stderr, "gtcal: tap-res layer %d, %d lines, the longest %d ids\n", L, n_lines, longest);
+#ifdef DF_CUDA
+    df_card *c = NULL;
+    if (card) {
+        char name[128]; uint8_t sha[32], w8[DF_MAX_LAYER] = {0};
+        if (df_card_slots(arg)) { fprintf(stderr, "refused: BATCH takes 1 to 1024\n"); return 3; }
+        c = df_card_new(m, longest, argv[6], name, (int)sizeof name, sha);
+        w8[L] = 1;
+        df_card_res_tap(c, w8, tap_rs_card, NULL);
+    }
+#endif
+    for (int i = 0; i < n_lines; i++) {
+        int n = off[i + 1] - off[i];
+        rs_from = from ? from[i] : 0;
+        int32_t cnt = n > rs_from ? n - rs_from : 0;
+        fwrite(&cnt, 4, 1, out);
+#ifdef DF_CUDA
+        if (c) {
+            df_card_reset(c);
+            if (n && df_card_prefill(c, tok + off[i], n, n, NULL, NULL)) { fprintf(stderr, "refused: prefill of line %d\n", i + 1); return 3; }
+            continue;
+        }
+#endif
+        const df_kernels *K = &df_ref;
+#ifdef DF_AVX2
+        K = &df_avx2;
+#endif
+#ifdef DF_NEON
+        K = &df_neon;
+#endif
+        df_ctx *x = df_ctx_new(m, K, n > 0 ? n : 1, arg);
+        df_ctx_tap(x, tap_rs, NULL);
+        for (rs_pos = 0; rs_pos < n; rs_pos++)
+            if (df_step(x, tok[off[i] + rs_pos], NULL)) { fprintf(stderr, "refused: line %d step %d\n", i + 1, rs_pos); return 3; }
+        df_ctx_free(x);
+    }
+#ifdef DF_CUDA
+    if (c) df_card_free(c);
+#endif
+    df_model_free(m); free(tok); free(off); free(from); free(from_off); free(rs_rec);
+    return fclose(out) != 0;
 }
 
 /* ---- gtcal table: the n-gram table as GT*_E128 blocks, the same bytes as tools/quant_gt.py table ----
@@ -167,10 +271,14 @@ static int table(int argc, char **argv) {       /* gtcal table TYPE THREADS FILE
 
 int main(int argc, char **argv) {
     char err[256];
-    if (argc < 4) { fprintf(stderr, "usage: gtcal decode NAME FILE... | gtcal tap LAYERS SEQ THREADS IDS FILE... | gtcal table TYPE THREADS FILE...\n"); return 2; }
+    if (argc < 4) { fprintf(stderr, "usage: gtcal decode NAME FILE... | gtcal tap LAYERS SEQ THREADS IDS FILE... | gtcal tap-res LAYER THREADS IDS FROM FILE... | gtcal table TYPE THREADS FILE...\n"); return 2; }
     out = stdout;
     setvbuf(out, NULL, _IOFBF, 1 << 22);
     if (!strcmp(argv[1], "table")) return table(argc, argv);
+    if (!strcmp(argv[1], "tap-res") && argc >= 7) return tap_res(argc, argv, 0);
+#ifdef DF_CUDA
+    if (!strcmp(argv[1], "tap-res-card") && argc >= 8) return tap_res(argc, argv, 1);
+#endif
     if (!strcmp(argv[1], "decode")) {
         df_gguf *g = NULL;
         for (int i = 3; i < argc; i++) if (!(g = df_gguf_open(g, argv[i], err, sizeof err))) { fprintf(stderr, "refused: %s\n", err); return 3; }
