@@ -13,6 +13,11 @@
  *            without it. With --check the CPU generates the same positions plainly (df_generate)
  * --oracle FILE  with --mtp: drafts from FILE (the greedy tokens after the prompt), every fifth one
  *            wrong on purpose, to test the commit and rollback of a trunk pass
+ * --pick-card the generated tokens are picked on the card (df_card_step_id, df_card_generate_ids):
+ *            4 bytes a token come back, not the logits, so the generated positions have no logits
+ *            digest. Every run prints "ids digest" (SHA-256 of the picks from the last prompt
+ *            position on, int32 little-endian), which a run without this flag must equal; with --mtp no
+ *            draft digest (drafts have no logits here). CUDA only; not with --check, --logits or --seqs
  * --prefill  feed the prompt layer by layer (df_card_prefill), up to --batch positions in a pass
  *            (64 by default, up to 1536 for --last with packed edition 2).
  *            The same bytes for any batch.
@@ -77,6 +82,16 @@ static uint8_t chain[64];
 static int n_tok, *stops, n_stops, bad_pos = -1, picked;
 static int32_t *oracle; static int n_oracle;
 static double cb_s;     /* --mtp: time inside pick and draft (digests, argmax and printing on the host), which the generation's time holds */
+/* --pick-card with --mtp: the card's pick at each fed position */
+static int pick_id(void *user, int pos, int32_t id) {
+    (void)user;
+    double t = now();
+    top[pos] = id; picked = pos + 1;
+    printf("pos %d token %d -> argmax %d (card)\n", pos, (int)top[pos - 1], (int)id);
+    cb_s += now() - t;
+    for (int j = 0; j < n_stops; j++) if (id == stops[j]) return 1;
+    return 0;
+}
 static void on_logits(void *user, int pos, const float *lg);
 static int pick_body(int pos, const float *lg);
 static int pick(void *user, int pos, const float *lg) {
@@ -107,8 +122,10 @@ static int32_t draft(void *user, int pos, int32_t pick, const float *lg) {
     (void)user;
     int i = pos - n_tok;
     double t = now();
-    df_sha256(lg, (size_t)n_vocab * 4, dchain + 32);
-    df_sha256(dchain, 64, dchain);
+    if (lg) {       /* --pick-card: the card's picks, no logits */
+        df_sha256(lg, (size_t)n_vocab * 4, dchain + 32);
+        df_sha256(dchain, 64, dchain);
+    }
     cb_s += now() - t;
     if (!oracle || i < 0 || i >= n_oracle) return pick;
     return pos % 5 == 0 ? (oracle[i] + 1) % n_vocab : oracle[i];
@@ -127,7 +144,7 @@ int main(int argc, char **argv) {
     int threads = 1, n_ctx = 0, last = 0, greedy = 0, np = 0, grid = 0, profile = 0, kernels = 0;
     int graph = DF_CARD_GRAPH, block = DF_CARD_BLOCK, block_wide = DF_CARD_WIDE, block_deep = DF_CARD_DEEP;
     int f32_down = DF_CARD_F32_DOWN, par = DF_CARD_PAR, fuse = DF_CARD_FUSE;
-    int place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1, seqs = 0;
+    int place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1, seqs = 0, pickc = 0;
     for (int i = 1; i < argc; i++) {
         if ((!strcmp(argv[i], "--ptx") || !strcmp(argv[i], "--metal")) && i + 1 < argc) ptx = argv[++i];
         else if (!strcmp(argv[i], "--threads") && i + 1 < argc) threads = atoi(argv[++i]);
@@ -158,6 +175,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--regs") && i + 1 < argc) { if (df_card_regs(atoi(argv[++i]))) { fprintf(stderr, "refused: --regs takes 0 to 255\n"); return 2; } }
         else if (!strcmp(argv[i], "--step-first") && i + 1 < argc) first = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--mtp") && i + 1 < argc) mtp = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--pick-card")) pickc = 1;
         else if (!strcmp(argv[i], "--oracle") && i + 1 < argc) {
             FILE *of = fopen(argv[++i], "r");
             long ov;
@@ -172,6 +190,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid] [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph] [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par] [--fuse N] [--prefill] [--batch N] [--tensor 0|1] [--step-first K] [--mtp D [--oracle FILE]] MODEL.gguf [MORE.gguf]\n");
         return 2;
     }
+    if (pickc && (check || lout || seqs)) { fprintf(stderr, "refused: --pick-card takes none of --check, --logits, --seqs\n"); return 2; }
+#ifdef DF_METAL
+    if (pickc) { fprintf(stderr, "refused: --pick-card is not on Metal yet\n"); return 2; }
+#endif
     const df_kernels *K = NULL;
     if (check) {
         if (!strcmp(check, "ref")) K = &df_ref;
@@ -292,6 +314,18 @@ int main(int argc, char **argv) {
             if (df_card_prefill(c, tok + first, n_tok - first, last ? n_tok - 1 - first : 0, on_logits, NULL)) { fprintf(stderr, "refused: prefill of %d tokens\n", n_tok - first); return 3; }
             pre_s = now() - t0;
         }
+        if (pickc && i >= n_tok) {     /* the card picks */
+#ifndef DF_METAL
+            int32_t id = 0;
+            t0 = now();
+            if (df_card_step_id(c, t, &id)) { fprintf(stderr, "refused: step %d (token %d)\n", i, (int)t); return 3; }
+            card_s += now() - t0; stepped++;
+            next = top[i] = id;
+            printf("pos %d token %d -> argmax %d (card)\n", i, (int)t, (int)id);
+            for (int j = 0; j < n_stop; j++) if (next == stop[j]) total = i + 1;
+#endif
+            continue;
+        }
         if (i < first || i >= n_tok) {
             t0 = now();
             if (df_card_step(c, t, want ? lg : NULL)) { fprintf(stderr, "refused: step %d (token %d)\n", i, (int)t); return 3; }
@@ -328,13 +362,18 @@ int main(int argc, char **argv) {
         df_card_draft(c, draft, NULL);
         if (oracle) printf("ORACLE DRAFTS: a test of commit and rollback\n");
         t0 = now();
-        if (df_card_generate(c, next, total - n_tok, mtp, pick, NULL, &nx, &ms)) { fprintf(stderr, "refused: generation with --mtp %d\n", mtp); return 3; }
+#ifndef DF_METAL
+        if (pickc ? df_card_generate_ids(c, next, total - n_tok, mtp, pick_id, NULL, &nx, &ms) :
+#else
+        if (
+#endif
+                    df_card_generate(c, next, total - n_tok, mtp, pick, NULL, &nx, &ms)) { fprintf(stderr, "refused: generation with --mtp %d\n", mtp); return 3; }
         const double gen_s = now() - t0;
         card_s += gen_s;
         printf("mtp %d: %ld trunk passes, %ld drafts, %ld accepted\n", mtp, ms.passes, ms.drafted, ms.accepted);
         printf("mtp %d: %d tokens in %.3f s, of it %.3f s in this harness's digests, argmax and printing on the host: %.2f tok/s without them\n",
                mtp, picked - n_tok, gen_s, cb_s, gen_s > cb_s ? (picked - n_tok) / (gen_s - cb_s) : 0.0);
-        if (ms.drafted) { df_hex(dchain, 32, hex); printf("draft digest %s\n", hex); }
+        if (ms.drafted && !pickc) { df_hex(dchain, 32, hex); printf("draft digest %s\n", hex); }
         total = picked;
         stepped += total - n_tok;
         if (cpu) {
@@ -354,8 +393,16 @@ int main(int argc, char **argv) {
         printf("prompt digest %s\n", hex);
     }
     df_hex(chain, 32, hex);
-    if (!seqs) printf("logits digest %s\n", hex);
-    else printf("%d texts\n", n_seq);
+    if (seqs) printf("%d texts\n", n_seq);
+    else if (!pickc || total <= n_tok) printf("logits digest %s\n", hex);
+    if (!seqs && total > n_tok) {       /* the picks from the last prompt position on */
+        uint8_t *ib = (uint8_t *)malloc(4 * (size_t)(total - n_tok + 1));
+        if (!ib) { fprintf(stderr, "refused: host memory\n"); return 3; }
+        for (int i = n_tok - 1; i < total; i++) for (int k = 0; k < 4; k++) ib[4 * (size_t)(i - n_tok + 1) + (size_t)k] = (uint8_t)((uint32_t)top[i] >> (8 * k));
+        df_sha256(ib, 4 * (size_t)(total - n_tok + 1), d);
+        free(ib);
+        df_hex(d, 32, hex); printf("ids digest %s (%d picks)\n", hex, total - n_tok + 1);
+    }
     if (grid) {
         df_hex(state, 32, hex); printf("state digest %s (%d positions x %d layers)\n", hex, total, n_layer);
         df_merkle_root(cells, (size_t)total * (size_t)n_layer, d);

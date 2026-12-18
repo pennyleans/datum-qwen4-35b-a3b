@@ -66,6 +66,9 @@ int df_card_graph(df_card *c, int on);
 
 /* One token, as df_step. Nonzero on refusal. */
 int df_card_step(df_card *c, int32_t token, float *logits);
+/* One token, and the card picks the next (L-7: the largest logit, the lower id on a tie) into *next:
+   4 bytes come back in place of the logits. The same bytes on the card as df_card_step. */
+int df_card_step_id(df_card *c, int32_t token, int32_t *next);
 /* T tokens, as df_prefill: layer by layer, up to the set number of positions in a pass. The bytes
  * are those of T calls of df_card_step. fn, if not NULL, receives the logits of each fed position
  * from index `from` on, in ascending order. Nonzero on refusal. */
@@ -75,8 +78,13 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
    --last). Nonzero when the model has no MTP block or the arguments are refused. */
 int df_card_mtp(df_card *c, int on);
 int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st);
+/* df_card_generate with the picks made on the card: fn receives each fed position's greedy token in
+   place of its logits (nonzero: stop after it), and only tokens come back from the card. The same
+   tokens, drafts and card bytes as df_card_generate. */
+typedef int (*df_id_fn)(void *user, int pos, int32_t id);
+int df_card_generate_ids(df_card *c, int32_t y0, int n, int D, df_id_fn fn, void *user, int32_t *next, df_mtp_stats *st);
 #ifndef DF_INFERENCE
-void df_card_draft(df_card *c, df_draft_fn fn, void *user);    /* a test: fn may replace each draft (df_ctx_draft) */
+void df_card_draft(df_card *c, df_draft_fn fn, void *user);    /* a test: fn may replace each draft (df_ctx_draft); NULL logits under df_card_generate_ids */
 #endif
 /* A fresh context on the same weights: position 0, the recurrent state zero (the caches hold nothing a
    later position reads before writing it). */

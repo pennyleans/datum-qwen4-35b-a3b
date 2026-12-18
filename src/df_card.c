@@ -133,7 +133,7 @@ struct df_card {
     uint8_t sha80[32];          /* SHA-256 of the tensor-core PTX */
 #endif
     int graph, gmode;           /* this step: 0 launches queued, 1 recorded into a graph, 2 replayed from one */
-    graph_slot gexec[2 * GTIERS];    /* with or without the head, by tier of kept cells or of visible pools */
+    graph_slot gexec[3 * GTIERS];    /* without the head, with it, with it and the pick on the card; by tier of kept cells or of visible pools */
     cu_ptr step;                /* the step integers on the card (DF_ST_*) */
     void *gr;
     void *gdep[8], *gbase[8], *gnew[8];            /* recording: what the next launch waits for; inside a group of launches that
@@ -157,6 +157,8 @@ struct df_card {
     cu_ptr mtp_hnorm, mtp_enorm, mtp_head_norm;
     stage_t mtp_eh, mtp_down, mtp_up;
     void *f_copy, *f_mtp_pair;
+    void *f_am_part, *f_am_pick;    /* L-7 on the card (pick_on_card) */
+    cu_ptr am, am_tok;          /* their candidates [DF_MTP_MAX + 1][DF_AM_W][2] and picks [DF_MTP_MAX + 1] */
 #ifndef DF_INFERENCE
     df_draft_fn draft; void *draft_user;
     df_ffn_tap_fn ffn_tap; void *ffn_tap_user;     /* converter taps (df_card_ffn_tap) */
@@ -762,6 +764,8 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     c->f_gdn_hist_b = kget(c, "k_gdn_hist_b", &BXW, 0).f;
     c->f_mvf_b = kget(c, "k_mvf_b", &BXW, 0).f;
     if (m->mtp) { c->f_copy = kget(c, "k_copy", &BXW, 0).f; c->f_mtp_pair = kget(c, "k_mtp_pair_b", &BXW, 0).f; }
+    c->f_am_part = kget(c, "k_am_part", &BXW, 0).f; c->f_am_pick = kget(c, "k_am_pick", &BXW, 0).f;
+    c->am = floats(c, 2 * (size_t)DF_AM_W * (DF_MTP_MAX + 1)); c->am_tok = floats(c, DF_MTP_MAX + 1);
     c->f_ffn_cnt = kget_m(c, "k_ffn_cnt"); c->f_ffn_grp = kget_m(c, "k_ffn_grp");
     c->f_ffx = kget_m(c, "k_ffx"); c->f_ffd = kget_m(c, "k_ffd");
 #ifdef DF_PACKED_EXPERT
@@ -1423,9 +1427,24 @@ static void mtp_block(df_card *c, int i0, int back, int keep) {
     { void *f[] = {&c->G}; kick(c, c->k_finite, (size_t)hcd, f, 1); }
 }
 
-int df_card_step(df_card *c, int32_t token, float *logits) {
+/* L-7 on the card: the greedy tokens of the logits of the n slots from slot 0 (am_tok[0 .. n - 1]);
+   a value that is not finite sets the flag (L-1). */
+static void pick_on_card(df_card *c, int n) {
+    cu_ptr lg = c->g.logits, am = c->am, tok = c->am_tok, flag = c->g.flag;
+    int V = c->m->n_vocab;
+    uint64_t stride = c->last_only ? 0 : (uint64_t)c->slab;
+    void *a[] = {&lg, &V, &stride, &am, &flag, &n}, *b[] = {&am, &n, &tok};
+    DIAG(c->tag = "pick");
+    fire(c, c->f_am_part, (size_t)DF_AM_W * 32 * (size_t)n, BXW, a);
+    DIAG(c->tag = "pick");
+    fire(c, c->f_am_pick, (size_t)32 * (size_t)n, BXW, b);
+}
+
+/* A step; logits: out, the head's logits (NULL: none); next: out, the greedy token the card picks
+   from them (NULL: none; then only 4 bytes come back). */
+static int step_core(df_card *c, int32_t token, float *logits, int32_t *next) {
     const df_model *m = c->m; const df_dev *g = &c->g;
-    int E = m->n_embd, hcd = m->hc * E, p = c->pos, flag = 0;
+    int E = m->n_embd, hcd = m->hc * E, p = c->pos, flag = 0, mode = next ? 2 : logits != NULL;
     if (c->bad || token < 0 || token >= m->n_vocab || p >= c->n_ctx) return c->bad = 1;
     DIAG(if (c->profile) c->t_last = now());
     c->tok[p] = token;
@@ -1448,7 +1467,7 @@ int df_card_step(df_card *c, int32_t token, float *logits) {
         if (selects(m, p)) t = 4 + pool_tier(pools_of(m, p));
         else while (t < 3 && (256 << t) < p + 1) t++;
         if (t < GTIERS) {
-            slot = &c->gexec[2 * t + (logits != NULL)];
+            slot = &c->gexec[3 * t + mode];
             c->gmode = slot->exec ? 2 : 1;
             if (c->gmode == 1) { c->gr = graph_new(); c->n_gdep = 0; c->par = 0; }
         }
@@ -1459,7 +1478,8 @@ int df_card_step(df_card *c, int32_t token, float *logits) {
 
     if (c->gmode != 2) {
         layers(c);
-        if (logits) head(c);
+        if (mode) head(c);
+        if (next) pick_on_card(c, 1);
         if (m->mtp) copy(c, c->mh, g->res, (size_t)hcd);
         void *a[] = {&c->G};
         kick(c, c->k_finite, (size_t)hcd, a, 1);
@@ -1481,10 +1501,13 @@ int df_card_step(df_card *c, int32_t token, float *logits) {
     dtoh(&flag, g->flag, 4);
     if (flag) return c->bad = 1;
     if (logits) { dtoh(logits, g->logits, 4 * (size_t)m->n_vocab); if (df_nonfinite(logits, (size_t)m->n_vocab)) return c->bad = 1; }   /* L-1: the head's own weights */
+    if (next) dtoh(next, c->am_tok, 4);
     mark(c, P_IO);
     c->pos++; DIAG(c->steps++);
     return 0;
 }
+int df_card_step(df_card *c, int32_t token, float *logits) { return step_core(c, token, logits, NULL); }
+int df_card_step_id(df_card *c, int32_t token, int32_t *next) { return next ? step_core(c, token, NULL, next) : (c->bad = 1); }
 
 /* ---- prefill ---- */
 
@@ -1691,25 +1714,44 @@ static int flagged(df_card *c) {
    picks is kept, and the state goes back to the snapshot after it. Last, the block's caches at the
    kept indices p .. p + a - 1, and mh = the trunk's streams at p + a. Cells the drafts wrote past
    those are written again before anything reads them, as in the CPU pass. */
-int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
+/* The tokens the card picked for slots 0 .. n - 1 (pick_on_card), once its launches are done; nonzero
+   on the flag. */
+static int picks(df_card *c, int n, int32_t *out) {
+    if (flagged(c)) return 1;
+    dtoh(out, c->am_tok, 4 * (size_t)n);
+    for (int b = 0; b < n; b++) if (out[b] < 0 || out[b] >= c->m->n_vocab) return 1;
+    return 0;
+}
+/* df_card_generate (fn, logits to the host) and df_card_generate_ids (idf, the tokens the card picks). */
+static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_fn idf, void *user, int32_t *next, df_mtp_stats *st) {
     const df_model *m = c->m; const df_dev *g = &c->g;
-    int E = m->n_embd, hcd = m->hc * E, V = m->n_vocab, nw = hcd + E + 128 + DF_ST_N, done = 0;
+    int E = m->n_embd, hcd = m->hc * E, V = m->n_vocab, nw = hcd + E + 128 + DF_ST_N, done = 0, ids = idf != NULL;
     if (c->bad || n < 0 || D < 0 || D > DF_MTP_MAX || y0 < 0 || y0 >= V || c->pos + n > c->n_ctx) return c->bad = 1;
     if (D > 0 && (!c->mtp_on || c->last_only || c->n_slot < D + 1)) return c->bad = 1;
-    float *lg = (float *)xalloc((size_t)(D + 1) * (size_t)V, sizeof(float));
-    int32_t y = y0, tok[DF_MTP_MAX + 1];
+    float *lg = ids ? NULL : (float *)xalloc((size_t)(D + 1) * (size_t)V, sizeof(float));
+    int32_t y = y0, tok[DF_MTP_MAX + 1], vt[DF_MTP_MAX + 1];    /* vt: the trunk's picks at p .. p + Dc */
     for (int fed = 0; fed < n && !done && !c->bad;) {
         int p = c->pos, Dc = n - fed - 1 < D ? n - fed - 1 : D, a = 0;
         if (p == 0 || pass_size(m, p, Dc + 1) < Dc + 1) Dc = 0;     /* no trunk state yet to seed a draft */
         tok[0] = y;
         if (!Dc) {
-            if (df_card_step(c, y, lg)) break;
+            if (ids ? step_core(c, y, NULL, vt) : df_card_step(c, y, lg)) break;
+            if (!ids) vt[0] = argmax(lg, V);
         } else {
             c->nb = 0; c->so = 0; c->gmode = 0;
             for (int d = 1; d <= Dc; d++) {
                 if (mtp_in(c, p + d - 2, tok + d - 1)) { c->bad = 1; break; }
                 mtp_block(c, p + d - 2, d == 1, -1);
                 head_with(c, c->mtp_head_norm, c->mtp_down, c->mtp_up);
+                if (ids) {
+                    pick_on_card(c, 1);
+                    if (picks(c, 1, tok + d)) { c->bad = 1; break; }
+#ifndef DF_INFERENCE
+                    if (c->draft) tok[d] = c->draft(c->draft_user, p + d, tok[d], NULL);
+                    if (tok[d] < 0 || tok[d] >= V) { c->bad = 1; break; }
+#endif
+                    continue;
+                }
                 if (flagged(c) || logits_of(c, 0, lg)) { c->bad = 1; break; }
                 tok[d] = argmax(lg, V);
 #ifndef DF_INFERENCE
@@ -1732,13 +1774,19 @@ int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *
             kick(c, c->k_finite, (size_t)hcd, f, 1);
             head(c);
             c->nb = 0;
-            if (flagged(c)) { c->bad = 1; break; }
-            for (int t = 0; t < T && !bad; t++) bad = logits_of(c, t, lg + (size_t)t * (size_t)V);
-            if (bad) { c->bad = 1; break; }
-            while (a < Dc && tok[a + 1] == argmax(lg + (size_t)a * (size_t)V, V)) a++;
+            if (ids) {
+                pick_on_card(c, T);
+                if (picks(c, T, vt)) { c->bad = 1; break; }
+            } else {
+                if (flagged(c)) { c->bad = 1; break; }
+                for (int t = 0; t < T && !bad; t++) bad = logits_of(c, t, lg + (size_t)t * (size_t)V);
+                if (bad) { c->bad = 1; break; }
+                for (int t = 0; t < T; t++) vt[t] = argmax(lg + (size_t)t * (size_t)V, V);
+            }
+            while (a < Dc && tok[a + 1] == vt[a]) a++;
         }
         for (int t = 0; t <= a; t++)
-            if (fn && fn(user, p + t, lg + (size_t)t * (size_t)V)) { a = t; done = 1; break; }
+            if (ids ? idf(user, p + t, vt[t]) : fn && fn(user, p + t, lg + (size_t)t * (size_t)V)) { a = t; done = 1; break; }
         if (Dc) {
             if (a < Dc && c->rec_n) restore(c, a);
             if (a > 0) {
@@ -1750,7 +1798,7 @@ int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *
             if (flagged(c)) { c->bad = 1; break; }
             c->pos = p + a + 1;
         }
-        y = argmax(lg + (size_t)a * (size_t)V, V);
+        y = vt[a];
         fed += a + 1;
         if (st) { st->passes++; st->drafted += Dc; st->accepted += a; }
     }
@@ -1758,6 +1806,12 @@ int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *
     if (next) *next = y;
     free(lg);
     return c->bad;
+}
+int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
+    return gen_core(c, y0, n, D, fn, NULL, user, next, st);
+}
+int df_card_generate_ids(df_card *c, int32_t y0, int n, int D, df_id_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
+    return fn ? gen_core(c, y0, n, D, NULL, fn, user, next, st) : (c->bad = 1);
 }
 
 #ifndef DF_INFERENCE
