@@ -587,6 +587,8 @@ static int opt_fuse;
 static int opt_last;
 static int opt_slots = 1;
 static int opt_tensor = 0;
+#define DF_TT_COLS 64      /* columns of a tile (df_metal.metal TT_COLS) */
+#define DF_TT_THREADS 256  /* threads of a tile threadgroup (TT_THREADS) */
 static int opt_tile = -1;   /* v0.3.2 tiled pass products, DF_TILE bits (default 15): 1 dense stages, 2 experts, 4 hyper-connection up, 8 attention output */
 
 static id<MTLLibrary> fwd_mod;
@@ -1220,15 +1222,15 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         if (opt_tile && c->n_slot > 1) {
             static const char *const mvt[4] = {"k_mvt1", "k_mvt2", "k_mvt4", "k_mvt8"};
             int ok = 1;
-            for (int i = 0; i < 4; i++) { c->f_mvt[i] = kget(c, mvt[i], &BXW, 0).f; ok &= fits(c->f_mvt[i], 128); }
+            for (int i = 0; i < 4; i++) { c->f_mvt[i] = kget(c, mvt[i], &BXW, 0).f; ok &= fits(c->f_mvt[i], DF_TT_THREADS); }
             c->f_ffx_t = kget(c, "k_ffx_t2", &BXW, 0).f; c->f_ffd_t = kget(c, "k_ffd_t1", &BXW, 0).f;
-            ok &= fits(c->f_ffx_t, 128) && fits(c->f_ffd_t, 128);
+            ok &= fits(c->f_ffx_t, DF_TT_THREADS) && fits(c->f_ffd_t, DF_TT_THREADS);
             c->f_ffn_cnt_t = kget(c, "k_ffn_cnt_t", &BXW, 0).f; c->f_ffn_grp_t = kget(c, "k_ffn_grp_t", &BXW, 0).f;
             c->f_ffn_mix_t = kget(c, "k_ffn_mix_t", &BXW, 0).f;
             c->f_up_mix_t = kget(c, "k_up_mix_t", &BXW, 0).f; c->f_res_t = kget(c, "k_res_t", &BXW, 0).f;
             c->tile = ok ? opt_tile : 0;
             if (ok && U > 0) {
-                size_t groups = ((size_t)c->n_slot * (size_t)U + 31) / 32 + (size_t)m->n_expert;
+                size_t groups = ((size_t)c->n_slot * (size_t)U + DF_TT_COLS - 1) / DF_TT_COLS + (size_t)m->n_expert;
                 c->cnt = room(c, 4 * 33 * (size_t)m->n_expert); c->perm = room(c, 4 * (size_t)c->n_slot * (size_t)U);
                 c->grp = room(c, 12 * groups);
             }
@@ -1377,10 +1379,10 @@ static void codes(df_card *c, stage_t s) {
 /* A pass: the stage's coded jobs through the tile kernel (32 rows by 32 slots a threadgroup), its
    binary32 rows through k_mvf_b over every job's tiles (it leaves the coded ones). */
 static void mv_tiled(df_card *c, stage_t s, cu_ptr jobs, cu_ptr pp) {
-    int nct = (c->nb + 31) / 32, k = s.jm <= 1 ? 0 : s.jm == 2 ? 1 : s.jm == 4 ? 2 : 3;
+    int nct = (c->nb + DF_TT_COLS - 1) / DF_TT_COLS, k = s.jm <= 1 ? 0 : s.jm == 2 ? 1 : s.jm == 4 ? 2 : 3;
     void *a[] = {&jobs, &s.n, &pp, &c->nb, &c->slab};
     DIAG(c->tag = s.tag);
-    fire(c, c->f_mvt[k], (size_t)s.rtiles * (size_t)nct * 128, 128, a);
+    fire(c, c->f_mvt[k], (size_t)s.rtiles * (size_t)nct * DF_TT_THREADS, DF_TT_THREADS, a);
     if (s.riders) { void *f[] = {&jobs, &s.n, &pp}; kick_f(c, s.atiles, f); }
 }
 
@@ -1599,7 +1601,7 @@ static void ffn(df_card *c, clayer *L, int il) {
     const int per_warp = c->nb ? 8 : 1;
     kick(c, c->k_route, (size_t)((g->n_expert + per_warp - 1) / per_warp) * 32, r, 3);
     if (c->nb && (c->tile & 2) && L->ffn_t) {     /* a pass: the (position, pick) pairs expert by expert, a tile of an expert's rows for up to 32 of them */
-        int gmax = (c->nb * g->n_used + 31) / 32 + g->n_expert;
+        int gmax = (c->nb * g->n_used + DF_TT_COLS - 1) / DF_TT_COLS + g->n_expert;
         cu_ptr xj = at(c, L->ffn_exp.jobs);
         void *n1[] = {&G, &c->cnt, &c->nb, &c->slab};
         void *n2[] = {&G, &c->cnt, &c->perm, &c->grp, &c->nb, &c->slab, &gmax};
@@ -1612,11 +1614,11 @@ static void ffn(df_card *c, clayer *L, int il) {
         if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), g->E);
         codes(c, L->ffn_exp);
         DIAG(c->tag = L->ffn_exp.tag);
-        fire(c, c->f_ffx_t, (size_t)gmax * (size_t)((g->F + 31) / 32) * 128, 128, x);
+        fire(c, c->f_ffx_t, (size_t)gmax * (size_t)((g->F + 31) / 32) * DF_TT_THREADS, DF_TT_THREADS, x);
         if (L->rot_mid) fwht(c, at(c, g->g), at(c, g->g), g->n_used * g->F);
         codes(c, L->ffn_down);
         DIAG(c->tag = L->ffn_down.tag);
-        fire(c, c->f_ffd_t, (size_t)gmax * (size_t)((g->E + 31) / 32) * 128, 128, d);
+        fire(c, c->f_ffd_t, (size_t)gmax * (size_t)((g->E + 31) / 32) * DF_TT_THREADS, DF_TT_THREADS, d);
         mv_only(c, L->ffn_shd, 0);
         DIAG(c->tag = "ffn_mix");
         fire(c, c->f_ffn_mix_t, (size_t)c->nb * (size_t)g->E, BXW, mx);
