@@ -1,9 +1,10 @@
 /* Text to token ids and back.
- * usage: tok MODEL.gguf encode [--special] [--add]   text on stdin, ids on stdout
+ * usage: tok MODEL.gguf encode [--special|--data] [--add]   text on stdin, ids on stdout
  *        tok MODEL.gguf decode [--special]           ids on stdin, text on stdout
  *        tok MODEL.gguf cases FILE ADD SPECIAL       one line of ids per case (ADD, SPECIAL: 0 or 1)
  *        tok MODEL.gguf pieces SPECIAL               one line per token: its bytes in hex
  * --special  encode: control tokens written in the text become their ids; decode: control tokens print
+ * --data     encode: no added token is matched (text like <think> stays bytes), as chat data is encoded
  * --add      put the begin and end tokens the model file asks for
  * A case file holds records: 32-bit little-endian length, then that many bytes.
  * The cases and pieces forms print what the stock harness prints (tools/stock_tok.cpp), so cmp compares them. */
@@ -30,7 +31,7 @@ static char *slurp(FILE *f, size_t *n) {
 
 int main(int argc, char **argv) {
     char err[256];
-    if (argc < 3) { fprintf(stderr, "usage: tok MODEL.gguf encode|decode [--special] [--add] | cases FILE ADD SPECIAL | pieces SPECIAL\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: tok MODEL.gguf encode|decode [--special] [--data] [--add] | cases FILE ADD SPECIAL | pieces SPECIAL\n"); return 2; }
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY); _setmode(_fileno(stdout), _O_BINARY);
 #endif
@@ -38,7 +39,7 @@ int main(int argc, char **argv) {
     if (!t) { fprintf(stderr, "%s\n", err); return 3; }
     const char *verb = argv[2];
     int special = 0, add = 0, rc = 0, cap = 1 << 16;
-    for (int i = 3; i < argc; i++) { if (!strcmp(argv[i], "--special")) special = 1; else if (!strcmp(argv[i], "--add")) add = 1; }
+    for (int i = 3; i < argc; i++) { if (!strcmp(argv[i], "--special")) special = DF_TOK_SPECIAL; else if (!strcmp(argv[i], "--data")) special = DF_TOK_DATA; else if (!strcmp(argv[i], "--add")) add = 1; }
     char *b = (char *)malloc((size_t)cap);
     if (!b) return 4;
     if (!strcmp(verb, "encode")) {

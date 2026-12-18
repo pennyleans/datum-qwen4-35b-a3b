@@ -83,6 +83,19 @@ void df_metal_exp_bits(uint32_t base, int n, float *y);
 void df_act32_quant(const float *x, df_act32 *a);
 int df_int_covers(int type, int n_in);     /* the rows of this coded type are whole blocks */
 void df_topk(const float *x, int n, int k, int32_t *idx);
+/* L-7 sampling (edition 3.2, draft). temp 0 (or top_k 1) is the argmax. Else the top_k largest logits in L-7
+   order, w = floor(exp((l - l_max) / temp) * 2^24) with df_exp1, the shortest prefix of them whose weight
+   reaches top_p millionths of the whole, and one draw u = ((df_counter(seed, pos) >> 32) * kept) >> 32 from
+   it: the first id whose running weight passes u. pos is the position of the token drawn, so a draw does not
+   depend on how many tokens a pass feeds (MTP drafts keep the tokens of plain steps). */
+#define DF_TOP_K_MAX 256
+#define DF_TEMP_MAX 16000000    /* millionths: --temp at most 16 */
+typedef struct { uint64_t seed; float temp; int top_k; uint32_t top_p; } df_sampler;
+#define DF_SAMPLER_INIT {0, 0.0f, 20, 1000000}
+uint64_t df_counter(uint64_t seed, uint64_t i);
+int32_t df_sample(const df_sampler *s, const float *lg, int n, int64_t pos);
+/* --seed N, --temp D[.DDDDDD], --top-k K, --top-p D[.DDDDDD]: 1 taken, 0 not a sampler flag, -1 refused value */
+int df_sampler_flag(df_sampler *s, const char *flag, const char *value);
 float df_half_to_f32(uint16_t h);
 float df_exp1(float x);
 #define DF_STRIPES 32
