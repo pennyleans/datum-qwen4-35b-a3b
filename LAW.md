@@ -1,11 +1,11 @@
 # Datum arithmetic law
 
-Status: edition 3, 2026-12-17 (draft). Edition 1 (2026-12-10) kept binary32 activations in every product;
+Status: edition 3, 2026-12-18. Edition 1 (2026-12-10) kept binary32 activations in every product;
 edition 2 (2026-12-11) changed L-5 only: products against coded weights are exact integer sums. Edition 3
-adds storage and changes nothing before it: four balanced ternary block types (L-2b), an exact
-Walsh-Hadamard rotation at the routed experts and the n-gram rows of a file that uses them (L-5b), and
-their refusals (L-8b). A file without edition 3 tensors gives its edition 2 bytes, and every edition 2
-digest stands. An earlier draft named edition 3 was withdrawn on 2026-12-13, before any release.
+adds storage and changes nothing before it: five block types (L-2b; four balanced ternary, one of 4-bit
+codes), an exact Walsh-Hadamard rotation at the routed experts and the n-gram rows of a file that uses
+them (L-5b), and their refusals (L-8b). A file without edition 3 tensors gives its edition 2 bytes, and every
+edition 2 digest stands. An earlier draft named edition 3 was withdrawn on 2026-12-13, before any release.
 Edition 3.2 (draft, 2026-12-18) adds mods (L-9): files in front of a model that write experts
 into it at load or add experts to its choice. A set without a mod gives its edition 3 bytes. It also
 adds sampling to L-7; temperature 0 is the argmax, so every greedy digest stands.
@@ -37,7 +37,7 @@ Block decoders, per 256 weights:
 - Q4_K (144 bytes): `w = fma(d * sc, q, -(dmin * m))`. gguf-py rounds `d*sc*q` and `dmin*m`
   separately; the law fuses the last step. Bit-equal on the fixture; allowed gap 1 ulp.
 
-## L-2b Balanced ternary storage (edition 3)
+## L-2b Edition 3 block storage
 
 Five block types with private GGUF ids, for the routed expert banks and the n-gram table only. A weight is
 `(d * ls) * w`, two multiplies in that order (the form of IQ4_XS): `d` the block's binary16 scale widened
@@ -314,12 +314,12 @@ refuses splice mods until it has their kernels; Metal refuses every mod until ch
 
 | Check | Result |
 |---|---|
-| `src/m1gt.c`: H_64 on 1,024 vectors of 64 (subnormals, signed zeros, scales to 2^100), the four decoders on canonical blocks with edge scales, and the exact GT1_XS and GT2_XS products (64 rows of 2,048 against 64 vectors, one with a zero block); scalar and AVX2, gcc 13.3 at -O0 and -O2, clang 18 at -O3 | one digest per check, pinned as `fwht64`, `gt_decode`, `gt1_exact`, `gt2_exact` |
+| `src/m1gt.c`: H_64 on 1,024 vectors of 64 (subnormals, signed zeros, scales to 2^100), the four ternary decoders on canonical blocks with edge scales, and the exact GT1_XS and GT2_XS products (64 rows of 2,048 against 64 vectors, one with a zero block); scalar and AVX2, gcc 13.3 at -O0 and -O2, clang 18 at -O3 | one digest per check, pinned as `fwht64`, `gt_decode`, `gt1_exact`, `gt2_exact` |
 | Synthetic model with edition 3 experts (`fixtures/tiny_gt.gguf` in front of `tiny.gguf`, written by `tools/make_tiny_gt.py`: GT1_XS and GT2_XS banks, a merged gate and up, layers with only one rotated boundary and one with none, n-gram table GT1_E128), 300 positions, scalar and AVX2, 1 to 4 threads, token by token and layer by layer | one logits digest, `bb215928...743a86`; with the table as GT2_E128 (`tiny_gt_e2.gguf`), `092b9119...5f07d8`; as GT4_E128 (`tiny_gt_e4.gguf`), `9665ec4e...6b27f8` |
 | The same file with `routed_hadamard` or `engram_hadamard` false | other digests, so both rotations are on the path |
 | 15 byte patches: 12 of `tiny_gt.gguf` (`fixtures/tiny_gt.refuse`) and 3 of `tiny_gt_e4.gguf` (`fixtures/tiny_gt_e4.refuse`), one per refusal | each refused with its reason |
 | NEON as AArch64 code under qemu-user, gcc 13.3 at -O2: `src/m1gt.c`, and both synthetic models at 1 and 4 threads, token by token and layer by layer | the same digests (emulated arithmetic, so a check of the code, not of a chip) |
-| CUDA device kernels compiled for the CPU with the warp operations emulated (`-DDF_EMU`), `tiny_gt.gguf` in front of `tiny.gguf`, 300 positions x 8 layers, against scalar: token by token with `--fuse 0`, `5` and `7`, and layer by layer in passes of 7 and 33 positions | equal at every position and layer; logits digest `bb215928...743a86`, grid root `15b68175...1520a9`; with the GT2_E128 table, `092b9119...5f07d8`; with the GT4_E128 table, `9665ec4e...6b27f8` |
+| CUDA device kernels compiled for the CPU with the warp operations emulated (`-DDF_EMU`), `tiny_gt.gguf` in front of `tiny.gguf`, 300 positions x 8 layers, against scalar: token by token with `--fuse 0`, `5`, `8` and `13`, and layer by layer in passes of 7 and 33 positions on the tensor cores and of 33 without | equal at every position and layer; logits digest `bb215928...743a86`, grid root `15b68175...1520a9`; with the GT2_E128 table, `092b9119...5f07d8`; with the GT4_E128 table, `9665ec4e...6b27f8` |
 | The same emulation with the rotation of h before the routed down product left out | differs at position 0, layer 0 |
 | PTX law check on `ptx/df_fwd.ptx` with the GT decode and `k_fwht64` | every float instruction is on the list and carries `.rn` |
 | MTP synthetic model (`fixtures/tiny_mtp.gguf` in front of `tiny.gguf`, written by `tools/make_tiny_mtp.py`: layer 8 is the MTP block), 20 prompt ids and 40 greedy tokens: plain steps, and `df_generate` with D 1, 3 and 7, the block's own drafts and drafts that are the greedy tokens with every fifth one wrong, step and layer by layer, scalar and AVX2, 1 and 4 threads; NEON under qemu-user | one logits digest, `1b1e3edb...e72b875`; with forced drafts, D 3: 16 trunk passes for 40 tokens, D 7: 8 |
@@ -331,6 +331,7 @@ refuses splice mods until it has their kernels; Metal refuses every mod until ch
 | Metal on an Apple M4: `df_card_generate` on the MTP synthetic model with D 0, 1, 2, 3 and 7, the block's own drafts and the forced ones, in steps and in passes of 4 to 9 positions, `--fuse 0` and `7`, a stop token; and with the edition 3 trunk and an edition 3 MTP layer | the logits digest of plain steps and the grid root of plain steps; the drafts' logits equal the CPU's for every D and flag set; with the rollback left out, another digest |
 | Metal on an Apple M4 (24 GB): the real 35B file with its MTP block (`blk.40`, Q5_K experts, staged as a spillover layer), check prompt and 27 greedy steps: MTP off; `df_card_generate` with D 3; forced drafts with D 3 and 7 | logits digest `747fcc60...9282e9` in every run, with 12 to 14 drafts rejected and rolled back; draft digests equal the CPU's: `25b2a7c3...f9fe32`, `069d8b9d...728902`, `d553c406...bb123d` |
 | The CUDA emulation: converter records from `gtcal tap-card` (the card in passes of 7 or 32 positions, a fresh context per sequence of 32) against `gtcal tap` (CPU steps), 9 sequences of `fixtures/tiny.ids`: edition 2 layers 0, 3, 5; edition 3 layers 1, 2, 7; the MTP block alone | the same bytes |
+| Real release pair (`Qwen4-35B-A3B-GT1.gguf` `72538268...ea5f36` with `Qwen4-35B-A3B-GT1-engram.gguf_file` `c7810a76...54c34`), check prompt and 27 greedy steps (`check.sh` step 4): x86-64 AVX2 (24 threads) and RTX 3090 Ti CUDA on WSL, Apple M4 NEON and Apple M4 Metal on macOS (24 GB Mac mini), and with MTP drafts (D 3, 16 of 33 kept) on x86-64 CPU, Apple M4 NEON, RTX 3090 Ti CUDA and Apple M4 Metal | one logits digest in every run, `439cbeac...af63a44`, pinned as `gt_model_logits` |
 | Every edition 2 digest in `DIGESTS` | unchanged |
 
 ## Evidence for mods (edition 3.2, draft; `sh check.sh`, `sh run_m3.sh`)

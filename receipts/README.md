@@ -1,6 +1,8 @@
 # Receipts
 
-One file per run, as `check.sh`, `speed.sh`, `g0.sh` and `dg2.sh` wrote it (exact bytes); each receipt records its `source_commit`.
+One file per run, as `check.sh`, `speed.sh`, `speed_gt.sh`, `g0.sh`, `dg2.sh` and `tools/g3_modal.py` wrote it (exact bytes); each receipt records its `source_commit`. Commands name the neutral paths the runs used (`/x`, `/y`, `/tmp/x`, `/tmp/y`), not a user's folders.
+
+The r3 and `speed-gt-3090ti.json` receipts name the files by their build names, `Qwen4-35B-A3B-Datum-GT.gguf` and `Qwen4-35B-A3B-engram-GT4.gguf_file`: the same bytes as the release files `Qwen4-35B-A3B-GT1.gguf` (`72538268`) and `Qwen4-35B-A3B-GT1-engram.gguf_file` (`c7810a76`).
 
 | Receipt | System | Compiler | Path | Card |
 |---|---|---|---|---|
@@ -18,3 +20,4 @@ One file per run, as `check.sh`, `speed.sh`, `g0.sh` and `dg2.sh` wrote it (exac
 | `r3/heldout-bf16.json` | the same 49,128 held-out positions scored by the upstream BF16 checkpoint (`tools/heldout_bf16.py` at bd001c3, transformers 5.27.1, each sequence alone): BF16 0.9304, stock +0.0040, rebuilt Datum-GT +0.0334, with standard errors over positions and over sequences. A record for the Mods' fidelity target, not a law digest | | card | NVIDIA H200 |
 | `r3/grade-r3.json` · `r3/grade-stock-he-mbpp.json` · `r3/grade-stock-lcb.json` | G3: HumanEval+, MBPP+ and LiveCodeBench grades per task, rebuilt Datum-GT and stock, from `tools/g3_modal.py` | | | |
 | `speed-gt-3090ti.json` | speed, `speed_gt.sh`: the rebuilt Datum-GT against stock, this runtime on both, with the GT4_E128 table (WSL; stock loads over a Windows drive, so its runs vary) | | | NVIDIA GeForce RTX 3090 Ti |
+| `speed-gt-m4.json` | speed, `speed_gt.sh` on Metal: the rebuilt Datum-GT against stock, this runtime on both, with the GT4_E128 table, one round each; on 24 GB stock spills 11 expert layers and reads them from disk, the GT file spills none | Apple clang 21.0.0 | metal | Apple M4 |

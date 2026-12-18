@@ -1,5 +1,5 @@
 #!/bin/sh
-# Speed of Datum-GT against the stock file on one machine: this runtime runs both in turn, with one
+# Speed of the GT file (Qwen4-35B-A3B-GT1) against the stock file on one machine: this runtime runs both in turn, with one
 # command (fixtures/p1.ids, 4,566 tokens, --prefill --batch 1536 --last --greedy 255) and one n-gram table.
 # usage: sh speed_gt.sh M3 MODULE STOCK.gguf GT.gguf TABLE.gguf_file [ROUNDS]
 #   M3      this runtime's card driver, CUDA or Metal, built as check.sh builds it
@@ -29,13 +29,14 @@ sum() {
         awk 'length($1) == 64 && $1 ~ /^[0-9a-f]+$/ {print $1; ok=1} END {if (!ok) exit 1}'
 }
 pin() { awk -v k="$1" '$1 == k {print $2}' "$here/DIGESTS"; }
+same() { w=$(pin "$1"); [ -n "$w" ] && [ "$(sum "$2")" = "$w" ]; }   # file $2 has pin $1 (an empty pin never matches)
 case $module in *.metal) flag=--metal; key=metal_fwd ;; *) flag=--ptx; key=ptx_fwd ;; esac
 kern_sha=$(sum "$module")
-[ "$kern_sha" = "$(pin $key)" ] || { echo "FAIL: $module does not match $key in DIGESTS" >&2; exit 1; }
+same $key "$module" || { echo "FAIL: $module does not match $key in DIGESTS" >&2; exit 1; }
 echo "hashing $stock, $gt and $table (about 48 GB; minutes)"
 for f in "model_file $stock" "gt_model_file $gt" "gt_table_file $table"; do
     set -- $f
-    [ "$(sum "$2")" = "$(pin "$1")" ] || { echo "FAIL: $2 does not match $1 in DIGESTS" >&2; exit 1; }
+    same "$1" "$2" || { echo "FAIL: $2 does not match $1 in DIGESTS" >&2; exit 1; }
 done
 n_ids=$(wc -w < "$here/fixtures/p1.ids" | tr -d ' ')
 cmd() { echo "$m3 $flag $module --ids $here/fixtures/p1.ids --prefill --batch 1536 --last --greedy 255 $1 $table"; }

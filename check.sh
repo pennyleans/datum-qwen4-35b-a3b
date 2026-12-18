@@ -4,7 +4,8 @@
 #   2. the forward pass on the small synthetic model                   (needs tiny.gguf, see below),
 #      the same with edition 3 experts and n-gram table (fixtures/tiny_gt*.gguf), and the L-8b refusals
 #   3. the same on this machine's NVIDIA card, from the committed PTX  (when the driver library is present)
-#   4. the real model, when its two files are given: the tokenizer, the CPU, then the card
+#   4. the real model, when its two files are given: the tokenizer, the CPU, then the card; the stock pair
+#      (model_file, table_file) or the GT1 pair (gt_model_file, gt_table_file), each with its own logits pin
 # usage: sh check.sh [MODEL.gguf TABLE.gguf_file]
 # Environment: CC (compiler), OUT (work directory, default a temporary one), THREADS (default: all),
 #   TINY (another path for the small model fixtures/tiny.gguf; when neither exists tools/make_tiny.py writes it,
@@ -504,10 +505,13 @@ fi
 # ---- 4. real model ----
 model_sha=""; table_sha=""; model_logits=""; model_card=""; tok_ids=""; tok_bytes=""
 if [ $# -ge 2 ]; then
-    echo "hashing $1 and $2 (about 42 GB; minutes)"
-    model_sha=$(sum "$1"); table_sha=$(sum "$2")
-    if [ "$model_sha" != "$(pin model_file)" ] || [ "$table_sha" != "$(pin table_file)" ]; then
-        note FAIL "model files are not the pinned ones: $model_sha, $table_sha"
+    echo "hashing $1 and $2 (27 to 42 GB; minutes)"
+    model_sha=$(sum "$1"); table_sha=$(sum "$2"); want=""
+    if [ "$model_sha" = "$(pin model_file)" ] && [ "$table_sha" = "$(pin table_file)" ]; then want=model_logits
+    elif [ "$model_sha" = "$(pin gt_model_file)" ] && [ "$table_sha" = "$(pin gt_table_file)" ]; then want=gt_model_logits
+    fi
+    if [ -z "$want" ]; then
+        note FAIL "model files are not a pinned pair: $model_sha, $table_sha"
     else
         # text in: the ids of every case of fixtures/tok.cases (control tokens off, then on), and the bytes of every token
         build_tok
@@ -523,18 +527,18 @@ if [ $# -ge 2 ]; then
         [ "$ask_ids" = "$(cat "$here/fixtures/ask.ids")" ] && note PASS "chat layout: the pinned question gives the pinned $(wc -w < "$here/fixtures/ask.ids" | tr -d ' ') prompt ids" ||
             note FAIL "chat layout: ask.sh -p gave '$ask_ids'"
         model_logits=$("$out/m2" --backend $be --threads $threads --ids "$here/fixtures/model.ids" --greedy 27 "$1" "$2" | tee "$out/model-cpu.log" | awk '/^logits digest/ {print $3}')
-        if [ -z "$(pin model_logits)" ]; then note SKIP "real model on the CPU ($be): no pinned edition 2 digest yet; this run gave $model_logits"
-        elif [ "$model_logits" = "$(pin model_logits)" ]; then note PASS "real model on the CPU ($be): logits digest $model_logits"
-        else note FAIL "real model on the CPU gave $model_logits, pinned $(pin model_logits)"; fi
+        if [ -z "$(pin $want)" ]; then note SKIP "real model on the CPU ($be): no pinned edition 2 digest yet; this run gave $model_logits"
+        elif [ "$model_logits" = "$(pin $want)" ]; then note PASS "real model on the CPU ($be): logits digest $model_logits"
+        else note FAIL "real model on the CPU gave $model_logits, pinned $(pin $want)"; fi
         if [ "$card" = 1 ] && [ -n "$card_be" ]; then
             "$out/m3" $kern_arg "$kern_file" --ids "$here/fixtures/model.ids" --prefill --batch 33 --greedy 27 "$1" "$2" > "$out/model-card.log" 2>&1 ||
                 note FAIL "real model on the card failed (log: $out/model-card.log)"
             model_card=$(awk '/^logits digest/ {print $3}' "$out/model-card.log")
             [ -n "$device" ] || device=$(awk '/^device / {sub(/^device /, ""); sub(/, ptx .*/, ""); print; exit}' "$out/model-card.log" | tr -d '"\\')
-            if [ -n "$model_card" ] && [ "$model_card" = "$model_logits" ] && [ -z "$(pin model_logits)" ]; then
+            if [ -n "$model_card" ] && [ "$model_card" = "$model_logits" ] && [ -z "$(pin $want)" ]; then
                 note SKIP "real model on the card ($device): equal to this machine's CPU ($model_card), no pinned edition 2 digest yet; $(grep '^card time' "$out/model-card.log")"
-            elif [ -n "$model_card" ] && [ "$model_card" = "$(pin model_logits)" ]; then note PASS "real model on the card ($device): logits digest $model_card; $(grep '^card time' "$out/model-card.log")"
-            else tail -5 "$out/model-card.log"; note FAIL "real model on the card gave $model_card; the CPU gave $model_logits, pinned $(pin model_logits)"; fi
+            elif [ -n "$model_card" ] && [ "$model_card" = "$(pin $want)" ]; then note PASS "real model on the card ($device): logits digest $model_card; $(grep '^card time' "$out/model-card.log")"
+            else tail -5 "$out/model-card.log"; note FAIL "real model on the card gave $model_card; the CPU gave $model_logits, pinned $(pin $want)"; fi
         fi
     fi
 elif [ $# -eq 1 ]; then
