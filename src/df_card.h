@@ -63,6 +63,9 @@ int df_card_tensor(int on);
 /* A pass of fewer than n positions runs each position's step bodies (the _b twins), not the tensor
    cores (DF_CARD_MMA_MIN unless set: an MTP trunk pass of up to 8 rows; 1: every pass; same bytes either way). Any time. */
 int df_card_mma_min(int n);
+/* 1: the GT expert products read every row a warp holds before they add (more registers a thread,
+   more reads in flight; same bytes). Before df_card_new. */
+int df_card_gt_pair(int on);
 /* Record a step once per shape and replay it with one driver call. Traced and profiled
  * steps stay queued. Nonzero if graph entry points are unavailable. */
 int df_card_graph(df_card *c, int on);
