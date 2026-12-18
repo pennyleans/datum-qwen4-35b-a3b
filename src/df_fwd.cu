@@ -477,23 +477,52 @@ KERNEL k_act32_b(const df_job *jobs, int njobs, SLOT_ARGS) { SLOT_OPEN; act32_bo
    and s + 32; the stages of df_fwht64_f32 in its order (pairs 1, 2, 4, 8, 16 apart through the warp,
    then 32 apart in the lane), each a + b and a - b with a the lower element. y may be x: a lane
    writes its two elements after every read of the warp. */
-DEV void fwht64_body(int t, const float *x, float *y, int n) {
-    const int w = t >> 5, s = t & 31;
-    if (64 * w >= n) return;
-    const float *xb = x + 64 * w;
-    float v0 = xb[s], v1 = xb[s + 32];
+DEV void fwht64_pair(float *p0, float *p1, int s) {
+    float v0 = *p0, v1 = *p1;
     UNROLL_ALL for (int h = 1; h < 32; h <<= 1) {
         WALL(a0, v0); WALL(a1, v1);
         const float o0 = WAT(a0, v0, s ^ h), o1 = WAT(a1, v1, s ^ h);
         v0 = s & h ? o0 - v0 : v0 + o0;
         v1 = s & h ? o1 - v1 : v1 + o1;
     }
-    float *yb = y + 64 * w;
-    yb[s] = (v0 + v1) * 0.125f;
-    yb[s + 32] = (v0 - v1) * 0.125f;
+    *p0 = (v0 + v1) * 0.125f;
+    *p1 = (v0 - v1) * 0.125f;
 }
-KERNEL k_fwht64(const float *x, float *y, int n) { fwht64_body(tid(), x, y, n); }
-KERNEL k_fwht64_b(const float *x, float *y, int n, SLOT_ARGS) { SLOT_OPEN; fwht64_body(t, AT(const float *, x), AT(float *, y), n); }
+/* q (a step; 0: none): the codes of y as well, runs 2w and 2w + 1 from the values the lanes hold,
+   which are the values k_act32 would read back, so the next stage needs no launch for them. */
+DEV void fwht64_body(int t, const float *x, float *y, int n, u8 *q) {
+    const int w = t >> 5, s = t & 31;
+    if (64 * w >= n) return;
+    const float *xb = x + 64 * w;
+    float v0 = xb[s], v1 = xb[s + 32];
+    fwht64_pair(&v0, &v1, s);
+    float *yb = y + 64 * w;
+    yb[s] = v0;
+    yb[s + 32] = v1;
+    if (q) { act32_run(v0, q, n, 2 * w, s); act32_run(v1, q, n, 2 * w + 1, s); }
+}
+KERNEL k_fwht64(const float *x, float *y, int n, u8 *q) { fwht64_body(tid(), x, y, n, q); }
+KERNEL k_fwht64_b(const float *x, float *y, int n, u8 *q, SLOT_ARGS) { SLOT_OPEN; (void)q; fwht64_body(t, AT(const float *, x), AT(float *, y), n, 0); }
+/* A step's codes of a stage's inputs (as k_act32), a warp per 64 elements, the inputs of jobs below
+   nrot first turned in place as k_fwht64 turns them: the down products' codes and L-5b's turn of
+   the picked experts' gated vectors in one launch. Every input that has codes here holds a multiple
+   of 64 elements and starts at an even run (df_card.c checks). */
+DEV void act64_body(int t, const df_job *jobs, int njobs, int nrot) {
+    int w = 2 * (t >> 5), s = t & 31, j = 0;
+    while (j < njobs && (jobs[j].q0 < 0 || w >= jobs[j].q0 + jobs[j].n_in / 32)) j++;
+    if (j == njobs) return;
+    const df_job *b = jobs + j;
+    const int k = w - b->q0, n = b->n_in;
+    if (k < 0) return;
+    float *x = MF(b->x) + 32 * k;
+    float v0 = x[s], v1 = x[s + 32];
+    if (j < nrot) { fwht64_pair(&v0, &v1, s); x[s] = v0; x[s + 32] = v1; }
+    u8 *q = (u8 *)b->xq;
+    act32_run(v0, q, n, k, s);
+    act32_run(v1, q, n, k + 1, s);
+}
+KERNEL k_act64r(const df_job *jobs, int njobs, int nrot) { act64_body(tid(), jobs, njobs, nrot); }
+KERNEL k_act64r_b(const df_job *jobs, int njobs, int nrot, SLOT_ARGS) { SLOT_OPEN; act64_body(t, AT(const df_job *, jobs), njobs, nrot); }
 
 /* The decoded Q8_0 scales of a row: one binary32 per 32 weights. */
 DEV const float *scale_row(const df_job *b, dptr ws, u64 row) {

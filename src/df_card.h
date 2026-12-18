@@ -14,7 +14,7 @@ typedef struct df_card df_card;
 /* Shared command-line defaults for m3 and ask. */
 enum {
     DF_CARD_BLOCK = 64, DF_CARD_WIDE = 256, DF_CARD_DEEP = 256,
-    DF_CARD_F32_DOWN = 0, DF_CARD_PAR = 0, DF_CARD_FUSE = 5,
+    DF_CARD_F32_DOWN = 0, DF_CARD_PAR = 0, DF_CARD_FUSE = 13,
     DF_CARD_BATCH = 64, DF_CARD_GRAPH = 1
 };
 

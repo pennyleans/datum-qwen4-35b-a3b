@@ -29,7 +29,8 @@ static int opt_place = 1;
 static int opt_regs;        /* a measurement: a cap on the registers of the tensor-core module (df_card_regs) */
 #endif
 /* the experts' gate and up tensors go up place by place (iq4_hd in df_fwd.cu): what a pass's tile kernels read next lies next */
-static int opt_fuse;        /* in a step the kernel that writes a vector writes its L-5 codes too: 1 the mixer's norm, 2 its down product, 4 its up product */
+static int opt_fuse;        /* in a step the kernel that writes a vector writes its L-5 codes too: 1 the mixer's norm, 2 its down product, 4 its up product,
+                               8 the edition 3 turns (k_fwht64 codes H_64 cur; k_act64r turns the picked experts' vectors and codes the down inputs) */
 static int opt_last;
 static int opt_slots = 1;   /* positions a prefill pass can hold */
 static int opt_tensor = 1;  /* a prefill pass runs its coded products on the integer tensor cores (_m kernels) where the card has them */
@@ -139,7 +140,7 @@ struct df_card {
     int n_gdep, n_gbase, n_gnew, par;
     kern k_act32, k_mv, k_mv_q8, k_mv_qk, k_mv_q6, k_mv_iq4, k_mv_deep, k_mv_q8_deep, k_rms, k_out_res, k_out_res_q8, k_up_mix, k_up_mix_q6,
          k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route, k_ffn_out, k_ffn_out_qk8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
-         k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64;
+         k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64, k_act64r;
     cu_ptr xr;                  /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
     void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b;
     /* The recurrent state of every layer (GDN st and cs, the n-gram history ph) in one region, so a
@@ -744,7 +745,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     K(k_qsa_val, BXW);
 #endif
     K(k_ple_gate, BXW);
-    if (m->gt) K(k_fwht64, BXW);
+    if (m->gt) { K(k_fwht64, BXW); K(k_act64r, BXW); }
 #undef K
 #undef KM
     c->k_ple_conv = kget(c, "k_ple_conv", &BXW, 1);
@@ -1143,13 +1144,34 @@ static void pack_group(df_card *c, cu_ptr G, cu_ptr jobs, int groups, int down) 
 }
 #endif
 
-/* Edition 3, L-5b: y = (1/8) H_64 x on n elements (y may be x). The launch writes no codes, and
-   the next stage that reads y codes it again. */
-static void fwht(df_card *c, cu_ptr x, cu_ptr y, int n) {
-    void *a[] = {&x, &y, &n};
+/* Edition 3, L-5b: y = (1/8) H_64 x on n elements (y may be x). y0: y's address in slot 0. In a step
+   with --fuse 8 the launch writes y's codes too, if a stage reads them (made), and the next stage
+   that reads y alone needs no launch for them; else that stage codes y again. */
+static void fwht(df_card *c, cu_ptr x, cu_ptr y, cu_ptr y0, int n) {
+    cu_ptr q = made(c, 8, y0, n);
+    void *a[] = {&x, &y, &n, &q};
     DIAG(c->tag = "fwht64");
-    kick(c, c->k_fwht64, (size_t)(n / 64) * 32, a, 3);
+    kick(c, c->k_fwht64, (size_t)(n / 64) * 32, a, 4);
+    wrote(c, q, y0, n);
+}
+/* In a step with --fuse 8: L-5b's turn of the U picked experts' vectors (g, U F elements in place) and
+   the codes of the down stage's inputs in one launch (k_act64r), where the stage's coded inputs are
+   the U vectors g + a F (jobs 0 .. U - 1) and others, each a multiple of 64 elements from an even run. */
+static int act64r(df_card *c, stage_t s) {
+    const df_dev *g = &c->g;
+    const df_job *j = jobs_of(c, s);
+    int U = g->n_used, nj = s.n;
+    if (c->nb || !(opt_fuse & 8) || !s.qw || s.n < U || g->F % 64) return 0;
+    for (int i = 0; i < s.n; i++) {
+        if (i < U && (j[i].x != g->g + 4 * (cu_ptr)i * (cu_ptr)g->F || j[i].n_in != g->F || j[i].q0 < 0)) return 0;
+        if (j[i].q0 >= 0 && (j[i].q0 % 2 || j[i].n_in % 64)) return 0;
+    }
+    cu_ptr jobs = at(c, s.jobs);
+    void *a[] = {&jobs, &nj, &U};
+    DIAG(c->tag = "act64r");
+    kick(c, c->k_act64r, (size_t)(s.qw / 2) * 32, a, 3);
     wrote(c, 0, 0, 0);
+    return 1;
 }
 
 #ifndef DF_INFERENCE
@@ -1206,7 +1228,7 @@ static void ffn(df_card *c, clayer *L) {
         DIAG(c->tag = "ffn_grp");
         fire(c, c->f_ffn_cnt, (size_t)g->n_expert * 32, BXW, n);
         fire(c, c->f_ffn_grp, (size_t)g->n_expert * 32, BXW, n);
-        if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), g->E);       /* edition 3 (L-5b): as the path below */
+        if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), c->xr, g->E);       /* edition 3 (L-5b): as the path below */
         codes(c, L->ffn_exp);
 #ifdef DF_PACKED_EXPERT
         iq4 = iq4 && g->E == 2048;
@@ -1217,7 +1239,7 @@ static void ffn(df_card *c, clayer *L) {
 #endif
         DIAG(c->tag = L->ffn_exp.tag);
         fire(c, iq4 ? c->f_ffx_iq4 : c->f_ffx, (size_t)perx * (size_t)gmax, BXP, x);
-        if (L->rot_mid) fwht(c, at(c, g->g), at(c, g->g), g->n_used * g->F);
+        if (L->rot_mid) fwht(c, at(c, g->g), at(c, g->g), g->g, g->n_used * g->F);
         codes(c, L->ffn_down);
 #ifdef DF_PACKED_EXPERT
         qk = qk && g->F == 512;
@@ -1233,13 +1255,13 @@ static void ffn(df_card *c, clayer *L) {
         mark(c, P_FFN);
         return;
     }
-    if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), g->E);
+    if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), c->xr, g->E);
     mv(c, L->ffn_exp, 0);
 #ifndef DF_INFERENCE
     if (TAPPED(c, L)) ffn_tap(c, (int)(L - c->L));
 #endif
-    if (L->rot_mid) fwht(c, at(c, g->g), at(c, g->g), g->n_used * g->F);
-    codes(c, L->ffn_down);
+    if (!L->rot_mid) codes(c, L->ffn_down);
+    else if (!act64r(c, L->ffn_down)) { fwht(c, at(c, g->g), at(c, g->g), g->g, g->n_used * g->F); codes(c, L->ffn_down); }
     DIAG(c->tag = L->ffn_down.tag);
     kick(c, L->down_qk8 && g->F <= 512 && g->Fs <= 512 ? c->k_ffn_out_qk8 : c->k_ffn_out, (size_t)g->E * 32, o, 2);     /* k_ffn_out_qk8 takes rows of at most 16 runs */
     mark(c, P_FFN);

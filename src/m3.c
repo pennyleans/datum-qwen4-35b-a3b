@@ -40,8 +40,9 @@
  * --regs N   a measurement: the driver's compiler gives a thread of the tensor-core kernels at most
  *            N registers and spills the rest (more warps fit a multiprocessor); same bytes out
  * --fuse N   in a step a kernel that writes a vector writes its L-5 codes too, in place of a launch
- *            for them: 1 the mixer's norm, 2 its down product, 4 its up product, or a sum (5 unless
- *            given: measured fastest on the 3090 Ti; 0 none); same bytes out
+ *            for them: 1 the mixer's norm, 2 its down product, 4 its up product, 8 the edition 3 turns
+ *            (H_64 of the experts' input and of the picked experts' vectors), or a sum (13 unless given:
+ *            5 measured fastest on the 3090 Ti, and 8, which only edition 3 files use; 0 none); same bytes out
  * --par      in a recorded step the launches of one stage (one per weight format) do not
  *            wait for each other
  * --f32-down hold the hyper-connection down weights on the card as the binary32 values the
