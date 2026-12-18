@@ -2372,17 +2372,16 @@ kernel void k_mtp_pair_b(constant u64 &g0 [[buffer(0)]], constant u64 &hnorm [[b
    A thread holds row fm of its simdgroup's 8 rows and columns 8 cf + fn, fn + 1 (the element layout of
    a simdgroup 8 x 8 matrix). */
 #define TT_ROWS 32
-#define TT_COLS 64
-#define TT_THREADS 256   /* eight simdgroups: rows 8 (sg & 3), columns 32 (sg >> 2) */
+#define TT_COLS 32
+#define TT_THREADS 128
 struct tt_row { int sa, sb, mn; float dw, dmin; };
 struct tt_col { float fx; int xs; };
-#define TT_JS(JM) ((JM) < 4 ? (JM) : 4)   /* stripes of a chain staged at once (threadgroup memory under 32 KiB) */
 template<int JM>
 struct tt_share {
-    uchar4 w[TT_ROWS][TT_JS(JM) * 8];
-    uchar4 x[TT_COLS][TT_JS(JM) * 8];
-    tt_row rs[TT_JS(JM)][TT_ROWS];
-    tt_col cs[TT_JS(JM)][TT_COLS];
+    uchar4 w[TT_ROWS][JM * 8];
+    uchar4 x[TT_COLS][JM * 8];
+    tt_row rs[JM][TT_ROWS];
+    tt_col cs[JM][TT_COLS];
 };
 struct tt_place { short fm, fn; };
 static inline tt_place tt_at(int s) {
@@ -2397,12 +2396,11 @@ static inline thread float2 &tt_el(thread simdgroup_float8x8 &m) { return reinte
 
 /* The tree roots of the outputs of one tile (out[2 cf + i]: row 8 sg + fm, column 8 cf + fn + i).
    wrow[r]: row r's address or 0; xcol[c]: column c's codes (n bytes, n / 32 binary32 d_x, n / 32 sums)
-   or 0. ncol: live columns (the first ncol). */
+   or 0. ncf: column groups of 8 that hold a live column. */
 template<int JM>
 static inline void tt_fold(threadgroup tt_share<JM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
-                           int ty, int n, int pl, int ncol, int t, thread float *out) {
-    const int nt = n >> 5, sg = t >> 5, s = t & 31, r = 8 * (sg & 3), cb = 32 * (sg >> 2);
-    const int ncf = ncol > cb ? min((ncol - cb + 7) >> 3, 4) : 0;
+                           int ty, int n, int pl, int ncf, int t, thread float *out) {
+    const int nt = n >> 5, sg = t >> 5, s = t & 31, r = 8 * sg;
     const tt_place q = tt_at(s);
     const int kmin = ty == 12 || ty == 13;
     float l1[8], l2[8], l4[8], l8[8], l16[8];
@@ -2415,11 +2413,10 @@ static inline void tt_fold(threadgroup tt_share<JM> &sh, threadgroup const u64 *
         const int J = ch < nt ? (nt - 1 - ch) / 32 + 1 : 0;
         float p[8];
         UNROLL_ALL for (int e = 0; e < 8; e++) p[e] = 0.0f;
-        for (int j0 = 0; j0 < J; j0 += TT_JS(JM)) {
-            const int Jc = J - j0 < TT_JS(JM) ? J - j0 : TT_JS(JM);
+        if (J) {
             threadgroup_barrier(mem_flags::mem_threadgroup);
-            for (int u = t; u < TT_ROWS * Jc; u += TT_THREADS) {
-                const int rr = u & (TT_ROWS - 1), jj = u >> 5, k = ch + 32 * (j0 + jj);
+            for (int u = t; u < TT_ROWS * J; u += TT_THREADS) {
+                const int rr = u & (TT_ROWS - 1), jj = u >> 5, k = ch + 32 * jj;
                 const u64 wp = wrow[rr];
                 run_t R;
                 if (wp) run_load(ty, CU8(wp), pl, k, k & 7, &R);
@@ -2429,8 +2426,8 @@ static inline void tt_fold(threadgroup tt_share<JM> &sh, threadgroup const u64 *
                 tt_row h; h.sa = R.sa; h.sb = R.sb; h.mn = R.mn; h.dw = R.dw; h.dmin = R.dmin;
                 sh.rs[jj][rr] = h;
             }
-            for (int u = t; u < TT_COLS * Jc; u += TT_THREADS) {
-                const int cc = u & (TT_COLS - 1), jj = u / TT_COLS, k = ch + 32 * (j0 + jj);
+            for (int u = t; u < TT_COLS * J; u += TT_THREADS) {
+                const int cc = u & (TT_COLS - 1), jj = u >> 5, k = ch + 32 * jj;
                 const u64 xp = xcol[cc];
                 threadgroup uchar4 *d = sh.x[cc] + 8 * jj;
                 tt_col h; h.fx = 0.0f; h.xs = 0;
@@ -2445,7 +2442,7 @@ static inline void tt_fold(threadgroup tt_share<JM> &sh, threadgroup const u64 *
                 sh.cs[jj][cc] = h;
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
-            for (int jj = 0; jj < Jc; jj++) {
+            for (int jj = 0; jj < J; jj++) {
                 simdgroup_float8x8 da[4], db[4];
                 UNROLL_ALL for (int cf = 0; cf < 4; cf++) { da[cf] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); db[cf] = da[cf]; }
                 UNROLL_ALL for (int kk = 0; kk < 4; kk++) {
@@ -2455,8 +2452,8 @@ static inline void tt_fold(threadgroup tt_share<JM> &sh, threadgroup const u64 *
                     tt_el(A)[1] = tt_byte(wr, 8 * kk + q.fn + 1);
                     UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
                         simdgroup_float8x8 B;
-                        tt_el(B)[0] = tt_byte(sh.x[cb + 8 * cf + q.fn] + 8 * jj, 8 * kk + q.fm);
-                        tt_el(B)[1] = tt_byte(sh.x[cb + 8 * cf + q.fn + 1] + 8 * jj, 8 * kk + q.fm);
+                        tt_el(B)[0] = tt_byte(sh.x[8 * cf + q.fn] + 8 * jj, 8 * kk + q.fm);
+                        tt_el(B)[1] = tt_byte(sh.x[8 * cf + q.fn + 1] + 8 * jj, 8 * kk + q.fm);
                         if (kk < 2) simdgroup_multiply_accumulate(da[cf], A, B, da[cf]);
                         else simdgroup_multiply_accumulate(db[cf], A, B, db[cf]);
                     }
@@ -2465,7 +2462,7 @@ static inline void tt_fold(threadgroup tt_share<JM> &sh, threadgroup const u64 *
                 const float fa = (float)h.sa, fb = (float)h.sb;
                 UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
                     UNROLL_ALL for (int i = 0; i < 2; i++) {
-                        const tt_col cx = sh.cs[jj][cb + 8 * cf + q.fn + i];
+                        const tt_col cx = sh.cs[jj][8 * cf + q.fn + i];
                         const float v = (fa * tt_el(da[cf])[i] + fb * tt_el(db[cf])[i]) + 0.0f;
                         float a = FMA(v, h.dw * cx.fx, p[2 * cf + i]);
                         if (kmin) a = FMA(-(float)(h.mn * cx.xs), h.dmin * cx.fx, a);
@@ -2489,7 +2486,7 @@ static inline void tt_fold(threadgroup tt_share<JM> &sh, threadgroup const u64 *
 
 /* The groups of a pass's (position, pick) pairs by expert, as k_ffn_cnt_m and k_ffn_grp_m in
    df_fwd.cu: perm lists the pairs (slot * n_used + pick) expert by expert, grp cuts it into groups of
-   at most TT_COLS pairs of one expert {expert, first place in perm, pairs}, gmax records. A simdgroup per
+   at most 32 pairs of one expert {expert, first place in perm, pairs}, gmax records. A simdgroup per
    expert; lane c takes the slots c ch .. (c + 1) ch - 1. */
 #define TX_OPEN const int t = (int)gid, s = t & 31, e = t >> 5, U = g->n_used, NE = g->n_expert, ch = (nslot + 31) >> 5; \
     if (e >= NE) return; \
@@ -2517,10 +2514,10 @@ kernel void k_ffn_grp_t(constant u64 &g_p [[buffer(0)]], constant u64 &cnt_p [[b
     device int *perm = MI(perm_p), *grp = MI(grp_p);
     TX_OPEN;
     int rl = 0, gl = 0, n = 0;
-    for (int i = s; i < e; i += 32) { rl += cnt[i]; gl += (cnt[i] + TT_COLS - 1) / TT_COLS; }
-    const int r = (int)wsum((float)rl, s), gi = (int)wsum((float)gl, s), c = cnt[e], ng = (c + TT_COLS - 1) / TT_COLS;
+    for (int i = s; i < e; i += 32) { rl += cnt[i]; gl += (cnt[i] + 31) >> 5; }
+    const int r = (int)wsum((float)rl, s), gi = (int)wsum((float)gl, s), c = cnt[e], ng = (c + 31) >> 5;
     if (s == 0) {
-        for (int i = 0; i < ng; i++) { device int *G = grp + 3 * (gi + i); G[0] = e; G[1] = r + TT_COLS * i; G[2] = c - TT_COLS * i < TT_COLS ? c - TT_COLS * i : TT_COLS; }
+        for (int i = 0; i < ng; i++) { device int *G = grp + 3 * (gi + i); G[0] = e; G[1] = r + 32 * i; G[2] = c - 32 * i < 32 ? c - 32 * i : 32; }
         if (e == NE - 1) for (int i = gi + ng; i < gmax; i++) grp[3 * i + 2] = 0;
     }
     device int *out = perm + r + cnt[NE + 32 * e + s];
@@ -2543,21 +2540,21 @@ static inline void ffx_t_body(device const df_job *jobs, device const df_dev *g,
     const int ex = grp[3 * gi];
     device const int *pr = perm + grp[3 * gi + 1];
     device const df_job *b = jobs;
-    const int ty = b->type, n = b->n_in;
+    const int ty = b->type, n = b->n_in, ncf = (ncol + 7) >> 3;
     const u64 row0 = (u64)ex * (u64)b->pick_rows + (u64)(TT_ROWS * rt);
     const tt_place q = tt_at(t & 31);
-    const int r = TT_ROWS * rt + 8 * ((t >> 5) & 3) + q.fm, cb = 32 * (t >> 7);
+    const int r = TT_ROWS * rt + 8 * (t >> 5) + q.fm;
     float ga[8], up[8];
     if (t < 32) wrow[t] = TT_ROWS * rt + t < F ? b->w + (row0 + (u64)t) * (u64)b->rb : 0;
-    else if (t < 32 + TT_COLS) xcol[t - 32] = t - 32 < ncol ? b->xq + (u64)(pr[t - 32] / U) * slab : 0;
+    else if (t < 64) xcol[t - 32] = t - 32 < ncol ? b->xq + (u64)(pr[t - 32] / U) * slab : 0;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    tt_fold<JM>(sh, wrow, xcol, ty, n, (int)b->pl, ncol, t, ga);
+    tt_fold<JM>(sh, wrow, xcol, ty, n, (int)b->pl, ncf, t, ga);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (t < 32) wrow[t] = TT_ROWS * rt + t < F ? b->w2 + (row0 + (u64)t) * (u64)b->rb : 0;
-    tt_fold<JM>(sh, wrow, xcol, ty, n, (int)b->pl, ncol, t, up);
+    tt_fold<JM>(sh, wrow, xcol, ty, n, (int)b->pl, ncf, t, up);
     if (r >= F) return;
     UNROLL_ALL for (int cf = 0; cf < 4; cf++) UNROLL_ALL for (int i = 0; i < 2; i++) {
-        const int col = cb + 8 * cf + q.fn + i;
+        const int col = 8 * cf + q.fn + i;
         if (col < ncol) {
             const int p = pr[col];
             AT_I(device float *, g->g, p / U)[(u64)(p % U) * (u64)F + (u64)r] = silu1(ga[2 * cf + i]) * up[2 * cf + i];
@@ -2576,23 +2573,23 @@ static inline void ffd_t_body(device const df_job *jobs, device const df_dev *g,
     const int ex = grp[3 * gi];
     device const int *pr = perm + grp[3 * gi + 1];
     device const df_job *b = jobs;
-    const int ty = b->type, n = b->n_in;
+    const int ty = b->type, n = b->n_in, ncf = (ncol + 7) >> 3;
     const u64 row0 = (u64)ex * (u64)b->pick_rows + (u64)(TT_ROWS * rt);
     const tt_place q = tt_at(t & 31);
-    const int r = TT_ROWS * rt + 8 * ((t >> 5) & 3) + q.fm, cb = 32 * (t >> 7);
+    const int r = TT_ROWS * rt + 8 * (t >> 5) + q.fm;
     float v[8];
     if (t < 32) wrow[t] = TT_ROWS * rt + t < E ? b->w + (row0 + (u64)t) * (u64)b->rb : 0;
-    else if (t < 32 + TT_COLS) {
+    else if (t < 64) {
         const int c = t - 32;
         u64 xp = 0;
         if (c < ncol) { const int p = pr[c]; xp = jobs[p % U].xq + (u64)(p / U) * slab; }
         xcol[c] = xp;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    tt_fold<JM>(sh, wrow, xcol, ty, n, (int)b->pl, ncol, t, v);
+    tt_fold<JM>(sh, wrow, xcol, ty, n, (int)b->pl, ncf, t, v);
     if (r >= E) return;
     UNROLL_ALL for (int cf = 0; cf < 4; cf++) UNROLL_ALL for (int i = 0; i < 2; i++) {
-        const int col = cb + 8 * cf + q.fn + i;
+        const int col = 8 * cf + q.fn + i;
         if (col < ncol) {
             const int p = pr[col];
             AT_I(device float *, g->dn, p / U)[(u64)(p % U) * (u64)E + (u64)r] = v[2 * cf + i];
@@ -2643,22 +2640,22 @@ static inline void mvt_body(device const df_job *jobs, int njobs, device const i
     if (j == njobs) return;
     device const df_job *b = jobs + j;
     if (!CODED(b->type) || b->pick || !b->xq) return;
-    const int slot0 = TT_COLS * ct, ncol = nslot - slot0 < TT_COLS ? nslot - slot0 : TT_COLS;
+    const int slot0 = TT_COLS * ct, ncol = nslot - slot0 < TT_COLS ? nslot - slot0 : TT_COLS, ncf = (ncol + 7) >> 3;
     const tt_place q = tt_at(t & 31);
-    const int r = TT_ROWS * w + 8 * ((t >> 5) & 3) + q.fm, cb = 32 * (t >> 7), nh = b->post == DF_POST_SWIGLU ? 2 : 1;
+    const int r = TT_ROWS * w + 8 * (t >> 5) + q.fm, nh = b->post == DF_POST_SWIGLU ? 2 : 1;
     float v[2][8];
     if (t < 32) wrow[t] = TT_ROWS * w + t < b->n_out ? b->w + (u64)(TT_ROWS * w + t) * (u64)b->rb : 0;
-    else if (t < 32 + TT_COLS) xcol[t - 32] = t - 32 < ncol ? b->xq + (u64)(slot0 + t - 32) * slab : 0;
+    else if (t < 64) xcol[t - 32] = t - 32 < ncol ? b->xq + (u64)(slot0 + t - 32) * slab : 0;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    tt_fold<JM>(sh, wrow, xcol, b->type, b->n_in, (int)b->pl, ncol, t, v[0]);
+    tt_fold<JM>(sh, wrow, xcol, b->type, b->n_in, (int)b->pl, ncf, t, v[0]);
     if (nh == 2) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (t < 32) wrow[t] = TT_ROWS * w + t < b->n_out ? b->w2 + (u64)(TT_ROWS * w + t) * (u64)b->rb : 0;
-        tt_fold<JM>(sh, wrow, xcol, b->type, b->n_in, (int)b->pl, ncol, t, v[1]);
+        tt_fold<JM>(sh, wrow, xcol, b->type, b->n_in, (int)b->pl, ncf, t, v[1]);
     }
     if (r >= b->n_out) return;
     UNROLL_ALL for (int cf = 0; cf < 4; cf++) UNROLL_ALL for (int i = 0; i < 2; i++) {
-        const int col = cb + 8 * cf + q.fn + i;
+        const int col = 8 * cf + q.fn + i;
         if (col < ncol) {
             const int slot = slot0 + col, e = 2 * cf + i;
             mv_put(AT_I(device const df_job *, (u64)b, slot), r, *AT_I(device const int *, (u64)pp, slot),
