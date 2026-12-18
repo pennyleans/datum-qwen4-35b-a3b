@@ -31,6 +31,8 @@ out = sys.argv[1]
 tiny = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'fixtures', 'tiny.gguf')
 MODE = sys.argv[3:]
 WIDE = 'wide' in MODE
+if any(m not in ('wide', 'mixed') for m in MODE) or ('mixed' in MODE and not WIDE):
+    sys.exit('usage: make_tiny_gt.py OUT_DIR [TINY.gguf [wide [mixed]]]')
 kvs, tens, _ = G.read(tiny)
 kv = {k: v for k, t, v in kvs}
 A = 'qwen4exp'

@@ -152,15 +152,22 @@ if command -v "$cxx" >/dev/null 2>&1; then
         judge "host emulation, real widths, --place 0, steps" "$out/emu-wide-place-step.log"
         # edition 3 at the real widths: GT1_XS and GT2_XS experts take the packed kernels of a pass
         # (k_ff_pack_gt_m, k_ffx_gt_packed_m, k_ffd_gt_packed_m), which the small model's widths never reach
-        python3 "$here/tools/make_tiny_gt.py" "$out/widegt" "$out/wide8.gguf" wide &
-        python3 "$here/tools/make_tiny_gt.py" "$out/widegtm" "$out/wide8.gguf" wide mixed &
-        wait
+        rm -rf "$out/widegt" "$out/widegtm"
+        python3 "$here/tools/make_tiny_gt.py" "$out/widegt" "$out/wide8.gguf" wide & p1=$!
+        python3 "$here/tools/make_tiny_gt.py" "$out/widegtm" "$out/wide8.gguf" wide mixed & p2=$!
+        wait $p1 && wait $p2 || { echo "FAIL: tools/make_tiny_gt.py wide"; exit 1; }
         root=; want=
         for b in 33-1 7-1 64-1; do
             "$out/m3-emu" --ptx none --ids "$out/wide.ids" --grid --check ref --prefill --batch ${b%-*} --tensor ${b#*-} "$out/widegt/tiny_gt.gguf" "$out/wide8.gguf" > "$out/emu-widegt-$b.log" 2>&1 || true
             judge "host emulation, real widths, edition 3 experts, prefill with ${b%-*} positions in a pass, --tensor ${b#*-}" "$out/emu-widegt-$b.log"
         done
         gtroot=$root; root=
+        # 128 positions in passes of 64: 512 (position, pick) pairs over 16 experts a pass, so expert groups
+        # fill all 32 columns and some experts take a second group
+        awk '{for (i=1; i<=NF; i++) {print $i; if (++n == 128) exit}} END {if (n != 128) exit 1}' "$m2/ids.txt" > "$out/wide128.ids"
+        "$out/m3-emu" --ptx none --ids "$out/wide128.ids" --grid --check ref --prefill --batch 64 --tensor 1 "$out/widegt/tiny_gt.gguf" "$out/wide8.gguf" > "$out/emu-widegt-128.log" 2>&1 || true
+        judge "host emulation, real widths, edition 3 experts, 128 positions in passes of 64, --tensor 1" "$out/emu-widegt-128.log"
+        root=
         for b in 33-1 33-0; do
             "$out/m3-emu" --ptx none --ids "$out/wide.ids" --grid --check ref --prefill --batch ${b%-*} --tensor ${b#*-} "$out/widegtm/tiny_gt.gguf" "$out/wide8.gguf" > "$out/emu-widegtm-$b.log" 2>&1 || true
             judge "host emulation, real widths, edition 3 experts mixed with IQ4_XS and Q8_0, prefill with ${b%-*} positions in a pass, --tensor ${b#*-}" "$out/emu-widegtm-$b.log"
