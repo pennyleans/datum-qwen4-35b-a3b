@@ -285,8 +285,8 @@ DEV const u8 *iq4_run(const u8 *row, int pl, int b, int j) { return pl ? row + 8
    scales. j is the run's place in its 256 block. */
 /* The base-4 forms of two values u in 0 .. 242 held at bits 0 and 16: digit i of u in base 3 at
    bits 2i of each half. With q_i = u / 3^i the form is u + q1 + 4 q2 + 16 q3 + 64 q4 (digit i is
-   q_i - 3 q_(i+1)). Each quotient is a multiply and a shift, exact for u <= 242, and no half's product
-   reaches the other half. */
+   q_i - 3 q_(i+1)). Each quotient is a multiply and a shift, exact for u <= 242; a product is under
+   2^16 in its half, and the masks drop what the high half's product leaves in bits 7..15. */
 DEV u32 pt5_pair(u32 x) {
     const u32 q1 = (x * 171u >> 9) & 0x007F007Fu, q2 = (x * 57u >> 9) & 0x001F001Fu;
     const u32 q3 = (x * 19u >> 9) & 0x000F000Fu, q4 = (q2 * 57u >> 9) & 0x00030003u;
@@ -308,7 +308,9 @@ DEV u32 bytes_at(u32 a, u32 b, int s) { return (u32)(((u64)b << 32 | a) >> (8 * 
 DEV u64 gt_run(const u8 *q, int j) {
     const int p0 = 32 * j / 5, o = 32 * j - 5 * p0, s = p0 & 3;
     const u32 *w = (const u32 *)(q + p0 - s);           /* planes start at multiples of 4 bytes */
-    const u32 w0 = w[0], w1 = w[1], w2 = s ? w[2] : 0;  /* byte p0 + 7 <= 51 (j = 7: p0 44, s 0) */
+    /* in the plane: j = 7 reads bytes 44..51 in two words; s != 0 (j 1, 3, 4, 6) reads three, at most to
+       byte 47. Keep the guard on w[2]: for j = 7 it would be bytes 52..55, past a GT1_XS block or the tensor. */
+    const u32 w0 = w[0], w1 = w[1], w2 = s ? w[2] : 0;
     u32 e0, o0, e1, o1;
     pt5_four(bytes_at(w0, w1, s), &e0, &o0);
     pt5_four(bytes_at(w1, w2, s), &e1, &o1);
