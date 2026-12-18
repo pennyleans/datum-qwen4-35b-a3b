@@ -246,7 +246,7 @@ the host, as on the CPU. The Metal kernels run on an Apple M4 (see the evidence 
 
 | Check | Result |
 |---|---|
-| `src/m1gt.c`: H_64 on 1,024 vectors of 64 (subnormals, signed zeros, scales to 2^100), the four decoders on canonical blocks with edge scales, and the exact GT1_XS and GT2_XS products (64 rows of 2,048 against 64 vectors, one with a zero block); scalar and AVX2, gcc 13.3 at -O0 and -O2, clang 18 at -O3 | one digest per check, pinned as `fwht64`, `gt_decode`, `gt1_exact`, `gt2_exact` |
+| `src/m1gt.c`: H_64 on 1,024 vectors of 64 (subnormals, signed zeros, scales to 2^100), the four ternary decoders on canonical blocks with edge scales, and the exact GT1_XS and GT2_XS products (64 rows of 2,048 against 64 vectors, one with a zero block); scalar and AVX2, gcc 13.3 at -O0 and -O2, clang 18 at -O3 | one digest per check, pinned as `fwht64`, `gt_decode`, `gt1_exact`, `gt2_exact` |
 | Synthetic model with edition 3 experts (`fixtures/tiny_gt.gguf` in front of `tiny.gguf`, written by `tools/make_tiny_gt.py`: GT1_XS and GT2_XS banks, a merged gate and up, layers with only one rotated boundary and one with none, n-gram table GT1_E128), 300 positions, scalar and AVX2, 1 to 4 threads, token by token and layer by layer | one logits digest, `bb215928...743a86`; with the table as GT2_E128 (`tiny_gt_e2.gguf`), `092b9119...5f07d8`; as GT4_E128 (`tiny_gt_e4.gguf`), `9665ec4e...6b27f8` |
 | The same file with `routed_hadamard` or `engram_hadamard` false | other digests, so both rotations are on the path |
 | 15 byte patches: 12 of `tiny_gt.gguf` (`fixtures/tiny_gt.refuse`) and 3 of `tiny_gt_e4.gguf` (`fixtures/tiny_gt_e4.refuse`), one per refusal | each refused with its reason |

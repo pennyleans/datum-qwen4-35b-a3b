@@ -1,6 +1,6 @@
 /* Edition 3 kernel digests (LAW.md L-2b, L-5b): one line per check, the same on every backend.
    fwht64     (1/8) H_64 on 1,024 vectors of 64 with mixed scales: subnormals, signed zeros, powers of two
-   gt_decode  the four block decoders on canonical blocks with edge scales (d = 0, subnormal d, 65504, ls -127 .. 127)
+   gt_decode  the four ternary block decoders on canonical blocks with edge scales (d = 0, subnormal d, 65504, ls -127 .. 127)
    gt1_exact  the exact product of DF_GT1_XS rows (64 x 2048) against 64 activation vectors, one with a zero block
    gt2_exact  the same for DF_GT2_XS
    usage: m1gt [ref|avx2|neon] */

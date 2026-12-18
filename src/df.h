@@ -100,7 +100,7 @@ size_t df_row_bytes(int type, int n);
 int df_pt5_trit(uint8_t b, int slot);              /* trit `slot` (0..4) of a valid PT5 byte: -1, 0 or +1 */
 void df_gt_decode(int type, const uint8_t *blk, float *w);   /* one block: 256 weights, or 128 for E128 */
 void df_gt_unpack(int type, const uint8_t *blk, int8_t w[256]);  /* GT1_XS, GT2_XS: the integer weights t or 3 t_hi + t_lo */
-/* 0 when the block is canonical, else the number of the L-8b rule it breaks (1..5). */
+/* 0 when the block is canonical, else the number of the L-8b rule it breaks (1..6). */
 int df_gt_check(int type, const uint8_t *blk);
 const char *df_gt_rule(int rule);
 /* y = (1/8) H_64 x on each run of 64 (n a multiple of 64): stages s = 1, 2, 4, 8, 16, 32, binary32 add
