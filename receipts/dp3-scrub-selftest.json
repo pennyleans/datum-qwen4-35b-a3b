@@ -1,0 +1,421 @@
+{
+ "clean": {
+  "repo tools/*.py functions": {
+   "first": [
+    "tools/gen_tok_cases.py:cases:72",
+    "tools/ple_probe.py:texts:32"
+   ],
+   "flagged": 2,
+   "items": 138,
+   "rate": 0.014493
+  }
+ },
+ "gate1": "FAIL",
+ "index": "ae144cd06722c938f6fcd665ac8624b882553b2923fb6712438b05fc9e144995",
+ "note": "LiveCodeBench not indexed: its plants are not run and gate 1 cannot pass for it",
+ "planted": {
+  "humaneval": {
+   "all/full": {
+    "caught": 164,
+    "changed": 42,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "all/prompt": {
+    "caught": 159,
+    "changed": 4,
+    "gated": false,
+    "missed": [
+     "HumanEval/34",
+     "HumanEval/42",
+     "HumanEval/47",
+     "HumanEval/60",
+     "HumanEval/73"
+    ],
+    "planted": 164
+   },
+   "constants/full": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "constants/prompt": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "format/full": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "format/prompt": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "paraphrase/full": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "paraphrase/prompt": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "rename/full": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "rename/prompt": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "reorder/full": {
+    "caught": 164,
+    "changed": 46,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "reorder/prompt": {
+    "caught": 164,
+    "changed": 4,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   }
+  },
+  "humaneval_plus": {
+   "all/full": {
+    "caught": 164,
+    "changed": 22,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "all/prompt": {
+    "caught": 159,
+    "changed": 4,
+    "gated": false,
+    "missed": [
+     "HumanEval/34",
+     "HumanEval/42",
+     "HumanEval/47",
+     "HumanEval/60",
+     "HumanEval/73"
+    ],
+    "planted": 164
+   },
+   "constants/full": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "constants/prompt": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "format/full": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "format/prompt": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "paraphrase/full": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "paraphrase/prompt": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "rename/full": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "rename/prompt": {
+    "caught": 164,
+    "changed": 164,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "reorder/full": {
+    "caught": 164,
+    "changed": 23,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   },
+   "reorder/prompt": {
+    "caught": 164,
+    "changed": 4,
+    "gated": true,
+    "missed": [],
+    "planted": 164
+   }
+  },
+  "lcb": {
+   "status": "not indexed: no planted items, not covered"
+  },
+  "mbpp": {
+   "all/full": {
+    "caught": 974,
+    "changed": 219,
+    "gated": true,
+    "missed": [],
+    "planted": 974
+   },
+   "all/prompt": {
+    "caught": 965,
+    "changed": 0,
+    "gated": false,
+    "missed": [
+     "38",
+     "66",
+     "455",
+     "594",
+     "682",
+     "729",
+     "762",
+     "784",
+     "881"
+    ],
+    "planted": 974
+   },
+   "constants/full": {
+    "caught": 974,
+    "changed": 974,
+    "gated": true,
+    "missed": [],
+    "planted": 974
+   },
+   "constants/prompt": {
+    "caught": 974,
+    "changed": 974,
+    "gated": true,
+    "missed": [],
+    "planted": 974
+   },
+   "format/full": {
+    "caught": 974,
+    "changed": 974,
+    "gated": true,
+    "missed": [],
+    "planted": 974
+   },
+   "format/prompt": {
+    "caught": 974,
+    "changed": 974,
+    "gated": true,
+    "missed": [],
+    "planted": 974
+   },
+   "paraphrase/full": {
+    "caught": 974,
+    "changed": 974,
+    "gated": true,
+    "missed": [],
+    "planted": 974
+   },
+   "paraphrase/prompt": {
+    "caught": 974,
+    "changed": 974,
+    "gated": true,
+    "missed": [],
+    "planted": 974
+   },
+   "rename/full": {
+    "caught": 974,
+    "changed": 974,
+    "gated": true,
+    "missed": [],
+    "planted": 974
+   },
+   "rename/prompt": {
+    "caught": 974,
+    "changed": 974,
+    "gated": true,
+    "missed": [],
+    "planted": 974
+   },
+   "reorder/full": {
+    "caught": 974,
+    "changed": 219,
+    "gated": true,
+    "missed": [],
+    "planted": 974
+   },
+   "reorder/prompt": {
+    "caught": 974,
+    "changed": 0,
+    "gated": true,
+    "missed": [],
+    "planted": 974
+   }
+  },
+  "mbpp_plus": {
+   "all/full": {
+    "caught": 378,
+    "changed": 38,
+    "gated": true,
+    "missed": [],
+    "planted": 378
+   },
+   "all/prompt": {
+    "caught": 277,
+    "changed": 0,
+    "gated": false,
+    "missed": [
+     "Mbpp/4",
+     "Mbpp/6",
+     "Mbpp/14",
+     "Mbpp/20",
+     "Mbpp/56",
+     "Mbpp/59",
+     "Mbpp/63",
+     "Mbpp/66",
+     "Mbpp/67",
+     "Mbpp/71",
+     "Mbpp/72",
+     "Mbpp/75",
+     "Mbpp/77",
+     "Mbpp/80",
+     "Mbpp/89",
+     "Mbpp/92",
+     "Mbpp/93",
+     "Mbpp/96",
+     "Mbpp/100",
+     "Mbpp/108"
+    ],
+    "planted": 378
+   },
+   "constants/full": {
+    "caught": 378,
+    "changed": 378,
+    "gated": true,
+    "missed": [],
+    "planted": 378
+   },
+   "constants/prompt": {
+    "caught": 378,
+    "changed": 378,
+    "gated": true,
+    "missed": [],
+    "planted": 378
+   },
+   "format/full": {
+    "caught": 378,
+    "changed": 378,
+    "gated": true,
+    "missed": [],
+    "planted": 378
+   },
+   "format/prompt": {
+    "caught": 378,
+    "changed": 378,
+    "gated": true,
+    "missed": [],
+    "planted": 378
+   },
+   "paraphrase/full": {
+    "caught": 378,
+    "changed": 378,
+    "gated": true,
+    "missed": [],
+    "planted": 378
+   },
+   "paraphrase/prompt": {
+    "caught": 378,
+    "changed": 378,
+    "gated": true,
+    "missed": [],
+    "planted": 378
+   },
+   "rename/full": {
+    "caught": 378,
+    "changed": 378,
+    "gated": true,
+    "missed": [],
+    "planted": 378
+   },
+   "rename/prompt": {
+    "caught": 378,
+    "changed": 378,
+    "gated": true,
+    "missed": [],
+    "planted": 378
+   },
+   "reorder/full": {
+    "caught": 378,
+    "changed": 38,
+    "gated": true,
+    "missed": [],
+    "planted": 378
+   },
+   "reorder/prompt": {
+    "caught": 378,
+    "changed": 0,
+    "gated": true,
+    "missed": [],
+    "planted": 378
+   }
+  }
+ },
+ "schema": "datum-pod-scrub-selftest-1",
+ "seal": {
+  "alg": "sha256-canonical-json",
+  "body_sha256": "f74778a8912cb25320f5c79df06ec774ea8727a62ffb76279c7c5a2ca5e306bf",
+  "note": "digest-sealed, not key-signed (no POD_SIGN_KEY)",
+  "signature": null,
+  "signed": false
+ },
+ "seed": 1,
+ "tool": {
+  "path": "tools/pod_scrub.py",
+  "sha256": "7728c7751efb7604c7e952546036f91cd65885817c20a15adedc342d367d29b4"
+ }
+}

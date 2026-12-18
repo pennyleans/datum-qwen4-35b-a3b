@@ -1,0 +1,161 @@
+{
+ "cint_build": {
+  "cint_version": "cint 0.3.3\ncompiler source identity 736404476b7c974bb8cabc3de0c52199d055acfe9ee950fc0d921309a612ef6d\nruntime contract cint-rt-3",
+  "tool_version": "0.3.3",
+  "tree": "cint source tree 4e79fe2d"
+ },
+ "cpus": 4,
+ "first_party_screen": {
+  "cint": {
+   "bench": [],
+   "train": {
+    "apply_ledger": 1,
+    "clamp_sum": 3,
+    "count_within": 3,
+    "longest_run": 1,
+    "mean_floor": 1,
+    "mean_toward_zero": 3
+   }
+  },
+  "cint_generated": {
+   "bench": 96,
+   "train": 1434
+  },
+  "py": {
+   "dev": {
+    "best_segment_sum": 1,
+    "count_distinct_abs": 5,
+    "count_overlaps": 48,
+    "dense_ranks": 12,
+    "fair_split": 9,
+    "hamming": 5,
+    "hex_color": 6,
+    "histogram_bins": 3,
+    "interleave": 27,
+    "invoice_cents": 7,
+    "kth_distinct": 24,
+    "letter_words": 9,
+    "multiset_minus": 21,
+    "negatives_first": 12,
+    "power_of_two": 4,
+    "reverse_word_order": 9,
+    "same_letters": 11,
+    "totals_by_key": 12,
+    "window_max": 24,
+    "word_hits": 18
+   },
+   "guard": {},
+   "train": {
+    "add_days": 154,
+    "chunked": 36,
+    "common_prefix": 12,
+    "compare_versions": 2,
+    "count_vowels": 24,
+    "find_gaps": 5,
+    "first_positions": 12,
+    "is_leap": 24,
+    "last_index": 108,
+    "merge_counts": 12,
+    "merge_intervals": 7,
+    "merge_sorted": 28,
+    "month_days": 60,
+    "rotate_left": 72,
+    "running_max": 13,
+    "second_largest": 12,
+    "window_sums": 30
+   }
+  },
+  "py_generated": {
+   "dev": 555,
+   "guard": 128,
+   "train": 2928
+  }
+ },
+ "index_sha256": "ae144cd06722c938f6fcd665ac8624b882553b2923fb6712438b05fc9e144995",
+ "lines": [
+  "PASS gate 1 HumanEval, HumanEval+, MBPP, MBPP+: 18480/18480 gated planted items caught (stress, all mutations on the prompt alone: humaneval 159/164, humaneval_plus 159/164, mbpp 965/974, mbpp_plus 277/378; false positives on repo functions 2/138)",
+  "FAIL gate 1 LiveCodeBench: not indexed: no planted items, not covered; the screen fails closed for it",
+  "PASS gate 2 determinism: a second run from the seeds gives the same bytes for the five sets and both reports",
+  "PASS gate 2 cint: 1422 execution-verified trajectories (1,000 needed), cint-bench-64 64 tasks from 16 families none of the 31 train families share",
+  "PASS gate 2 python: 2317 fuzz-verified trajectories (2,000 needed), Dev-Ratchet-256 256 tasks from 22 families none of the 39 train families share, Guard-128 128 prompts",
+  "PASS gate 2 scrub: 0 hits in the five sets against heldout, humaneval, humaneval_plus, mbpp, mbpp_plus (receipt 564c8e7456fb8457)",
+  "FAIL gate 2 scrub LiveCodeBench: not covered, so no receipt is 0-hit against it",
+  "PASS gate 3 ratchet: 18/18 checks (improving pod promoted: True, one guard failure rejected: True)"
+ ],
+ "python": "3.13.18",
+ "receipts": {
+  "ratchet-selftest": "cc822b9624b77219663cc60fdb8065fcd1b3fa5d28cdd3c8019b9994550fa634",
+  "scrub-curricula": "564c8e7456fb8457c77cf5dc81236f0a7c71fd583a9a10cb35e9a35f6dddd48b",
+  "scrub-selftest": "f74778a8912cb25320f5c79df06ec774ea8727a62ffb76279c7c5a2ca5e306bf"
+ },
+ "reports": {
+  "cint-gen.json": "2f7e76e7a4d28c501e2e91084ae75709228a7b3e8887718f6f0fe786ad06a32a",
+  "py-gen.json": "110fbd14dcc7064c8dcd62938f69e019a6ef6349b71ee8a2e051fce6a08c96ab"
+ },
+ "schema": "datum-pod-check3-1",
+ "seal": {
+  "alg": "sha256-canonical-json",
+  "body_sha256": "3287c62708b20a9a3681d42afddda3fb8f91f033785da1c807e0d0cb5e053d14",
+  "note": "digest-sealed, not key-signed (no POD_SIGN_KEY)",
+  "signature": null,
+  "signed": false
+ },
+ "sets": {
+  "cint-bench-64.jsonl": {
+   "items": 64,
+   "sha256": "cb59c8552191f41a49104746bdf3779018b28ca5ccb57fbe6d37d9eca8121f9d"
+  },
+  "cint-train.jsonl": {
+   "items": 1422,
+   "sha256": "6290adf295ac8f39a949859778da33823830c5e320ac6c9e222425a7eb5819ce"
+  },
+  "dev-ratchet-256.jsonl": {
+   "items": 256,
+   "sha256": "8bfb38b017b1f68f9545c0ce58324f5f699dccb82b7b1a6d7bab336d0379113c"
+  },
+  "guard-128.jsonl": {
+   "items": 128,
+   "sha256": "e676497cc0997ffbef2ef1df80dd32c2bd08e4e8cc6e3c121fc2e689e0012934"
+  },
+  "py-train.jsonl": {
+   "items": 2317,
+   "sha256": "1f43117201f79ed6f6cfd7497fafe2629cb7c91d288e9e38a22e40cc52393ccd"
+  }
+ },
+ "source_commit": "543aa07d48b3ac9f4825eb88407672eecfc030d7573eb38e5edd486a9726059e",
+ "steps": {
+  "gate1-scrub-selftest": {
+   "command": "python3 tools/pod_scrub.py selftest WORK/scrub-index.npz WORK/bench --json WORK/check3/scrub-selftest.json",
+   "exit": 1,
+   "wall_s": 37.8
+  },
+  "gate2-cintgen-gen": {
+   "command": "python3 tools/pod_cintgen.py gen WORK/check3/cur --build WORK/cint033-build --index WORK/scrub-index.npz",
+   "exit": 0,
+   "wall_s": 54.8
+  },
+  "gate2-pyfuzz-gen": {
+   "command": "python3 tools/pod_pyfuzz.py gen WORK/check3/cur --index WORK/scrub-index.npz",
+   "exit": 0,
+   "wall_s": 86.2
+  },
+  "gate2-scrub-scan": {
+   "command": "python3 tools/pod_scrub.py scan WORK/scrub-index.npz WORK/check3/cur/py-train.jsonl WORK/check3/cur/dev-ratchet-256.jsonl WORK/check3/cur/guard-128.jsonl WORK/check3/cur/cint-train.jsonl WORK/check3/cur/cint-bench-64.jsonl --receipt WORK/check3/scrub-curricula.json --allow-missing lcb",
+   "exit": 0,
+   "wall_s": 19.1
+  },
+  "gate3-ratchet-selftest": {
+   "command": "python3 tools/pod_ratchet.py selftest --dev WORK/check3/cur/dev-ratchet-256.jsonl --guard WORK/check3/cur/guard-128.jsonl --json WORK/check3/ratchet-selftest.json",
+   "exit": 0,
+   "wall_s": 3.8
+  }
+ },
+ "tools": {
+  "pod_check3.sh": "b1f1c71b9b835f105d220d3e6ef7f7076da58e1450e4ef2e1496b7300e4bbca8",
+  "pod_cintgen.py": "44e65439e2f0b749e64109572b539d11c5301e99a012185d3a05698d09d1a145",
+  "pod_pyfuzz.py": "4763f2a38af8ecc526bb5a9adcec57a706afd477beb7df8c601129cbcd86fb30",
+  "pod_ratchet.py": "f519611f8f6e798a80820f4929b590a48b4424d29c3148276f6c7898d0a6041c",
+  "pod_scrub.py": "7728c7751efb7604c7e952546036f91cd65885817c20a15adedc342d367d29b4",
+  "pod_scrub_background.json": "59791a9b71e77a285a202d658d0229151dc912b9e8c9a5982e1170b9ea8d47e3"
+ }
+}

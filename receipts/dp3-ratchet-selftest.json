@@ -1,0 +1,106 @@
+{
+ "cases": [
+  {
+   "case": "grader: base solves equal the planted solves",
+   "detail": "100/256",
+   "ok": true
+  },
+  {
+   "case": "grader: every planted guard answer passes",
+   "detail": "128/128",
+   "ok": true
+  },
+  {
+   "case": "improve-a: promote",
+   "detail": "",
+   "ok": true
+  },
+  {
+   "case": "regress-guard: reject",
+   "detail": "guard: 1 pass to fail (guard/000/prose)",
+   "ok": true
+  },
+  {
+   "case": "digest-94: reject",
+   "detail": "guard: 97/103 out-of-domain digests kept (94.17 %), needs 95 %",
+   "ok": true
+  },
+  {
+   "case": "nll-0011: reject",
+   "detail": "nll: +0.001100 nats, needs at most +0.0010",
+   "ok": true
+  },
+  {
+   "case": "dev-plus-2: reject",
+   "detail": "dev: +2 solves (+0.78 points), needs +3 or +1.5 points",
+   "ok": true
+  },
+  {
+   "case": "edge-b: promote",
+   "detail": "",
+   "ok": true
+  },
+  {
+   "case": "splice-1-ood: reject",
+   "detail": "guard: 102/103 out-of-domain digests kept (99.03 %), needs 100 %",
+   "ok": true
+  },
+  {
+   "case": "splice-c: promote",
+   "detail": "",
+   "ok": true
+  },
+  {
+   "case": "ledger: the incumbent is splice-c after the planted steps",
+   "detail": "",
+   "ok": true
+  },
+  {
+   "case": "receipt: per-task transition matrix of improve-a",
+   "detail": "{\"FF\": 148, \"FP\": 8, \"PF\": 0, \"PP\": 100}",
+   "ok": true
+  },
+  {
+   "case": "receipt: regress-guard names its one pass-to-fail prompt",
+   "detail": "guard/000/prose",
+   "ok": true
+  },
+  {
+   "case": "incomparable results are refused",
+   "detail": "",
+   "ok": true
+  },
+  {
+   "case": "audit: an exact rerun of the incumbent passes",
+   "detail": "",
+   "ok": true
+  },
+  {
+   "case": "audit: a rerun that differs rolls back to the promotion before it",
+   "detail": "",
+   "ok": true
+  },
+  {
+   "case": "rollback: to the base",
+   "detail": "",
+   "ok": true
+  },
+  {
+   "case": "determinism: a second ledger gives byte-identical receipts",
+   "detail": "",
+   "ok": true
+  }
+ ],
+ "dev_sha256": "8bfb38b017b1f68f9545c0ce58324f5f699dccb82b7b1a6d7bab336d0379113c",
+ "gate3": "PASS",
+ "guard_sha256": "e676497cc0997ffbef2ef1df80dd32c2bd08e4e8cc6e3c121fc2e689e0012934",
+ "schema": "datum-pod-ratchet-selftest-1",
+ "seal": {
+  "alg": "sha256-canonical-json",
+  "body_sha256": "cc822b9624b77219663cc60fdb8065fcd1b3fa5d28cdd3c8019b9994550fa634",
+  "note": "digest-sealed, not key-signed (no POD_SIGN_KEY)",
+  "signature": null,
+  "signed": false
+ },
+ "tool_sha256": "f519611f8f6e798a80820f4929b590a48b4424d29c3148276f6c7898d0a6041c"
+}

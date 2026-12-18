@@ -1,0 +1,57 @@
+{
+ "bench_families": 16,
+ "build": {
+  "cint_version": "cint 0.3.3\ncompiler source identity 736404476b7c974bb8cabc3de0c52199d055acfe9ee950fc0d921309a612ef6d\nruntime contract cint-rt-3",
+  "tool_version": "0.3.3",
+  "tree": "cint source tree 4e79fe2d"
+ },
+ "counts": {
+  "cint-bench-64.jsonl": 64,
+  "cint-train.jsonl": 1422
+ },
+ "files": {
+  "cint-bench-64.jsonl": "cb59c8552191f41a49104746bdf3779018b28ca5ccb57fbe6d37d9eca8121f9d",
+  "cint-train.jsonl": "6290adf295ac8f39a949859778da33823830c5e320ac6c9e222425a7eb5819ce"
+ },
+ "generated": {
+  "bench": 96,
+  "train": 1434
+ },
+ "index": "ae144cd06722c938f6fcd665ac8624b882553b2923fb6712438b05fc9e144995",
+ "references_failing": [],
+ "refused_by_screen": {
+  "bench": [],
+  "train": {
+   "apply_ledger": 1,
+   "clamp_sum": 3,
+   "count_within": 3,
+   "longest_run": 1,
+   "mean_floor": 1,
+   "mean_toward_zero": 3
+  }
+ },
+ "schema": "datum-pod-cintgen-1",
+ "seed": 20261218,
+ "train_families": 31,
+ "train_kinds": {
+  "repair/compile": 880,
+  "repair/fault": 162,
+  "repair/wrong": 132,
+  "synth": 248
+ },
+ "variants": 8,
+ "witness_codes": {
+  "C1043": 208,
+  "C2001": 128,
+  "C2002": 16,
+  "C2050": 296,
+  "C2060": 32,
+  "C2101": 16,
+  "C2102": 8,
+  "C3001": 176,
+  "E_BOUNDS": 125,
+  "E_DIV_ZERO": 13,
+  "E_OVERFLOW": 24,
+  "wrong_output": 132
+ }
+}

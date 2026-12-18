@@ -1,0 +1,144 @@
+{
+ "coverage": {
+  "allowed_missing": [
+   "lcb"
+  ],
+  "covered": [
+   "heldout",
+   "humaneval",
+   "humaneval_plus",
+   "mbpp",
+   "mbpp_plus"
+  ],
+  "missing": [
+   "lcb"
+  ]
+ },
+ "datasets": [
+  {
+   "clean_items": 2317,
+   "hit_items": 0,
+   "items": 2317,
+   "name": "py-train.jsonl",
+   "sha256": "1f43117201f79ed6f6cfd7497fafe2629cb7c91d288e9e38a22e40cc52393ccd"
+  },
+  {
+   "clean_items": 256,
+   "hit_items": 0,
+   "items": 256,
+   "name": "dev-ratchet-256.jsonl",
+   "sha256": "8bfb38b017b1f68f9545c0ce58324f5f699dccb82b7b1a6d7bab336d0379113c"
+  },
+  {
+   "clean_items": 128,
+   "hit_items": 0,
+   "items": 128,
+   "name": "guard-128.jsonl",
+   "sha256": "e676497cc0997ffbef2ef1df80dd32c2bd08e4e8cc6e3c121fc2e689e0012934"
+  },
+  {
+   "clean_items": 1422,
+   "hit_items": 0,
+   "items": 1422,
+   "name": "cint-train.jsonl",
+   "sha256": "6290adf295ac8f39a949859778da33823830c5e320ac6c9e222425a7eb5819ce"
+  },
+  {
+   "clean_items": 64,
+   "hit_items": 0,
+   "items": 64,
+   "name": "cint-bench-64.jsonl",
+   "sha256": "cb59c8552191f41a49104746bdf3779018b28ca5ccb57fbe6d37d9eca8121f9d"
+  }
+ ],
+ "hit_items": 0,
+ "hits": [],
+ "index": {
+  "params": {
+   "ast_frac": 0.8,
+   "ast_min": 2,
+   "ast_nodes": 6,
+   "df_max": 3,
+   "mask_frac": 0.2,
+   "mask_min": 4,
+   "n": 8,
+   "name_raw": 1,
+   "raw2_frac": 0.25,
+   "raw2_min": 2,
+   "raw_abs": 20,
+   "raw_frac": 0.1,
+   "raw_min": 4,
+   "token": "lexical, lowercased, quotes folded",
+   "unit": "each part of a task alone"
+  },
+  "sha256": "ae144cd06722c938f6fcd665ac8624b882553b2923fb6712438b05fc9e144995",
+  "sources": {
+   "heldout": {
+    "files": [
+     "tools/g0_heldout.json"
+    ],
+    "index_sha256": "4148d5147efd83720a93c3cff4d5b8ff53af54cb48d562771263cff53cc66f1d",
+    "manifest_sha256": "064db3464407e34136bcc61406ab1df47203d832fafd574dbc1b3de2abc758e8",
+    "parts": 108,
+    "status": "indexed",
+    "tasks": 108
+   },
+   "humaneval": {
+    "files": {
+     "HumanEval.jsonl.gz": "b796127e635a67f93fb35c04f4cb03cf06f38c8072ee7cee8833d7bee06979ef"
+    },
+    "index_sha256": "73bd52b368cbb5fb48828cdb7d03b86d9da3e804860faa636e13bf39dfb49f0d",
+    "parts": 492,
+    "status": "indexed",
+    "tasks": 164
+   },
+   "humaneval_plus": {
+    "files": {
+     "HumanEvalPlus.jsonl.gz": "272720b90ac375502c8ed23cd791c2a93dfb22a911641a494da74a426c09f101"
+    },
+    "index_sha256": "5a506de4bb47a4931e0b1717ab5ea9030f6b6deabc0dbd101f9482dfe0a5b9be",
+    "parts": 820,
+    "status": "indexed",
+    "tasks": 164
+   },
+   "lcb": {
+    "files": [
+     "test5.jsonl",
+     "test6.jsonl"
+    ],
+    "status": "missing"
+   },
+   "mbpp": {
+    "files": {
+     "mbpp.jsonl": "ccf64ceae9c5403bf50a044cb6d505bfd2a2963ee58338ba268fd65beab92a9f"
+    },
+    "index_sha256": "307f1112fca8af6edd4608f06fc5b096335ced8ecad66c71b57e851147dbf809",
+    "parts": 2924,
+    "status": "indexed",
+    "tasks": 974
+   },
+   "mbpp_plus": {
+    "files": {
+     "MbppPlus.jsonl.gz": "af43697e8791c4c149bdfd6b489d8b5412507551ac20e28a439f650b8225db63"
+    },
+    "index_sha256": "e1d188f7b84f966c81093dfb4e2e8aa0075f561a82bf1169297272c99b9f339e",
+    "parts": 1890,
+    "status": "indexed",
+    "tasks": 378
+   }
+  }
+ },
+ "schema": "datum-pod-scrub-1",
+ "seal": {
+  "alg": "sha256-canonical-json",
+  "body_sha256": "564c8e7456fb8457c77cf5dc81236f0a7c71fd583a9a10cb35e9a35f6dddd48b",
+  "note": "digest-sealed, not key-signed (no POD_SIGN_KEY)",
+  "signature": null,
+  "signed": false
+ },
+ "tool": {
+  "path": "tools/pod_scrub.py",
+  "sha256": "7728c7751efb7604c7e952546036f91cd65885817c20a15adedc342d367d29b4"
+ },
+ "verdict": "clean-partial"
+}

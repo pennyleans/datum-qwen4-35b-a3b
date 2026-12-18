@@ -1,0 +1,94 @@
+{
+ "counts": {
+  "dev-ratchet-256.jsonl": 256,
+  "guard-128.jsonl": 128,
+  "py-train.jsonl": 2317
+ },
+ "dev_families": 33,
+ "dev_families_kept": 22,
+ "dev_kinds": {
+  "repair": 148,
+  "synth": 108
+ },
+ "files": {
+  "dev-ratchet-256.jsonl": "8bfb38b017b1f68f9545c0ce58324f5f699dccb82b7b1a6d7bab336d0379113c",
+  "guard-128.jsonl": "e676497cc0997ffbef2ef1df80dd32c2bd08e4e8cc6e3c121fc2e689e0012934",
+  "py-train.jsonl": "1f43117201f79ed6f6cfd7497fafe2629cb7c91d288e9e38a22e40cc52393ccd"
+ },
+ "generated": {
+  "dev": 555,
+  "guard": 128,
+  "train": 2928
+ },
+ "guard_domains": {
+  "math": 26,
+  "prose": 26,
+  "python": 25,
+  "shell": 25,
+  "sql": 26
+ },
+ "index": "ae144cd06722c938f6fcd665ac8624b882553b2923fb6712438b05fc9e144995",
+ "references_failing_oracle": {},
+ "refused_by_screen": {
+  "dev": {
+   "best_segment_sum": 1,
+   "count_distinct_abs": 5,
+   "count_overlaps": 48,
+   "dense_ranks": 12,
+   "fair_split": 9,
+   "hamming": 5,
+   "hex_color": 6,
+   "histogram_bins": 3,
+   "interleave": 27,
+   "invoice_cents": 7,
+   "kth_distinct": 24,
+   "letter_words": 9,
+   "multiset_minus": 21,
+   "negatives_first": 12,
+   "power_of_two": 4,
+   "reverse_word_order": 9,
+   "same_letters": 11,
+   "totals_by_key": 12,
+   "window_max": 24,
+   "word_hits": 18
+  },
+  "guard": {},
+  "train": {
+   "add_days": 154,
+   "chunked": 36,
+   "common_prefix": 12,
+   "compare_versions": 2,
+   "count_vowels": 24,
+   "find_gaps": 5,
+   "first_positions": 12,
+   "is_leap": 24,
+   "last_index": 108,
+   "merge_counts": 12,
+   "merge_intervals": 7,
+   "merge_sorted": 28,
+   "month_days": 60,
+   "rotate_left": 72,
+   "running_max": 13,
+   "second_largest": 12,
+   "window_sums": 30
+  }
+ },
+ "sandbox": "network namespace (unshare -rn) and socket disabled",
+ "schema": "datum-pod-pyfuzz-1",
+ "seed": 20261218,
+ "train_families": 48,
+ "train_families_kept": 39,
+ "train_ops": {
+  "bool_op": 192,
+  "cmp_boundary": 182,
+  "drop_abs": 36,
+  "drop_guard": 132,
+  "index_shift": 851,
+  "init_value": 180,
+  "membership": 180,
+  "range_bound": 274,
+  "slice_bound": 218,
+  "unicode_narrow": 72
+ },
+ "variants": 12
+}
