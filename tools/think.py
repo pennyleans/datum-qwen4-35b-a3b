@@ -13,7 +13,8 @@ grades of the answers tools/think.sh draws with the L-7 sampler. Python standard
   think.py fetch-train DATA [MB]
       The first MB (default 48) megabytes of nvidia/OpenScience OS-Q3-235B-4.jsonl (synthetic four-choice
       science questions, CC-BY-4.0, decontaminated by its makers against GPQA, MMLU and MMLU-Pro), whole lines
-      only, as DATA/osci.jsonl; prints its SHA-256. For training a Mod, never for grading one.
+      only, as DATA/osci.jsonl; prints its SHA-256. A public dataset: no token is sent. For training a Mod,
+      never for grading one.
   think.py prompts DATA TOK MODEL OUT --train N
       OUT/osci-N.ids and .tasks: N questions of osci.jsonl in the order of SHA-256(SALT, line), in the GPQA
       prompt's layout, each with the letter its reference solution ends on. Scrub them (tools/mod_scrub.py)
@@ -91,7 +92,6 @@ def fetch_train(data, mb=48):
     out = os.path.join(data, "osci.jsonl")
     if not os.path.exists(out):
         req = urllib.request.Request(OSCI, headers={"Range": f"bytes=0-{int(mb) * (1 << 20) - 1}"})
-        if hf_token(): req.add_header("Authorization", "Bearer " + hf_token())
         with urllib.request.urlopen(req) as r: b = r.read()
         with open(out + ".part", "wb") as f: f.write(b[: b.rfind(b"\n") + 1])
         os.replace(out + ".part", out)
