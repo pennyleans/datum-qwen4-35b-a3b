@@ -14,6 +14,8 @@ tiny.gguf, pins that file as the set's second (engram_sha256):  m2 ... A.mod.ggu
   OUT/scales_patch.mod.gguf  patch: the same experts whole, the base's blocks with those scales written in (and
                          expert 3): the same logits as scales.mod.gguf
   OUT/scales_iq.mod.gguf patch, layer 4 (IQ4_XS bank): scales, refused
+  OUT/scales_nodown.mod.gguf, OUT/scales_noids.mod.gguf  scales.mod.gguf without layer 2's down bank, without layer
+                         3's scale_ids: refused
   OUT/mod_patch.equiv    the byte copies that give the base patch.mod.gguf patches: per line the target
                          (tiny_gt.gguf or tiny.gguf), its offset, the offset in patch.mod.gguf, the length
                          (multiples of 32)
@@ -156,7 +158,17 @@ def rescale(ttype, raw):
     return rec.tobytes(), b.tobytes()
 
 
-ws = head(os.path.join(out, 'scales.mod.gguf'), 'patch', sorted(SC), 'tiny-scales')
+class Keep:                                       # the tensors of scales.mod.gguf, written once all exist
+    def __init__(self): self.t = []
+    def tensor(self, *a, **k): self.t.append((a, k))
+    def write(self, name, drop=()):
+        w = head(os.path.join(out, name), 'patch', sorted(SC), 'tiny-scales')
+        for a, k in self.t:
+            if a[0] not in drop: w.tensor(*a, **k)
+        w.close()
+
+
+ws = Keep()
 wp = head(os.path.join(out, 'scales_patch.mod.gguf'), 'patch', sorted(SC), 'tiny-scales-patch')
 for il in sorted(SC):
     p, b = f'blk.{il}.mod.', f'blk.{il}.'
@@ -189,7 +201,9 @@ for il in sorted(SC):
     wp.tensor(p + 'ffn_gate_exps.weight', [E, F, len(ids)], gtype, b''.join(full[e][0] for e in ids))
     wp.tensor(p + 'ffn_up_exps.weight', [E, F, len(ids)], utype, b''.join(full[e][1] for e in ids))
     wp.tensor(p + 'ffn_down_exps.weight', [F, E, len(ids)], dtype, b''.join(full[e][2] for e in ids))
-ws.close(); wp.close()
+ws.write('scales.mod.gguf'); wp.close()
+ws.write('scales_nodown.mod.gguf', {'blk.2.mod.ffn_down_exps.weight'})   # whole experts without their down bank: refused
+ws.write('scales_noids.mod.gguf', {'blk.3.mod.scale_ids'})               # .scales without scale_ids: refused
 
 # scales on a bank that is not GT1_XS or GT2_XS (layer 4: IQ4_XS)
 w = head(os.path.join(out, 'scales_iq.mod.gguf'), 'patch', [4], 'tiny-scales-iq')

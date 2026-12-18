@@ -136,6 +136,16 @@ if command -v "$cxx" >/dev/null 2>&1; then
             { echo "FAIL: host emulation, patch mod ($a) is not the pinned mod_patch_logits and mod_patch_root"; exit 1; }
         echo "PASS: host emulation, patch mod ($a)"
     done
+    # scales (L-9): fixtures/scales.mod.gguf gives new block scales for whole experts; the card uploads a copy of each
+    # bank with them written in and gives the CPU's bytes (DIGESTS: mod_scales_logits)
+    for b in s-0 s-13 p-33-1 p-7-0; do
+        case $b in s-*) a="--fuse ${b#s-}" ;; *) a="--prefill --batch $(echo "$b" | cut -d- -f2) --tensor ${b##*-}" ;; esac
+        "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --grid --check ref $a "$here/fixtures/scales.mod.gguf" "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-scales-$b.log" 2>&1 || true
+        grep -q "^check: the card's bytes equal the CPU's" "$out/emu-scales-$b.log" || { cat "$out/emu-scales-$b.log"; echo "FAIL: host emulation, scales mod ($a) differs from the CPU pass"; exit 1; }
+        [ "$(awk '/^logits digest/ {print $3}' "$out/emu-scales-$b.log")" = "$(awk '$1 == "mod_scales_logits" {print $2}' "$here/DIGESTS")" ] ||
+            { echo "FAIL: host emulation, scales mod ($a) is not the pinned mod_scales_logits"; exit 1; }
+        echo "PASS: host emulation, scales mod ($a)"
+    done
     "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --check ref "$here/fixtures/in.mod.gguf" "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-mod-splice.log" 2>&1 &&
         { echo "FAIL: host emulation ran a splice mod"; exit 1; }
     grep -q "a splice mod (L-9) has no card kernels yet" "$out/emu-mod-splice.log" || { cat "$out/emu-mod-splice.log"; echo "FAIL: host emulation, splice mod not refused by name"; exit 1; }

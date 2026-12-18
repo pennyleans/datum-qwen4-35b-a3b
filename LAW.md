@@ -318,9 +318,9 @@ data not at a multiple of 64 bytes; a pin that is not the file's SHA-256 (`--all
 set and prints that the run is not a law run); a set of only mods; a mod after a model file; a splice mod
 over a base that is not edition 3 with `routed_hadamard`; in a patch, a type other than the base bank's, a
 router patch over a router that is not F32, a write into a file the mod does not pin, an expert written
-by two mods, scales over a bank that is not GT1_XS or GT2_XS, a record that fails L-8b rule 1 or 3, or an
-expert in both `expert_ids` and `scale_ids`. Tools that read the base itself (`gtcal`) refuse mods. Backends: Windows refuses a patch (a
-private view there charges the whole file); the CUDA backend runs patch mods on the patched bytes and
+by two mods, scales over a bank that is not GT1_XS or GT2_XS or not in a pinned file, a record that fails
+L-8b rule 1 or 3, `.scales` without `scale_ids`, or an expert in both `expert_ids` and `scale_ids`. Tools that read the base itself (`gtcal`) refuse mods. Backends: Windows refuses a patch that writes whole
+experts (a private view there charges the whole file; scales need no private view); the CUDA backend runs patch mods on the patched bytes and
 refuses splice mods until it has their kernels, and uploads a bank with a mod's scales from a copy;
 Metal refuses every mod until checked.
 
@@ -356,7 +356,8 @@ Metal refuses every mod until checked.
 | `in.mod.gguf` (margins 0), `patch.mod.gguf` (layers 1, 2, 7, experts 1 and 5, router rows at 7, pins `tiny.gguf` as the second file) and the two together: scalar, 1 thread, token by token; AVX2, 1 thread, token by token; AVX2, all threads, layer by layer | one digest each: `06dba8e1...2d04f1` (474 entries), `bba24751...3988d8`, `617c7b9b...cc4c29` |
 | Copies of `tiny_gt.gguf` and `tiny.gguf` with `patch.mod.gguf`'s rows written in (`fixtures/mod_patch.equiv`), with no mod and with `in.mod.gguf` in front (`--allow-base-mismatch`) | `bba24751...3988d8` and `617c7b9b...cc4c29` |
 | `scales.mod.gguf` (scales for layer 0's 8 experts and experts 2 and 6 of layers 2 and 3, the merged gate and up bank at 2; expert 3 of layer 2 whole) and `scales_patch.mod.gguf` (the same experts whole: the base's blocks with those records written in, and expert 3): scalar, 1 thread, token by token; AVX2, 1 thread, token by token; AVX2, all threads, layer by layer | one digest, `7bd0e77a...c5e5bf`; with `patch.mod.gguf`, in either order, `0d126e69...572505` |
-| 36 cases: 28 byte patches of the mod files (`fixtures/mod.refuse`) and 8 sets (a wrong patch type, one expert patched twice, only mods, a wrong base, a mod after the model, a splice over an edition 2 base, scales over an IQ4_XS bank, one expert's scales from two mods) | each refused with its reason |
+| 38 cases: 28 byte patches of the mod files (`fixtures/mod.refuse`) and 10 sets (a wrong patch type, one expert patched twice, only mods, a wrong base, a mod after the model, a splice over an edition 2 base, scales over an IQ4_XS bank, one expert's scales from two mods, whole experts without a down bank beside scales, `.scales` without `scale_ids`) | each refused with its reason |
+| CUDA emulation (`-DDF_EMU`): `scales.mod.gguf` in front of the base, token by token (`--fuse 0`, `13`) and in passes of 33 (tensor kernels) and 7 positions | equal to the CPU at every position and layer; `7bd0e77a...c5e5bf` |
 | CUDA emulation (`-DDF_EMU`): `patch.mod.gguf` in front of the base, token by token (`--fuse 0`, `13`) and in passes of 33 positions with the tensor kernels | equal to the CPU at every position and layer; `bba24751...3988d8`, grid root `ce54e0c6...07c476`; `in.mod.gguf` refused by name |
 | Every edition 3 and edition 2 digest in `DIGESTS` | unchanged |
 

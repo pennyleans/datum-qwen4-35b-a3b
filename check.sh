@@ -298,7 +298,7 @@ fi
 mx=$here/fixtures; mod_in=""; mod_patch=""; mod_mix=""; mod_scales=""; mod_refused=0
 if [ -n "$gt_logits" ]; then
     ok=1
-    for f in birth in out patch wrongtype scales scales_patch scales_iq; do
+    for f in birth in out patch wrongtype scales scales_patch scales_iq scales_nodown scales_noids; do
         [ "$(sum "$mx/$f.mod.gguf")" = "$(pin "mod_${f}_file")" ] || { note FAIL "fixtures/$f.mod.gguf is not the pinned file"; ok=0; }
     done
     [ "$(sum "$here/fixtures/mod.refuse")" = "$(pin mod_refuse)" ] && [ "$(sum "$here/fixtures/mod_patch.equiv")" = "$(pin mod_equiv)" ] ||
@@ -355,7 +355,8 @@ if [ -n "$gt_logits" ] && [ $ok = 1 ]; then
     for c in "wrongtype.mod.gguf gt tiny|a patch type differs from the base bank's" "patch.mod.gguf patch.mod.gguf gt tiny|is patched by two mods" \
              "in.mod.gguf|no model file, only mods" "in.mod.gguf tiny|is not the base file's SHA-256" \
              "gt in.mod.gguf tiny|a mod comes before the model's files" "--allow-base-mismatch in.mod.gguf tiny|a splice mod needs an edition 3 base" \
-             "scales_iq.mod.gguf gt tiny|scales need GT1_XS or GT2_XS banks" "scales.mod.gguf scales.mod.gguf gt tiny|is patched by two mods"; do
+             "scales_iq.mod.gguf gt tiny|scales need GT1_XS or GT2_XS banks" "scales.mod.gguf scales.mod.gguf gt tiny|is patched by two mods" \
+             "scales_nodown.mod.gguf gt tiny|K outside 1 .. 256" "scales_noids.mod.gguf gt tiny|scales without scale_ids"; do
         n_case=$((n_case + 1)); files=""
         for f in ${c%%|*}; do
             case $f in gt) files="$files $gtf" ;; tiny) files="$files $tiny" ;; --*) files="$files $f" ;; *) files="$files $mx/$f" ;; esac
