@@ -52,7 +52,7 @@ if command -v python3 >/dev/null 2>&1; then
 fi
 cc=${CC:-gcc}; cxx=${CXX:-g++}
 fl="-std=c17 -ffp-contract=off -Wall -Wextra -O2 -DDF_CUDA $ef -I$here/src"
-src="$here/src/m3.c $here/src/df_card.c $here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
+src="$here/src/m3.c $here/src/df_card.c $here/src/df_model.c $here/src/df_mod.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
 set -- "$m2"/m2-*-O2-base
 want=$("$1" --ids "$m2/ids.txt" "$m2/tiny.gguf" 2>/dev/null | awk '/^logits digest/ {print $3; exit}' || true)
 # the same against the pins of the edition 3 synthetic model (DIGESTS: tiny_gt_logits, tiny_gt_root)
@@ -125,6 +125,21 @@ if command -v "$cxx" >/dev/null 2>&1; then
         "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --grid --check ref --prefill --batch $n --tensor $tc "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-gt-prefill-$b.log" 2>&1 || true
         judge_gt "host emulation, edition 3, prefill with $n positions in a pass, --tensor $tc" "$out/emu-gt-prefill-$b.log"
     done
+    # mods (L-9): fixtures/patch.mod.gguf patches experts of tiny_gt.gguf and tiny.gguf at load; the card takes the patched
+    # bytes and gives the CPU's (DIGESTS: mod_patch_logits, mod_patch_root). A splice mod is refused by name until its kernels land.
+    for b in s-0 s-13 p-33-1; do
+        case $b in s-*) a="--fuse ${b#s-}" ;; *) a="--prefill --batch $(echo "$b" | cut -d- -f2) --tensor ${b##*-}" ;; esac
+        "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --grid --check ref $a "$here/fixtures/patch.mod.gguf" "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-mod-$b.log" 2>&1 || true
+        grep -q "^check: the card's bytes equal the CPU's" "$out/emu-mod-$b.log" || { cat "$out/emu-mod-$b.log"; echo "FAIL: host emulation, patch mod ($a) differs from the CPU pass"; exit 1; }
+        [ "$(awk '/^logits digest/ {print $3}' "$out/emu-mod-$b.log")" = "$(awk '$1 == "mod_patch_logits" {print $2}' "$here/DIGESTS")" ] &&
+            [ "$(awk '/^grid root/ {print $3}' "$out/emu-mod-$b.log")" = "$(awk '$1 == "mod_patch_root" {print $2}' "$here/DIGESTS")" ] ||
+            { echo "FAIL: host emulation, patch mod ($a) is not the pinned mod_patch_logits and mod_patch_root"; exit 1; }
+        echo "PASS: host emulation, patch mod ($a)"
+    done
+    "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --check ref "$here/fixtures/in.mod.gguf" "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-mod-splice.log" 2>&1 &&
+        { echo "FAIL: host emulation ran a splice mod"; exit 1; }
+    grep -q "a splice mod (L-9) has no card kernels yet" "$out/emu-mod-splice.log" || { cat "$out/emu-mod-splice.log"; echo "FAIL: host emulation, splice mod not refused by name"; exit 1; }
+    echo "PASS: host emulation refuses a splice mod by name"
     # --place 1 (the default; the legs above name no layout): the experts' gate and up tensors place by place on the card; --place 0: block by block
     "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref --place 0 "$m2/tiny.gguf" > "$out/emu-place.log" 2>&1 || true
     judge "host emulation, --place 0" "$out/emu-place.log"

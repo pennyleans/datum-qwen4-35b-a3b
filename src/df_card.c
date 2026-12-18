@@ -538,6 +538,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     /* the kernels fix two shapes: RoPE pairs (s, s + 32), and vectors of at least 64 under it */
     if (m->n_rot != 64 || m->head_dim < 64 || m->head_dim % 32 || m->head_dim > 256 || m->n_head > 8 * m->n_head_kv || m->idx_dim < 64 || m->n_used > 32 || m->n_expert > 256 || m->ssm_state > 32 * DF_GQ || m->ssm_conv_k > 4 || m->kpool > 32 ||
         m->n_head_kv < 1 || m->n_head % m->n_head_kv || m->n_head / m->n_head_kv > DF_QR) refuse("model shape outside the card kernels", 0);
+    if (m->n_splice) refuse("a splice mod (L-9) has no card kernels yet; run it on the CPU", 0);
 
     int E = m->n_embd, hc = m->hc, hcd = hc * E, lr = m->hc_lr, hd = m->head_dim, nh = m->n_head, nkv = m->n_head_kv;
     int S = m->ssm_state, kd = S * m->ssm_k_heads, vd = S * m->ssm_v_heads, cd = 2 * kd + vd, U = m->n_used, F = m->n_ff_exp, Fs = m->n_ff_shexp;

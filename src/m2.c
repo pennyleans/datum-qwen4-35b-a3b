@@ -69,8 +69,8 @@ static int32_t draft(void *user, int pos, int32_t pick, const float *lg) {
 static double now(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
 
 int main(int argc, char **argv) {
-    const char *backend = "ref", *ids = NULL, *lout = NULL, *paths[8];
-    int threads = 1, n_ctx = 0, last = 0, greedy = 0, np = 0, prefill = 0, stop[8], n_stop = 0, edition = 2, dump_asked = 0, mtp = -1;
+    const char *backend = "ref", *ids = NULL, *lout = NULL, *paths[DF_MAX_MOD + 2];
+    int threads = 1, n_ctx = 0, last = 0, greedy = 0, np = 0, prefill = 0, stop[8], n_stop = 0, edition = 2, dump_asked = 0, mtp = -1, lflags = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--backend") && i + 1 < argc) backend = argv[++i];
         else if (!strcmp(argv[i], "--threads") && i + 1 < argc) threads = atoi(argv[++i]);
@@ -88,6 +88,7 @@ int main(int argc, char **argv) {
             edition = argv[i][0] - '0';
         }
         else if (!strcmp(argv[i], "--last")) last = 1;
+        else if (!strcmp(argv[i], "--allow-base-mismatch")) lflags |= DF_LOAD_ANY_BASE;
         else if (!strcmp(argv[i], "--prefill")) prefill = 1;
         else if (!strcmp(argv[i], "--mtp") && i + 1 < argc) mtp = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--oracle") && i + 1 < argc) {
@@ -96,7 +97,7 @@ int main(int argc, char **argv) {
             while (fscanf(of, "%ld", &ov) == 1) { oracle = (int32_t *)realloc(oracle, sizeof *oracle * (size_t)(n_oracle + 1)); oracle[n_oracle++] = (int32_t)ov; }
             fclose(of);
         }
-        else if (np < 8) paths[np++] = argv[i];
+        else if (np < DF_MAX_MOD + 2) paths[np++] = argv[i];
         else { fprintf(stderr, "refused: more than 8 files\n"); return 2; }
     }
     if (!ids || np == 0) { fprintf(stderr, "usage: m2 [--backend B] [--threads N] [--ctx N] --ids FILE [--logits OUT] [--last] [--greedy N] [--stop ID] [--tap NAME] [--edition 1|2] MODEL.gguf [MORE.gguf]\n"); return 2; }
@@ -124,8 +125,9 @@ int main(int argc, char **argv) {
     if (n_tok == 0) { fprintf(stderr, "refused: no token ids in %s\n", ids); return 3; }
 
     char err[256];
-    df_model *m = df_model_load(paths, np, err, sizeof err);
+    df_model *m = df_model_load_flags(paths, np, lflags, err, sizeof err);
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
+    if (lflags) printf("BASE MISMATCH ALLOWED: mods may name another base; not a law run\n");
     if (n_ctx <= 0) n_ctx = n_tok + greedy;
     df_ctx *c = df_ctx_new(m, K, n_ctx, threads);
     if (edition == 1) { df_ctx_edition1(c, 1); printf("EDITION 1: float form on coded weights; not a law run\n"); }
@@ -170,6 +172,7 @@ int main(int argc, char **argv) {
     double dt = now() - t0;
     df_hex(k.chain, 32, hex);
     printf("logits digest %s\n", hex);
+    if (m->n_mod) printf("mods %d, splice entries %ld\n", m->n_mod, df_ctx_mod_entries(c));
     printf("wall time %.2f s, %d steps, %.2f tok/s\n", dt, total, dt > 0 ? total / dt : 0.0);
     if (dumpf) { int e = ferror(dumpf); if (fclose(dumpf) != 0 || e) { fprintf(stderr, "refused: the --dump file was not written whole\n"); return 1; } }
     df_ctx_free(c); df_model_free(m); free(lg); free(tok);

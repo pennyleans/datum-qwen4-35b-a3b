@@ -11,6 +11,6 @@ build_tok() {
 
 # Build only the forward pass and the requested backend.
 build_ask() {
-    $cc $base $omp -DDF_INFERENCE "$here/src/ask.c" "$here/src/df_model.c" "$here/src/df_gguf.c" \
-        "$here/src/df_math.c" "$here/src/df_trig.c" "$here/src/df_common.c" "$@" -lm -o "$out/generate"
+    $cc $base $omp -DDF_INFERENCE "$here/src/ask.c" "$here/src/df_model.c" "$here/src/df_mod.c" "$here/src/df_gguf.c" \
+        "$here/src/df_math.c" "$here/src/df_trig.c" "$here/src/df_common.c" "$here/src/sha256.c" "$@" -lm -o "$out/generate"
 }

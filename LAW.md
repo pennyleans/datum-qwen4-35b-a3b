@@ -6,6 +6,8 @@ adds storage and changes nothing before it: four balanced ternary block types (L
 Walsh-Hadamard rotation at the routed experts and the n-gram rows of a file that uses them (L-5b), and
 their refusals (L-8b). A file without edition 3 tensors gives its edition 2 bytes, and every edition 2
 digest stands. An earlier draft named edition 3 was withdrawn on 2026-12-13, before any release.
+Edition 3.2 (draft, 2026-12-18) adds mods (L-9): files in front of a model that write experts
+into it at load or add experts to its choice. A set without a mod gives its edition 3 bytes.
 Route: own runtime on the stock GGUF.
 The law fixes, for every operation a forward pass of Qwen4-35B-A3B needs, one result in bytes.
 `src/df_ref.c` is the definition; this page says what it does. Any backend (SIMD, threads, a card)
@@ -242,6 +244,55 @@ and GT2_XS rows as stored, a run of 32 trits at a time, and form the same intege
 `df_int_block`; they refuse any other edition 3 product. The n-gram table rows are decoded and rotated on
 the host, as on the CPU. The Metal kernels run on an Apple M4 (see the evidence table).
 
+## L-9 Mods (edition 3.2, draft)
+
+A mod is a GGUF file, named `*.mod.gguf`, given ahead of a model's files; a mod after a model file is
+refused. It changes no operation of this law: a patch mod writes experts into the base before any backend
+reads them, and a splice mod adds experts that the router may choose. Mods mount in the order given.
+`df_mod_mount` in `src/df_mod.c` is the definition.
+
+Keys: `datum.mod.version` (U32) 1; `datum.mod.name`, printable ASCII without spaces, 1 to 71 bytes;
+`datum.mod.base_sha256`, 64 lowercase hex digits, the SHA-256 of the set's first file that is not a mod;
+optional `datum.mod.engram_sha256`, the same for the set's second file (the n-gram table file of a release
+set), checked when the set has a second file; `datum.mod.mode`, `patch` or `splice`; `datum.mod.layers`,
+U32 array, strictly ascending, each below the layer count (the MTP block counts); `datum.gt.law_edition` 3.
+A mod pins no other mod. Hashing reads each pinned file once per load (about 2 minutes for a 15.7 GB file
+on one core).
+
+Tensors, for each listed layer L, K experts (K from `ffn_down_exps.weight`):
+
+| Tensor | Type and shape | Mode |
+|---|---|---|
+| `blk.L.mod.ffn_gate_exps.weight`, `blk.L.mod.ffn_up_exps.weight`, `blk.L.mod.ffn_down_exps.weight` | DF_GT1_XS or DF_GT2_XS, the base bank's shape with K experts | both |
+| `blk.L.mod.ffn_gate_inp.weight` | F32 [n_embd, K], finite, no -0.0 | splice; patch, optional |
+| `blk.L.mod.expert_ids` | I32 [K], strictly ascending in 0 .. n_expert - 1 | patch |
+| `blk.L.mod.gate_margin` | F32 [K], each 0 or more (+inf allowed), no -0.0 | splice |
+
+Patch: for each id, the loader copies the mod's gate, up and down rows (and router rows, if given) over
+that expert of layer L in a private copy of the mapped pages; the files on disk are unchanged. A patch
+writes only into a file the mod pins. The types are the base bank's. The set then gives the bytes of
+base files with those rows written in.
+
+Splice: the router of each spliced expert gives z_k (an L-4 dot of the layer input, as for the base
+router), and s_k = z_k - margin_k. Let b be the base logit of the layer's n_used-th pick. If no s_k > b,
+the layer is the base's layer. Otherwise the n_used picks are the largest under the key (base pick: its
+logit; spliced expert with s_k > b: s_k), larger first; ties: a base pick before a spliced expert, base
+picks in their order, spliced experts in mount order. The weights are the softmax (L-6) of the n_expert base
+logits followed by every z_k of the layer, entered or not, taken at the picks and normalized as for the base
+(so a large z_k behind a large margin lowers the picks' sum, down to the base's floor of 2^-14). A spliced
+expert reads H_64 x and H_64 h (L-5b), so its base must be edition 3 with `datum.gt.routed_hadamard` true.
+Spliced experts of one layer: at most 256.
+
+Refusals, besides L-8b on every edition 3 block of a mod: a key above missing or out of its range; a
+mod tensor that is no part of its layers and mode, or a name twice; a part with another type, shape, or
+data not at a multiple of 64 bytes; a pin that is not the file's SHA-256 (`--allow-base-mismatch` runs the
+set and prints that the run is not a law run); a set of only mods; a mod after a model file; a splice mod
+over a base that is not edition 3 with `routed_hadamard`; in a patch, a type other than the base bank's, a
+router patch over a router that is not F32, a write into a file the mod does not pin, or an expert written
+by two mods. Tools that read the base itself (`gtcal`) refuse mods. Backends: Windows refuses a patch (a
+private view there charges the whole file); the CUDA backend runs patch mods on the patched bytes and
+refuses splice mods until it has their kernels; Metal refuses every mod until checked.
+
 ## Evidence at edition 3 (`sh check.sh`)
 
 | Check | Result |
@@ -264,6 +315,17 @@ the host, as on the CPU. The Metal kernels run on an Apple M4 (see the evidence 
 | Metal on an Apple M4 (24 GB): the real 35B file with its MTP block (`blk.40`, Q5_K experts, staged as a spillover layer), check prompt and 27 greedy steps: MTP off; `df_card_generate` with D 3; forced drafts with D 3 and 7 | logits digest `747fcc60...9282e9` in every run, with 12 to 14 drafts rejected and rolled back; draft digests equal the CPU's: `25b2a7c3...f9fe32`, `069d8b9d...728902`, `d553c406...bb123d` |
 | The CUDA emulation: converter records from `gtcal tap-card` (the card in passes of 7 or 32 positions, a fresh context per sequence of 32) against `gtcal tap` (CPU steps), 9 sequences of `fixtures/tiny.ids`: edition 2 layers 0, 3, 5; edition 3 layers 1, 2, 7; the MTP block alone | the same bytes |
 | Every edition 2 digest in `DIGESTS` | unchanged |
+
+## Evidence for mods (edition 3.2, draft; `sh check.sh`, `sh run_m3.sh`)
+
+| Check | Result |
+|---|---|
+| `fixtures/birth.mod.gguf` (splice, layers 0, 2, 4, 6, 3 experts each, down all zero, margins +inf) and `out.mod.gguf` (margins 1e6) in front of `tiny_gt.gguf` and `tiny.gguf`, written by `tools/make_tiny_mod.py`, 300 positions, AVX2, all threads | the base's logits digest `bb215928...743a86`, no expert enters |
+| `in.mod.gguf` (margins 0), `patch.mod.gguf` (layers 1, 2, 7, experts 1 and 5, router rows at 7, pins `tiny.gguf` as the second file) and the two together: scalar, 1 thread, token by token; AVX2, 1 thread, token by token; AVX2, all threads, layer by layer | one digest each: `06dba8e1...2d04f1` (474 entries), `bba24751...3988d8`, `617c7b9b...cc4c29` |
+| Copies of `tiny_gt.gguf` and `tiny.gguf` with `patch.mod.gguf`'s rows written in (`fixtures/mod_patch.equiv`), with no mod and with `in.mod.gguf` in front (`--allow-base-mismatch`) | `bba24751...3988d8` and `617c7b9b...cc4c29` |
+| 27 cases: 21 byte patches of the mod files (`fixtures/mod.refuse`) and 6 sets (a wrong patch type, one expert patched twice, only mods, a wrong base, a mod after the model, a splice over an edition 2 base) | each refused with its reason |
+| CUDA emulation (`-DDF_EMU`): `patch.mod.gguf` in front of the base, token by token (`--fuse 0`, `13`) and in passes of 33 positions with the tensor kernels | equal to the CPU at every position and layer; `bba24751...3988d8`, grid root `ce54e0c6...07c476`; `in.mod.gguf` refused by name |
+| Every edition 3 and edition 2 digest in `DIGESTS` | unchanged |
 
 ## Evidence at M1
 

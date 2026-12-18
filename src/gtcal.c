@@ -208,6 +208,7 @@ int main(int argc, char **argv) {
     fclose(f);
     df_model *m = df_model_load((const char **)(argv + 6 + card), argc - 6 - card, err, sizeof err);
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
+    if (m->n_mod) { fprintf(stderr, "refused: %s\n", "gtcal takes no mods (L-9): its taps are of the base"); df_model_free(m); return 3; }
     int mtp = m->mtp && want[m->n_layer];     /* the MTP block alone: the whole trunk, and the block at each fed position's index - 1 */
     if (top > m->n_layer - !m->mtp || (mtp && n_want != 1)) { fprintf(stderr, "refused: layers 0 .. %d, or the MTP block %d alone\n", m->n_layer - 1, m->n_layer); return 3; }
     if (!mtp) { m->n_layer = top + 1; m->mtp = 0; }     /* later layers do not change the taps of these */

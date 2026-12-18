@@ -164,6 +164,7 @@ df_gguf *df_gguf_open(df_gguf *g, const char *path, char *err, int cap) {
     for (int i = t0; i < g->n_t; i++) {
         df_tensor *t = &g->t[i];
         int el, bb = df_type_block(t->type, &el);
+        if (t->type == DF_I32) { el = 1; bb = 4; }      /* held for its bounds only: no product reads I32 */
         uint64_t rows = (uint64_t)(t->ne[1] * t->ne[2] * t->ne[3]);
         t->bytes = bb ? (size_t)((uint64_t)t->ne[0] / (uint64_t)el * (uint64_t)bb * rows) : 0;
         uint64_t o = base + off[i - t0];
@@ -186,6 +187,25 @@ void df_gguf_close(df_gguf *g) {
     for (int i = 0; i < g->n_kv; i++) free(g->kv[i].key);
     for (int i = 0; i < g->n_t; i++) free((void *)g->t[i].name);
     free((void *)g->map); free(g->map_n); free(g->kv); free(g->t); free(g);
+}
+
+int df_gguf_map(const df_gguf *g, int i, const uint8_t **p, size_t *n) {
+    if (!g || i < 0 || i >= g->n_map) return 1;
+    *p = g->map[i]; *n = g->map_n[i]; return 0;
+}
+
+int df_gguf_write(const df_gguf *g, const uint8_t *dst, const void *src, size_t n) {
+    int in = 0;
+    for (int i = 0; i < g->n_map; i++) in |= dst >= g->map[i] && n <= g->map_n[i] && (size_t)(dst - g->map[i]) <= g->map_n[i] - n;
+    if (!in) return 1;
+#ifdef _WIN32
+    (void)src; return 1;       /* a copy-on-write view charges commit for the whole file: not taken yet */
+#else
+    uintptr_t pg = (uintptr_t)sysconf(_SC_PAGESIZE), a = (uintptr_t)dst & ~(pg - 1), b = ((uintptr_t)dst + n + pg - 1) & ~(pg - 1);
+    if (mprotect((void *)a, b - a, PROT_READ | PROT_WRITE)) return 1;    /* MAP_PRIVATE: the pages become this process's copy */
+    memcpy((void *)(uintptr_t)dst, src, n);
+    return mprotect((void *)a, b - a, PROT_READ) ? 1 : 0;
+#endif
 }
 
 const df_tensor *df_gguf_tensor(const df_gguf *g, const char *name) {

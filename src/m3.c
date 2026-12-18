@@ -48,7 +48,7 @@
  * --f32-down hold the hyper-connection down weights on the card as the binary32 values the
  *            decoder gives (more card memory, no decode in that product); same bytes out
  * Prints the same "logits digest" line as m2, so a card and a CPU compare by one line.
- * build: cc -std=c17 -O2 -ffp-contract=off -DDF_CUDA -Isrc src/m3.c src/df_card.c src/df_model.c src/df_gguf.c
+ * build: cc -std=c17 -O2 -ffp-contract=off -DDF_CUDA -Isrc src/m3.c src/df_card.c src/df_model.c src/df_mod.c src/df_gguf.c
  *           src/df_math.c src/df_trig.c src/df_common.c src/df_ref.c src/sha256.c -ldl -lm
  *        host emulation of the card: add -DDF_EMU and link df_fwd_emu.cpp and df_emu.cpp built with a C++ compiler */
 #define _CRT_SECURE_NO_WARNINGS 1
@@ -123,14 +123,15 @@ static void on_logits(void *user, int pos, const float *lg) {
 }
 
 int main(int argc, char **argv) {
-    const char *ptx = NULL, *ids = NULL, *lout = NULL, *check = NULL, *dry = NULL, *paths[8];
-    int threads = 1, n_ctx = 0, last = 0, greedy = 0, np = 0, grid = 0, profile = 0, kernels = 0;
+    const char *ptx = NULL, *ids = NULL, *lout = NULL, *check = NULL, *dry = NULL, *paths[DF_MAX_MOD + 2];
+    int threads = 1, n_ctx = 0, last = 0, greedy = 0, np = 0, grid = 0, profile = 0, kernels = 0, lflags = 0;
     int graph = DF_CARD_GRAPH, block = DF_CARD_BLOCK, block_wide = DF_CARD_WIDE, block_deep = DF_CARD_DEEP;
     int f32_down = DF_CARD_F32_DOWN, par = DF_CARD_PAR, fuse = DF_CARD_FUSE;
     int place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1, seqs = 0;
     for (int i = 1; i < argc; i++) {
         if ((!strcmp(argv[i], "--ptx") || !strcmp(argv[i], "--metal")) && i + 1 < argc) ptx = argv[++i];
         else if (!strcmp(argv[i], "--threads") && i + 1 < argc) threads = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--allow-base-mismatch")) lflags |= DF_LOAD_ANY_BASE;
         else if (!strcmp(argv[i], "--ctx") && i + 1 < argc) n_ctx = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ids") && i + 1 < argc) ids = argv[++i];
         else if (!strcmp(argv[i], "--logits") && i + 1 < argc) lout = argv[++i];
@@ -165,7 +166,7 @@ int main(int argc, char **argv) {
             while (fscanf(of, "%ld", &ov) == 1) { oracle = (int32_t *)realloc(oracle, sizeof *oracle * (size_t)(n_oracle + 1)); oracle[n_oracle++] = (int32_t)ov; }
             fclose(of);
         }
-        else if (np < 8) paths[np++] = argv[i];
+        else if (np < DF_MAX_MOD + 2) paths[np++] = argv[i];
         else { fprintf(stderr, "refused: more than 8 files\n"); return 2; }
     }
     if (!ptx || !ids || np == 0) {
@@ -217,8 +218,9 @@ int main(int argc, char **argv) {
 
     char err[256], name[128], hex[65];
     uint8_t sha[32];
-    df_model *m = df_model_load(paths, np, err, sizeof err);
+    df_model *m = df_model_load_flags(paths, np, lflags, err, sizeof err);
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
+    if (lflags) printf("BASE MISMATCH ALLOWED: mods may name another base; not a law run\n");
     if (n_ctx <= 0) n_ctx = seqs ? max_len : n_tok + greedy;
     double t0 = now();
     if (df_card_options(block, block_wide, block_deep, f32_down, par, fuse)) { fprintf(stderr, "refused: --block and --block-deep take a multiple of 32 up to 1024, --block-wide up to 512\n"); return 2; }

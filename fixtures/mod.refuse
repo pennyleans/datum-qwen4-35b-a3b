@@ -1,0 +1,21 @@
+in.mod.gguf base_sha256 208 49 is not the base file's SHA-256
+in.mod.gguf base_sha256_upper 209 65 64 lowercase hex digits
+in.mod.gguf version 122 2 datum.mod.version is not 1
+in.mod.gguf law_edition 89 2 datum.gt.law_edition is not 3
+in.mod.gguf name_key 147 88 datum.mod.name missing
+in.mod.gguf mode 311 102 is not patch or splice
+in.mod.gguf layers_order 356 0 strictly ascending in 0 .. n_layer - 1
+in.mod.gguf layers_range 364 99 strictly ascending in 0 .. n_layer - 1
+in.mod.gguf margin_negative 235328 0,0,128,191 a margin is negative
+in.mod.gguf margin_nan 235332 0,0,192,127 a margin is negative
+in.mod.gguf margin_minus_zero 235336 0,0,0,128 a margin is negative
+in.mod.gguf margin_minus_inf 235328 0,0,128,255 a margin is negative
+in.mod.gguf router_inf 462760 0,0,128,127 non-finite or -0.0 router weight
+in.mod.gguf d_minus_zero 4928 0,128 L-8b rule 1
+in.mod.gguf stray_tensor 1527 88 is not a part of
+in.mod.gguf alignment 429 32 multiple of 64 bytes
+patch.mod.gguf ids_order 126404 1 expert_ids are not strictly ascending
+patch.mod.gguf ids_range 126404 8 expert_ids are not strictly ascending
+patch.mod.gguf ids_negative 126400 255,255,255,255 expert_ids are not strictly ascending
+patch.mod.gguf engram_sha256 318 48 is not the second file's SHA-256
+patch.mod.gguf engram_unpinned 305 88 a patch writes into a file the mod does not pin

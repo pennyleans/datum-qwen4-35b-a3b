@@ -69,8 +69,8 @@ static int lines(int32_t **ids_out, int **len_out, int *n_seq, int *max) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 7 && argc != 8) {
-        fprintf(stderr, "usage: ask THREADS_OR_PTX PROMPT_COUNT MAX_TOKENS STOP1 STOP2 MODEL [TABLE] (PROMPT_COUNT 0: one prompt a line)\n");
+    if (argc < 7 || argc > 6 + DF_MAX_MOD + 2) {
+        fprintf(stderr, "usage: ask THREADS_OR_PTX PROMPT_COUNT MAX_TOKENS STOP1 STOP2 [MOD ...] MODEL [TABLE] (PROMPT_COUNT 0: one prompt a line)\n");
         return 2;
     }
     int n = number(argv[2]), limit = number(argv[3]), stop1 = number(argv[4]), stop2 = number(argv[5]);
@@ -94,8 +94,7 @@ int main(int argc, char **argv) {
     int ctx = n + (limit - 1);
 
     char err[256];
-    const char *paths[] = {argv[6], argv[7]};
-    df_model *m = df_model_load(paths, argc - 6, err, sizeof err);
+    df_model *m = df_model_load((const char **)(argv + 6), argc - 6, err, sizeof err);   /* mods (L-9), the model, its table */
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
     answer a = {m->n_vocab, 0};
 #if defined(DF_CUDA) || defined(DF_METAL)

@@ -99,7 +99,7 @@ if [ "$digest" = 0 ]; then
     where=$(sed -n 's/^device //p' "$out/run.log")
     speed=$(grep '^wall time' "$out/run.log")
 else
-    fwd="$here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
+    fwd="$here/src/df_model.c $here/src/df_mod.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
     if [ "$card_be" = cuda ]; then
         $cc $base $fl $omp $cuda "$here/src/m3.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/m3"
         "$out/m3" --ptx "$ptx" --ids "$out/prompt.ids" --prefill --last --greedy $((max - 1)) $stop "$model" ${table:+"$table"} > "$out/run.log"

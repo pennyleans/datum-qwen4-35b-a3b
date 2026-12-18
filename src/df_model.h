@@ -8,6 +8,15 @@
 
 #define DF_MAX_LAYER 64
 #define DF_MAX_PLE_HEADS 32
+#define DF_MAX_MOD 8                     /* mods mounted in one set (LAW.md L-9) */
+
+/* One splice mod's experts in one layer (L-9): k new experts after the base bank and those of the
+   mods mounted before it. gate and up are [n_embd, n_ff_exp, k], down [n_ff_exp, n_embd, k]. */
+typedef struct {
+    const df_tensor *gate, *up, *down;
+    const float *router, *margin;        /* [k][n_embd] router rows, [k] margins (>= 0, +inf allowed) */
+    int k;
+} df_splice;
 
 typedef struct {
     /* attention block mixer, FFN block mixer */
@@ -28,6 +37,7 @@ typedef struct {
     const df_tensor *gate_inp, *up_exps, *gate_exps, *gate_up_exps, *down_exps;
     const df_tensor *gate_shexp, *up_shexp, *down_shexp, *gate_inp_shexp;
     uint8_t rot_in, rot_mid;             /* edition 3, L-5b: the routed gate and up read H_64 x, down reads H_64 h */
+    df_splice sp[DF_MAX_MOD]; int n_sp, k_sp;   /* L-9: splice mods in mount order; k_sp experts in all */
 } df_layer;
 
 typedef struct {
@@ -56,13 +66,18 @@ typedef struct {
     const df_tensor *mtp_eh, *mtp_head_down, *mtp_head_up;
     const float *mtp_enorm, *mtp_hnorm, *mtp_head_norm;
     df_layer L[DF_MAX_LAYER];
+    /* L-9: mounted mods, in the order of the paths */
+    df_gguf *mod[DF_MAX_MOD]; int n_mod, n_splice, k_sp_max;
 } df_model;
 
 typedef struct df_ctx df_ctx;
 
 /* Load from one or more GGUF files (the main file, then the PLE table file). NULL on refusal,
- * with the reason in err. */
+ * with the reason in err. A file whose header holds datum.mod.version is a mod (L-9): it is
+ * mounted on the rest of the set, in path order, and must name the first other file's SHA-256. */
 df_model *df_model_load(const char **paths, int n_paths, char *err, int cap);
+#define DF_LOAD_ANY_BASE 1   /* L-9: mount mods whose datum.mod.base_sha256 names another file (not a law run) */
+df_model *df_model_load_flags(const char **paths, int n_paths, int flags, char *err, int cap);
 void df_model_free(df_model *m);
 
 /* A context holds the caches for n_ctx positions. threads <= 1 runs single-threaded; the result
@@ -76,6 +91,8 @@ int df_ctx_pos(const df_ctx *c);
 /* 1 when any of the n values is an infinity or a NaN (L-1: such a result is a refusal). */
 int df_nonfinite(const float *x, size_t n);
 int df_step(df_ctx *c, int32_t token, float *logits);
+/* L-9: the (position, layer) steps in which a splice mod's expert entered the top n_used, so far. */
+long df_ctx_mod_entries(const df_ctx *c);
 
 /* Feed T tokens layer by layer instead of token by token. The bytes are those of T calls of
  * df_step. fn, if not NULL, receives the logits of each fed position from index `from` on, in
