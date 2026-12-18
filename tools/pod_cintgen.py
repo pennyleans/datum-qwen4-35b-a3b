@@ -889,9 +889,11 @@ def build_cint(tree, out):
     return 0
 
 
-def grade(tasks, answers, bdir):
+def grade_tasks(tasks, answers, bdir):
+    """{task id: passed} of answers (the last fenced block, or the whole text) run with each task's harness"""
     build = load_build(bdir)
     work = tempfile.mkdtemp(prefix="podcint-grade-")
+    out = {}
     try:
         for t in tasks:
             a = answers.get(t["id"])
@@ -900,9 +902,10 @@ def grade(tasks, answers, bdir):
             if code:
                 r = run(build, code.strip() + "\n\n" + t["harness"], os.path.join(work, "g"))
                 ok = r.get("out") == t["expected_output"] and "fault" not in r
-            print(json.dumps(dict(id=t["id"], passed=ok)))
+            out[t["id"]] = ok
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    return out
 
 
 def main():
@@ -918,7 +921,8 @@ def main():
     if a.cmd == "grade":
         tasks = [json.loads(l) for l in open(a.tasks) if l.strip()]
         ans = {r["id"]: r["output"] for r in (json.loads(l) for l in open(a.answers) if l.strip())}
-        return grade(tasks, ans, a.build)
+        for k, v in grade_tasks(tasks, ans, a.build).items(): print(json.dumps(dict(id=k, passed=v)))
+        return 0
 
 
 if __name__ == "__main__":
