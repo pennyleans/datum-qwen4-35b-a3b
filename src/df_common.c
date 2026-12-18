@@ -2,6 +2,7 @@
 #include "df.h"
 #include "df_bits.h"
 #include <math.h>
+#include <string.h>
 
 const int8_t df_kv_iq4nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
 
@@ -320,4 +321,69 @@ void df_topk(const float *x, int n, int k, int32_t *idx) {
         idx[p] = i;
         if (have < k) have++;
     }
+}
+
+/* ---- L-7 sampling (edition 3.2, draft) ---- */
+
+/* SplitMix64's output number i + 1 from state seed: a counter, so a draw depends on (seed, i) alone. */
+uint64_t df_counter(uint64_t seed, uint64_t i) {
+    uint64_t z = seed + (i + 1) * 0x9E3779B97F4A7C15u;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9u;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBu;
+    return z ^ (z >> 31);
+}
+
+int32_t df_sample(const df_sampler *s, const float *lg, int n, int64_t pos) {
+    int32_t idx[DF_TOP_K_MAX];
+    uint64_t w[DF_TOP_K_MAX], all = 0, keep = 0;
+    if (!s || !(s->temp > 0.0f) || s->top_k <= 1) { df_topk(lg, n, 1, idx); return idx[0]; }
+    int k = s->top_k < n ? s->top_k : n, m = 0;
+    uint64_t top_p = s->top_p < 1000000u ? s->top_p : 1000000u;       /* the flags keep both in range; a struct may not */
+    if (k > DF_TOP_K_MAX) k = DF_TOP_K_MAX;
+    df_topk(lg, n, k, idx);
+    w[0] = all = (uint64_t)1 << 24;
+    for (int i = 1; i < k; i++) {
+        float e = df_exp1((lg[idx[i]] - lg[idx[0]]) / s->temp);
+        w[i] = e >= 1.0f ? (uint64_t)1 << 24 : e > 0.0f ? (uint64_t)(e * 0x1p24f) : 0;    /* NaN (not finite logits, outside L-1): 0 */
+        all += w[i];
+    }
+    while (keep * 1000000u < top_p * all) keep += w[m++];
+    uint64_t u = ((df_counter(s->seed, (uint64_t)pos) >> 32) * keep) >> 32;
+    for (int i = 0;; i++) { if (u < w[i]) return idx[i]; u -= w[i]; }
+}
+
+/* "D[.DDDDDD]" as an integer count of millionths; -1 if not that form or above max. */
+static long millionths(const char *v, long max) {
+    long r = 0, f = 1000000;
+    if (*v < '0' || *v > '9') return -1;
+    for (; *v >= '0' && *v <= '9'; v++) if ((r = r * 10 + (*v - '0')) > max / 1000000 + 1) return -1;
+    r *= 1000000;
+    if (*v == '.' && (v[1] < '0' || v[1] > '9')) return -1;          /* "5." is not a decimal here */
+    if (*v == '.') for (v++; *v >= '0' && *v <= '9'; v++) { if (f == 1) return -1; f /= 10; r += f * (*v - '0'); }
+    return *v || r > max ? -1 : r;
+}
+
+int df_sampler_flag(df_sampler *s, const char *flag, const char *v) {
+    long r;
+    if (strcmp(flag, "--seed") && strcmp(flag, "--temp") && strcmp(flag, "--top-k") && strcmp(flag, "--top-p")) return 0;
+    if (!v) return -1;      /* the flag is last, with no value */
+    if (!strcmp(flag, "--seed")) {
+        uint64_t x = 0;
+        if (!*v) return -1;
+        for (; *v; v++) {
+            if (*v < '0' || *v > '9' || x > (UINT64_MAX - (uint64_t)(*v - '0')) / 10) return -1;
+            x = x * 10 + (uint64_t)(*v - '0');
+        }
+        s->seed = x;
+    } else if (!strcmp(flag, "--temp")) {
+        if ((r = millionths(v, DF_TEMP_MAX)) < 0) return -1;
+        s->temp = (float)r / 1000000.0f;      /* r < 2^24: exact; one rounding to the binary32 nearest the decimal */
+    } else if (!strcmp(flag, "--top-k")) {
+        if (strchr(v, '.') || (r = millionths(v, (long)DF_TOP_K_MAX * 1000000)) < 1000000) return -1;     /* a whole number */
+        s->top_k = (int)(r / 1000000);
+    } else {
+        if ((r = millionths(v, 1000000)) < 1) return -1;
+        s->top_p = (uint32_t)r;
+    }
+    return 1;
 }

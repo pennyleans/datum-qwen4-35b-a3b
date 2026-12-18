@@ -678,6 +678,7 @@ struct df_card {
     /* The recurrent state of every layer (GDN st and cs, the n-gram history ph) in one region, so a
        snapshot of it is one block and goes back in one copy. */
     cu_ptr rec, rec_n;          /* the region; its bytes */
+    cu_ptr ck; size_t ck_stride; int *ck_pos, n_ck;    /* checkpoints (df_card_keep): the region and each one's position (-1: none) */
     /* MTP (GRAPH.md "MTP block"; m->mtp): the block is layer n_layer of L */
     int mtp_on, snap_on;        /* the block's caches follow the trunk; the running pass writes snapshots */
     cu_ptr sd;                  /* snapshot b of live address x is at x + sd + b rec_n (df_card_mtp; 0: none) */
@@ -1799,6 +1800,36 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
 void df_card_reset(df_card *c) {
     if (c->rec_n) dev_zero(c->rec, (size_t)c->rec_n);
     c->pos = 0; c->bad = 0;
+}
+
+/* ---- checkpoints (df_ctx_keep): the recurrent region and the trunk's last residual streams ---- */
+
+int df_card_keep(df_card *c, int n) {
+    if (n < 1 || n > 4096 || c->ck_pos) return 1;
+    if (!c->f_copy) c->f_copy = kget(c, "k_copy", &BXW, 0).f;
+    c->ck_stride = ((size_t)c->rec_n + (c->mh ? 4 * (size_t)c->g.hc * (size_t)c->g.E : 0) + 255) & ~(size_t)255;
+    c->ck_pos = (int *)xalloc((size_t)n, sizeof(int));
+    for (int i = 0; i < n; i++) c->ck_pos[i] = -1;
+    c->ck = room(c, (size_t)n * c->ck_stride);
+    c->n_ck = n;
+    return 0;
+}
+static void ck_copy(df_card *c, int slot, int out) {
+    cu_ptr q = c->ck + (cu_ptr)slot * c->ck_stride;
+    if (c->rec_n) { if (out) copy(c, q, c->rec, (size_t)c->rec_n / 4); else copy(c, c->rec, q, (size_t)c->rec_n / 4); }
+    if (c->mh) { if (out) copy(c, q + c->rec_n, c->mh, (size_t)c->g.hc * (size_t)c->g.E); else copy(c, c->mh, q + c->rec_n, (size_t)c->g.hc * (size_t)c->g.E); }
+}
+int df_card_save(df_card *c, int slot) {
+    if (c->bad || slot < 0 || slot >= c->n_ck) return 1;
+    ck_copy(c, slot, 1);
+    c->ck_pos[slot] = c->pos;
+    return 0;
+}
+int df_card_back(df_card *c, int slot) {
+    if (slot < 0 || slot >= c->n_ck || c->ck_pos[slot] < 0) return 1;
+    ck_copy(c, slot, 0);
+    c->pos = c->ck_pos[slot]; c->bad = 0;
+    return 0;
 }
 
 /* ---- generation with MTP drafts ---- */

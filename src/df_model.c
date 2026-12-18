@@ -357,6 +357,7 @@ struct df_ctx {
     int mtp_on;                   /* MTP: the block's caches follow the trunk */
     float *mres, *mh, *mrot;      /* MTP: its residual streams [hc * n_embd]; h_norm [hc * n_embd] and the pair [2 n_embd]; RoPE */
     float *snap; size_t snap_n;   /* the trunk's recurrent state after each position of a pass: [DF_MTP_MAX][snap_n] */
+    float *keep; int *keep_pos, n_keep; size_t keep_n;    /* checkpoints: [n_keep][keep_n], the position each holds (-1: none) */
 #ifndef DF_INFERENCE
     df_draft_fn draft; void *draft_user;
 #endif
@@ -407,9 +408,69 @@ void df_ctx_free(df_ctx *c) {
     free(c->tok); free(c->res); free(c->ph); free(c->rc); free(c->rs);
     free(c->t0); free(c->t1); free(c->t2); free(c->t3);
     free(c->sel_k); free(c->sel_v); free(c->att); free(c->vp); free(c->cells); free(c->pick); free(c->score);
-    free(c->mres); free(c->mh); free(c->mrot); free(c->snap); free(c);
+    free(c->mres); free(c->mh); free(c->mrot); free(c->snap); free(c->keep); free(c->keep_pos); free(c);
 }
 int df_ctx_pos(const df_ctx *c) { return c->pos; }
+int df_ctx_size(const df_ctx *c) { return c->n_ctx; }
+
+/* ---- checkpoints ---- */
+
+/* A checkpoint holds what a later position reads and the next token does not rewrite: the recurrent
+   state (every linear layer's state and conv history, the n-gram history) and the residual streams of
+   the last fed position (the MTP block's input). The sparse layers' caches are kept by position, so the
+   positions below the checkpoint's are already right and the tokens fed after it overwrite the rest. */
+static size_t keep_floats(const df_model *m) {
+    int S = m->ssm_state, cd = 2 * S * m->ssm_k_heads + S * m->ssm_v_heads, nr = 0;
+    for (int il = 0; il < m->n_layer; il++) nr += m->recr[il];
+    return (size_t)nr * ((size_t)m->ssm_v_heads * (size_t)S * (size_t)S + (size_t)(m->ssm_conv_k - 1) * (size_t)cd)
+         + (m->ple_layer >= 0 ? (size_t)((m->ple_kern - 1) * m->ple_ngram) * (size_t)(m->hc * m->n_embd) : 0)
+         + (size_t)(m->hc * m->n_embd);
+}
+int df_ctx_keep(df_ctx *c, int n) {
+    if (n < 1 || n > 4096 || c->keep) return 1;
+    c->keep_n = keep_floats(c->m);
+    c->keep = (float *)calloc((size_t)n * c->keep_n, sizeof(float));
+    c->keep_pos = (int *)malloc((size_t)n * sizeof(int));
+    if (!c->keep || !c->keep_pos) { free(c->keep); free(c->keep_pos); c->keep = NULL; c->keep_pos = NULL; return 1; }
+    for (int i = 0; i < n; i++) c->keep_pos[i] = -1;
+    c->n_keep = n;
+    return 0;
+}
+static void keep_copy(df_ctx *c, float *q, int out) {
+    const df_model *m = c->m;
+    int S = m->ssm_state, cd = 2 * S * m->ssm_k_heads + S * m->ssm_v_heads, hcd = m->hc * m->n_embd;
+    size_t nst = (size_t)m->ssm_v_heads * (size_t)S * (size_t)S, ncs = (size_t)(m->ssm_conv_k - 1) * (size_t)cd;
+    size_t nph = m->ple_layer >= 0 ? (size_t)((m->ple_kern - 1) * m->ple_ngram) * (size_t)hcd : 0;
+#define KC(dst, src, n) (out ? memcpy(q + (dst), (src), sizeof(float) * (n)) : memcpy((src), q + (dst), sizeof(float) * (n)))
+    size_t at = 0;
+    for (int il = 0; il < m->n_layer; il++) if (m->recr[il]) { KC(at, c->st[il], nst); KC(at + nst, c->cs[il], ncs); at += nst + ncs; }
+    if (nph) KC(at, c->ph, nph);
+    KC(at + nph, c->res, (size_t)hcd);
+#undef KC
+}
+int df_ctx_save(df_ctx *c, int slot) {
+    if (c->bad || slot < 0 || slot >= c->n_keep) return 1;
+    keep_copy(c, c->keep + (size_t)slot * c->keep_n, 1);
+    c->keep_pos[slot] = c->pos;
+    return 0;
+}
+void df_ctx_reset(df_ctx *c) {
+    const df_model *m = c->m;
+    int S = m->ssm_state, cd = 2 * S * m->ssm_k_heads + S * m->ssm_v_heads, hcd = m->hc * m->n_embd;
+    for (int il = 0; il < m->n_layer; il++) if (m->recr[il]) {
+        memset(c->st[il], 0, sizeof(float) * (size_t)m->ssm_v_heads * (size_t)S * (size_t)S);
+        memset(c->cs[il], 0, sizeof(float) * (size_t)(m->ssm_conv_k - 1) * (size_t)cd);
+    }
+    if (c->ph) memset(c->ph, 0, sizeof(float) * (size_t)((m->ple_kern - 1) * m->ple_ngram) * (size_t)hcd);
+    memset(c->res, 0, sizeof(float) * (size_t)hcd);
+    c->pos = 0; c->bad = 0;
+}
+int df_ctx_back(df_ctx *c, int slot) {
+    if (slot < 0 || slot >= c->n_keep || c->keep_pos[slot] < 0) return 1;
+    keep_copy(c, c->keep + (size_t)slot * c->keep_n, 0);
+    c->pos = c->keep_pos[slot]; c->bad = 0;
+    return 0;
+}
 #ifdef DF_INFERENCE
 #define TAP(name, il, x, n) ((void)sizeof(il))
 #else

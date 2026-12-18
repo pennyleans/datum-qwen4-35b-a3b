@@ -1,0 +1,95 @@
+/* JSON mode cases: a schema, a text, and what the check must say of it. Exit 0 when every case holds.
+ * want: 2 the text is a whole value, 1 a value can still follow from it, 0 refused at some byte,
+ * -1 the schema itself is refused. */
+#include "df_grammar.h"
+#include <stdio.h>
+#include <string.h>
+
+typedef struct { const char *schema, *text; int want; } tcase;
+
+static const tcase CASES[] = {
+    /* json_object mode: any object */
+    {NULL, "{}", 2}, {NULL, " \n{\"a\": [1, 2.5e-3, true, null, \"x\\u00e9\\n\"], \"b\": {\"c\": -0}}", 2},
+    {NULL, "[1]", 0}, {NULL, "\"s\"", 0}, {NULL, "{\"a\":1,}", 0}, {NULL, "{\"a\" 1}", 0}, {NULL, "{\"a\":01}", 0},
+    {NULL, "{\"a\":1} x", 0}, {NULL, "{\"a\":\"\x01\"}", 0}, {NULL, "{\"a\":\"\\q\"}", 0}, {NULL, "{\"a\":\"\xc3\"}", 0},
+    {NULL, "{\"a\":\"\xed\xa0\x80\"}", 0}, {NULL, "{\"a\":\"\xf0\x9f\x98\x80\"}", 2}, {NULL, "{\"a\": tru", 1}, {NULL, "{\"a\": trux", 0},
+    {NULL, "{\"a\":1.}", 0}, {NULL, "{\"a\":1e}", 0}, {NULL, "{\"a\":-}", 0}, {NULL, "{\"a\":1E+05}", 2}, {NULL, "{\"a\": 12", 1},
+    {NULL, "{                                                                  }", 0},
+    {NULL, "{\n  \"a\": [\n    1,\n\t\t2\n  ]\n}", 2}, {NULL, "{  }", 0}, {NULL, "{\n\n}", 0}, {NULL, "{\r\n}", 0}, {NULL, "{}\n", 0},
+    {NULL, "\n\n{}", 2}, {NULL, "\n\n\n\n\n\n\n\n\n{}", 0},
+    /* types and objects */
+    {"{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"age\":{\"type\":\"integer\"}},\"required\":[\"name\"]}",
+     "{\"name\": \"Ada\", \"age\": 36}", 2},
+    {"{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"age\":{\"type\":\"integer\"}},\"required\":[\"name\"]}",
+     "{\"age\": 36, \"name\": \"Ada\"}", 2},
+    {"{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"age\":{\"type\":\"integer\"}},\"required\":[\"name\"]}", "{\"age\": 36}", 0},
+    {"{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"age\":{\"type\":\"integer\"}},\"required\":[\"name\"]}", "{\"age\": 3.5", 0},
+    {"{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}}}", "{\"nam\": 1", 0},
+    {"{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}}}", "{\"name\": \"a\", \"name\"", 0},
+    {"{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}}}", "{\"name\": \"a\",", 0},
+    {"{\"type\":\"object\",\"properties\":{\"a\":{}},\"additionalProperties\":{\"type\":\"number\"}}", "{\"a\": [], \"zz\": 4}", 2},
+    {"{\"type\":\"object\",\"properties\":{\"a\":{}},\"additionalProperties\":{\"type\":\"number\"}}", "{\"zz\": \"4\"", 0},
+    {"{\"type\":\"object\",\"properties\":{\"a\":{}},\"additionalProperties\":true}", "{\"a\": 1, \"a\"", 0},
+    {"{\"type\":\"object\"}", "{\"anything\": {\"goes\": [null]}}", 2},
+    {"{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":12},\"minItems\":2,\"maxItems\":3}", "[1, 12]", 2},
+    {"{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":12},\"minItems\":2,\"maxItems\":3}", "[1]", 0},
+    {"{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":12},\"minItems\":2,\"maxItems\":3}", "[1,2,3,", 0},
+    {"{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":12},\"minItems\":2,\"maxItems\":3}", "[13", 0},
+    {"{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":12},\"minItems\":2,\"maxItems\":3}", "[0", 0},
+    {"{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":12},\"minItems\":2,\"maxItems\":3}", "[1", 1},
+    {"{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":12},\"minItems\":2,\"maxItems\":3}", "[-", 0},
+    {"{\"type\":\"integer\",\"minimum\":-5,\"exclusiveMaximum\":100}", "-5", 2},
+    {"{\"type\":\"integer\",\"minimum\":-5,\"exclusiveMaximum\":100}", "99", 2},
+    {"{\"type\":\"integer\",\"minimum\":-5,\"exclusiveMaximum\":100}", "100", 0},
+    {"{\"type\":\"integer\",\"minimum\":-5,\"exclusiveMaximum\":100}", "-6", 0},
+    {"{\"type\":\"number\",\"minimum\":0,\"maximum\":0.3}", "0.3", 2},
+    {"{\"type\":\"number\",\"minimum\":0,\"maximum\":0.3}", "0.31", 0},
+    {"{\"type\":\"number\",\"minimum\":0,\"maximum\":0.3}", "0.29999", 2},
+    {"{\"type\":\"number\",\"exclusiveMaximum\":0}", "0", 0},
+    {"{\"type\":\"number\",\"exclusiveMaximum\":0}", "-0.001", 2},
+    {"{\"type\":\"number\",\"minimum\":0}", "1e5", 0},
+    {"{\"type\":\"string\",\"minLength\":2,\"maxLength\":3}", "\"\xc3\xa9\\n\"", 2},
+    {"{\"type\":\"string\",\"minLength\":2,\"maxLength\":3}", "\"a\"", 0},
+    {"{\"type\":\"string\",\"minLength\":2,\"maxLength\":3}", "\"abcd", 0},
+    {"{\"type\":[\"string\",\"null\"]}", "null", 2}, {"{\"type\":[\"string\",\"null\"]}", "\"x\"", 2}, {"{\"type\":[\"string\",\"null\"]}", "1", 0},
+    {"{\"type\":\"boolean\"}", "false", 2}, {"{\"type\":\"boolean\"}", "fals", 1},
+    {"{\"enum\":[\"red\",\"green\",1,null]}", "\"green\"", 2}, {"{\"enum\":[\"red\",\"green\",1,null]}", "\"gree\"", 0},
+    {"{\"enum\":[\"red\",\"green\",1,null]}", "1", 2}, {"{\"enum\":[\"red\",\"green\",1,null]}", "2", 0},
+    {"{\"const\":{\"a\":[1,2]}}", "{\"a\":[1,2]}", 2}, {"{\"type\":\"string\",\"nullable\":true}", "null", 2},
+    /* unions, references, recursion */
+    {"{\"anyOf\":[{\"type\":\"object\",\"properties\":{\"kind\":{\"const\":\"circle\"},\"r\":{\"type\":\"number\"}},\"required\":[\"kind\",\"r\"]},"
+     "{\"type\":\"object\",\"properties\":{\"kind\":{\"const\":\"square\"},\"side\":{\"type\":\"number\"}},\"required\":[\"kind\",\"side\"]}]}",
+     "{\"kind\": \"square\", \"side\": 2}", 2},
+    {"{\"anyOf\":[{\"type\":\"object\",\"properties\":{\"kind\":{\"const\":\"circle\"},\"r\":{\"type\":\"number\"}},\"required\":[\"kind\",\"r\"]},"
+     "{\"type\":\"object\",\"properties\":{\"kind\":{\"const\":\"square\"},\"side\":{\"type\":\"number\"}},\"required\":[\"kind\",\"side\"]}]}",
+     "{\"kind\": \"square\", \"r\"", 0},
+    {"{\"$defs\":{\"node\":{\"type\":\"object\",\"properties\":{\"v\":{\"type\":\"integer\"},\"next\":{\"anyOf\":[{\"$ref\":\"#/$defs/node\"},{\"type\":\"null\"}]}},"
+     "\"required\":[\"v\",\"next\"]}},\"$ref\":\"#/$defs/node\"}", "{\"v\":1,\"next\":{\"v\":2,\"next\":null}}", 2},
+    {"{\"$defs\":{\"node\":{\"type\":\"object\",\"properties\":{\"v\":{\"type\":\"integer\"},\"next\":{\"anyOf\":[{\"$ref\":\"#/$defs/node\"},{\"type\":\"null\"}]}},"
+     "\"required\":[\"v\",\"next\"]}},\"$ref\":\"#/$defs/node\"}", "{\"v\":1,\"next\":{\"v\":2}}", 0},
+    {"{\"type\":\"object\",\"properties\":{\"tags\":{\"type\":\"array\",\"items\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"string\",\"maxLength\":1}]}}}}",
+     "{\"tags\": [\"a\", \"b\", \"c\", \"d\", \"e\", \"f\", \"g\", \"h\", \"i\", \"j\"]}", 2},
+    {"{\"title\":\"T\",\"description\":\"d\",\"type\":\"object\",\"properties\":{\"when\":{\"type\":\"string\",\"format\":\"date-time\"}}}", "{\"when\":\"x\"}", 2},
+    /* refused schemas */
+    {"{\"type\":\"string\",\"pattern\":\"^a\"}", "\"a\"", -1}, {"{\"type\":\"object\",\"required\":[\"x\"]}", "{}", -1},
+    {"{\"$ref\":\"https://example.com/s.json\"}", "{}", -1}, {"{\"type\":\"integer\",\"minimum\":3,\"maximum\":2}", "3", -1},
+    {"{\"type\":\"bogus\"}", "1", -1}, {"{\"allOf\":[{\"type\":\"object\"},{\"required\":[\"a\"]}]}", "{}", -1},
+    {"{\"enum\":[]}", "1", -1},
+};
+
+int main(void) {
+    int bad = 0, n = (int)(sizeof CASES / sizeof CASES[0]);
+    for (int i = 0; i < n; i++) {
+        const tcase *t = &CASES[i];
+        char err[256] = "";
+        dj *s = t->schema ? dj_parse(t->schema, strlen(t->schema), err, sizeof err) : NULL;
+        if (t->schema && !s) { printf("case %d: the schema does not parse: %s\n", i, err); bad++; continue; }
+        df_grammar *g = df_grammar_new(NULL, s, 0, err, sizeof err);
+        int got = !g ? -1 : !df_grammar_text(g, t->text, strlen(t->text)) ? 0 : df_grammar_done(g) ? 2 : 1;
+        if (got != t->want) { printf("case %d: got %d, want %d: %s | %s %s\n", i, got, t->want, t->schema ? t->schema : "(object)", t->text, g ? "" : err); bad++; }
+        df_grammar_free(g);
+        dj_free(s);
+    }
+    printf("%d of %d JSON mode cases hold\n", n - bad, n);
+    return bad != 0;
+}

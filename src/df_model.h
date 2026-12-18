@@ -70,6 +70,19 @@ void df_model_free(df_model *m);
 df_ctx *df_ctx_new(const df_model *m, const df_kernels *k, int n_ctx, int threads);
 void df_ctx_free(df_ctx *c);
 int df_ctx_pos(const df_ctx *c);
+int df_ctx_size(const df_ctx *c);    /* n_ctx */
+
+/* Checkpoints: going back to an earlier position of the same token path (a chat's earlier turn) without
+ * feeding it again. A checkpoint holds the recurrent state and the residual streams of the last fed
+ * position; the sparse layers' caches are kept by position, so going back needs nothing else. The bytes
+ * after going back are those of the same tokens fed from position 0. keep allocates n slots (once);
+ * save writes the state at df_ctx_pos into a slot; back restores it, position included, and clears a
+ * refusal. Nonzero on a bad slot, an empty slot or no memory. */
+int df_ctx_keep(df_ctx *c, int n);
+int df_ctx_save(df_ctx *c, int slot);
+int df_ctx_back(df_ctx *c, int slot);
+/* A fresh context on the same caches: position 0, the recurrent state zero (df_card_reset's). */
+void df_ctx_reset(df_ctx *c);
 
 /* Feed one token. logits (n_vocab) may be NULL to skip the output product. Returns nonzero on
  * refusal (L-8): bad token, full context, or a non-finite value. */

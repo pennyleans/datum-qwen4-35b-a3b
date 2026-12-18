@@ -81,6 +81,11 @@ void df_card_draft(df_card *c, df_draft_fn fn, void *user);    /* a test: fn may
 /* A fresh context on the same weights: position 0, the recurrent state zero (the caches hold nothing a
    later position reads before writing it). */
 void df_card_reset(df_card *c);
+/* Checkpoints, as df_ctx_keep, df_ctx_save and df_ctx_back (df_model.h): the recurrent region and the
+   trunk's last residual streams, copied on the card. */
+int df_card_keep(df_card *c, int n);
+int df_card_save(df_card *c, int slot);
+int df_card_back(df_card *c, int slot);
 #ifndef DF_INFERENCE
 /* Converter taps (src/gtcal.c, tools/quant_gt.py; not a law run): after the routed experts' products
    of each layer il with want[il] (n_layer: the MTP block), fn gets per position the record df_ctx_tap's

@@ -1,0 +1,45 @@
+/* The Qwen4 chat protocol of the upstream encoder (Qwen/Qwen4-35B-A3B, encoding_qwen4.py): OpenAI chat
+ * messages and tools in, prompt ids out; answer ids in, reasoning, text and tool calls out as they come.
+ * Protocol text is tokenized with control tokens on; message text with them off, so nothing a message
+ * says can become a control token. */
+#ifndef DF_CHAT_H
+#define DF_CHAT_H
+#include "df_json.h"
+#include "df_tok.h"
+
+typedef struct df_chat df_chat;
+enum { DF_THINK_O, DF_THINK_C, DF_CALL_O, DF_CALL_C, DF_IM_START, DF_IM_END, DF_EOT, DF_N_CONTROL };
+
+df_chat *df_chat_open(const char *model_path, char *err, int cap);
+void df_chat_close(df_chat *c);
+const df_tok *df_chat_tok(const df_chat *c);
+int32_t df_chat_id(const df_chat *c, int control);
+
+/* effort: xhigh, high, low or off (written into the first system turn; off also closes the think block of
+ * the generation prompt). preserve: earlier assistant turns keep their reasoning (the upstream default). */
+typedef struct { const char *effort; int preserve; } df_chat_opts;
+
+/* The prompt: ids (malloc'd) and their count, or -1 with the reason in err (a 400 for the server).
+ * marks get the positions worth a checkpoint: after the leading system turns, before the last message,
+ * and the whole prompt. */
+int df_chat_render(df_chat *c, const dj *messages, const dj *tools, const df_chat_opts *o,
+                   int32_t **ids, int marks[3], int *n_marks, char *err, int cap);
+/* One text as one user turn (ask.sh's layout). */
+int df_chat_render_text(df_chat *c, const char *text, const char *effort, int32_t **ids, char *err, int cap);
+
+/* The answer as it streams. Reasoning (until </think>), text, and tool calls (each whole, the bytes between
+ * <tool_call> and </tool_call>) go to emit in order, in valid UTF-8, outer white space trimmed. A stop string
+ * in the text ends the text before it. */
+enum { DF_PART_THINK, DF_PART_TEXT, DF_PART_CALL };
+typedef void (*df_emit_fn)(void *user, int part, const char *s, size_t n);
+typedef struct df_stream df_stream;
+df_stream *df_stream_new(const df_chat *c, int thinking, const char *const *stops, int n_stops, df_emit_fn emit, void *user);
+/* One answer id. 1 when the answer is over (an end token or a stop string); the id is not text then. */
+int df_stream_push(df_stream *s, int32_t id);
+void df_stream_end(df_stream *s);       /* the rest of what is held back */
+void df_stream_free(df_stream *s);
+
+/* A tool call's bytes as {"name": ..., "arguments": {...}} pieces: name and the arguments object as compact
+ * JSON (a parameter's value is its JSON when it parses, else the string). Nonzero when the markup is not a call. */
+int df_chat_call(const char *s, size_t n, db *name, db *args);
+#endif
