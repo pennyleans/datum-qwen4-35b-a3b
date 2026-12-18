@@ -1,13 +1,14 @@
 ![Datum. Inference you can verify.](assets/datum.png)
 
-# Datum for Qwen4-35B-A3B
+# Datum *GT* · Fast Deterministic Inference for Qwen4-35B-A3B
 
 [Quick start](#quick-start) · [Performance](#performance) · [Quality](#quality) · [Verification](#bit-exact-verification) · [FAQ](#frequently-asked-questions) · [Arithmetic](LAW.md) · [Receipts](receipts/) · [Apache-2.0](LICENSE)
 
-Datum is an open-source deterministic inference runtime for [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B). It runs both the compact Edition 3 release [Qwen4-35B-A3B-GT1](https://huggingface.co/i64systems/Qwen4-35B-A3B-GT1) (27.25 GB on disk; fits fully in GPU memory on a 24 GB Apple M4 Mac mini or a 24 GB NVIDIA GPU) and the unmodified upstream GGUF files, and lets you check any GPU run bit for bit on a CPU.
+**Fast Deterministic Inference.** Datum runs [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) at native GPU speed with **cryptographic bit-for-bit reproducibility** across **x86-64 CPUs (AVX2), Apple Silicon CPUs (NEON), Apple Metal GPUs, and NVIDIA CUDA GPUs**. Across 32 reference positions and **7,946,240 output logits**, every backend produces the identical SHA-256 digest (`439cbeac`), both in plain greedy decoding and with speculative multi-token prediction (`MTP`) drafts.
 
-On the reference prompt, an x86-64 CPU (AVX2), an Apple M4 (both NEON CPU and Metal GPU on a 24 GB Mac mini) and an RTX 3090 Ti (CUDA) agree bit for bit on all **7,946,240 logits** across 32 positions, in plain greedy decoding and with multi-token prediction (`MTP`) drafts.
-
+- **35B MoE 100% GPU-resident on a 24 GB Apple M4 Mac mini (`1.88x` faster decode):** Stock 4-bit `UD-IQ4_XS` spills 11 expert layers to SSD on 24 GB unified memory (`7.56 tok/s`). **Datum *GT*** ([`Qwen4-35B-A3B-GT1`](https://huggingface.co/i64systems/Qwen4-35B-A3B-GT1)) packs routed experts into balanced-ternary (`PT5`) and Hadamard-rotated (`(1/8) H_64`) blocks, locking all 40 trunk layers in **16.36 GiB** on the M4 GPU with **zero spilled layers** and decoding at **14.23 tok/s**.
+- **133.4 tok/s on a single 24 GB RTX 3090 Ti in 4.46 GiB less VRAM:** Holds **16.65 GiB** of VRAM instead of `21.11 GiB` for stock 4-bit `UD-IQ4_XS`, delivering 98% of clean stock CUDA decode throughput (`133.4` vs `136.1 tok/s`) and `3,131 tok/s` integer Tensor Core prefill (`3,470` clean stock). On unmodified stock `UD-IQ4_XS` GGUF files, Datum **beats stock `llama.cpp`** (`136.1` vs `127.2 tok/s` decode; `3,470` vs `3,355 tok/s` prefill).
+- **Full 4-bit coding intelligence in 27.25 GB:** Matches stock 4-bit `UD-IQ4_XS` on **HumanEval+ (`145/164`, 88.4%)** and **beats stock on LiveCodeBench (`143/342` vs `139/342`, `+4`)** from a **27.25 GB** release pair (`-35.6%` vs 42.28 GB stock `UD-IQ4_XS` + `Q8_0`), in pure C / CUDA / Metal with zero Python or `llama.cpp` runtime dependencies.
 ## Quick start
 
 With GCC or Clang on Linux, macOS or WSL, run the local check. It builds Datum, tests 15 kernels, verifies synthetic Edition 2, Edition 3 and MTP models, and checks 15 format refusals. No model download, Python installation or CUDA toolkit is required.
