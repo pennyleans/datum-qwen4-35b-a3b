@@ -55,6 +55,14 @@ fl="-std=c17 -ffp-contract=off -Wall -Wextra -O2 -DDF_CUDA $ef -I$here/src"
 src="$here/src/m3.c $here/src/df_card.c $here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
 set -- "$m2"/m2-*-O2-base
 want=$("$1" --ids "$m2/ids.txt" "$m2/tiny.gguf" 2>/dev/null | awk '/^logits digest/ {print $3; exit}' || true)
+# the same against the pins of the edition 3 synthetic model (DIGESTS: tiny_gt_logits, tiny_gt_root)
+judge_gt() { # label, log
+    grep -q "^check: the card's bytes equal the CPU's" "$2" || { cat "$2"; echo "FAIL: $1 differs from the CPU pass"; exit 1; }
+    d=$(awk '/^logits digest/ {print $3}' "$2"); r=$(awk '/^grid root/ {print $3}' "$2")
+    [ "$d" = "$(awk '$1 == "tiny_gt_logits" {print $2}' "$here/DIGESTS")" ] || { echo "FAIL: $1 digest $d, not the pinned tiny_gt_logits"; exit 1; }
+    [ "$r" = "$(awk '$1 == "tiny_gt_root" {print $2}' "$here/DIGESTS")" ] || { echo "FAIL: $1 grid root $r, not the pinned tiny_gt_root"; exit 1; }
+    echo "PASS: $1"
+}
 judge() { # label, log
     grep -q "^check: the card's bytes equal the CPU's" "$2" || { cat "$2"; echo "FAIL: $1 differs from the CPU pass"; exit 1; }
     d=$(awk '/^logits digest/ {print $3}' "$2")
@@ -105,6 +113,17 @@ if command -v "$cxx" >/dev/null 2>&1; then
         n=${b%-*}; tc=${b#*-}
         "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref --prefill --batch $n --tensor $tc "$m2/tiny.gguf" > "$out/emu-prefill-$b.log" 2>&1 || true
         judge "host emulation, prefill with $n positions in a pass, --tensor $tc" "$out/emu-prefill-$b.log"
+    done
+    # edition 3 (fixtures/tiny_gt.gguf in front of the synthetic model): GT rows on the tensor cores in a pass, and
+    # in a step the H_64 turns with and without their codes in the same launch (--fuse 8)
+    for f in 0 5 8 13; do
+        "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --grid --check ref --fuse $f "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-gt-fuse-$f.log" 2>&1 || true
+        judge_gt "host emulation, edition 3, --fuse $f" "$out/emu-gt-fuse-$f.log"
+    done
+    for b in 7-1 33-1 33-0; do
+        n=${b%-*}; tc=${b#*-}
+        "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --grid --check ref --prefill --batch $n --tensor $tc "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-gt-prefill-$b.log" 2>&1 || true
+        judge_gt "host emulation, edition 3, prefill with $n positions in a pass, --tensor $tc" "$out/emu-gt-prefill-$b.log"
     done
     # --place 1 (the default; the legs above name no layout): the experts' gate and up tensors place by place on the card; --place 0: block by block
     "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref --place 0 "$m2/tiny.gguf" > "$out/emu-place.log" 2>&1 || true
