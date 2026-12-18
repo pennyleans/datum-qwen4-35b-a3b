@@ -4,7 +4,7 @@ allowed and the result need not repeat across machines; the mod it writes is pin
 
   train_mod.py scales --layers L,... --ids CALIB.ids --model GT1.gguf [--table GT1-engram.gguf_file]
                       --gtcal BUILD/gtcal --out DIR [--threads N] [--seq 2048] [--ptx PTX --batch B]
-                      [--rev REV | --upstream DIR | --teacher FILE.gguf] [--sweeps 2] [--name NAME]
+                      [--rev REV | --upstream DIR | --teacher FILE.gguf] [--sweeps 2] [--name NAME] [--group 4]
       For each listed layer: taps of the GT1 model itself over CALIB.ids (gtcal tap, or tap-card on the card),
       so each Gram is of the inputs that layer meets downstream of the packed layers before it; the teacher's
       experts (the upstream BF16 checkpoint by HTTP range, as quant_gt.py, or the banks of --teacher), rotated by
@@ -15,6 +15,9 @@ allowed and the result need not repeat across machines; the mod it writes is pin
       when they score better. DIR/blk.L.scales.npz holds a layer's records (a stopped run resumes) and
       DIR/blk.L.scales.json its report: the output error relative to tr(W H W^T), base and refit, per tensor.
       Last, DIR/NAME.mod.gguf: one patch mod with scale_ids every expert of every listed layer, pinning the base.
+      Taps run GROUP layers at a time (one pass each), since a layer's Grams take about 4.3 GiB.
+      --teacher may be the stock file: a group of 32 scales is fit in a 32-dimensional span a row, so the stock
+      quantization's own error (about a tenth of a ternary layer's) reaches the scales only in that span.
 The Grams are quant_gt.py's (routed input Gram shrunk toward the shared one, tau 2048; the SwiGLU Gram per
 expert). numpy only. Never calibrate on an evaluation's text (the Mods' scrub list).
 """
@@ -129,29 +132,39 @@ def cmd_scales(a):
     base_sha = sha256_file(a.model)
     ids_sha = sha256_file(a.ids)
     todo = [l for l in layers if not os.path.exists(os.path.join(a.out, f"blk.{l}.scales.npz"))]
-    S = Q.grams(a, todo)[0] if todo else {}
-    for l in todo:
-        s = S[l]; merged = f"blk.{l}.ffn_gate_up_exps.weight" in ts
-        tg, tu, td = teacher(a, ts, l, n_layer, E, F, merged)
-        if merged:
-            ty, d, ls, q = bank(a.model, ts, f"blk.{l}.ffn_gate_up_exps.weight", 2 * F, E)
-            parts = [("gate", ty, d[:, :F], ls[:, :F], q[:, :F], tg), ("up", ty, d[:, F:], ls[:, F:], q[:, F:], tu)]
-        else:
-            parts = [(nm,) + bank(a.model, ts, f"blk.{l}.ffn_{nm}_exps.weight", F, E) + (tw,) for nm, tw in (("gate", tg), ("up", tu))]
-        parts.append(("down",) + bank(a.model, ts, f"blk.{l}.ffn_down_exps.weight", E, F) + (td,))
-        rep, rec = dict(layer=l, base_sha256=base_sha, calibration=dict(ids_sha256=ids_sha, tokens=int(s["N"]), seq=a.seq,
-                        taps="card" if a.ptx else "cpu", never_routed=int((s["n"] == 0).sum())), sweeps=a.sweeps), {}
-        for nm, ty, d, ls, q, W in parts:
-            dd, ll = np.empty_like(d), np.empty_like(ls); eb = en = base = 0.0
-            for e in range(NE):
-                H = Q.h_mid(s, e) if nm == "down" else Q.h_in(s, e)
-                dd[e], ll[e], b0, b1 = refit(W[e], q[e], d[e], ls[e], H, a.sweeps)
-                eb += b0; en += b1; base += float(np.einsum("rk,rk->", W[e].astype(np.float64) @ H, W[e].astype(np.float64)))
-            rep[nm] = dict(type=int(ty), base_rel=eb / base, refit_rel=en / base, changed_rows=int((dd != d).any(-1).sum()))
-            rec[nm] = records(dd, ll)
-            log(f"blk.{l} {nm}: output error {eb / base:.6f} -> {en / base:.6f}")
-        np.savez(os.path.join(a.out, f"blk.{l}.scales.npz"), **rec)
-        json.dump(rep, open(os.path.join(a.out, f"blk.{l}.scales.json"), "w"), indent=1)
+    for g0 in range(0, len(todo), a.group):              # Grams of GROUP layers at a time (about 4.3 GiB a layer)
+        S = Q.grams(a, todo[g0:g0 + a.group])[0]
+        for l in todo[g0:g0 + a.group]:
+            layer(a, ts, S.pop(l), l, n_layer, E, F, NE, base_sha, ids_sha)
+        del S
+    write_mod(a, layers, NE, E, F, base_sha)
+
+
+def layer(a, ts, s, l, n_layer, E, F, NE, base_sha, ids_sha):
+    merged = f"blk.{l}.ffn_gate_up_exps.weight" in ts
+    tg, tu, td = teacher(a, ts, l, n_layer, E, F, merged)
+    if merged:
+        ty, d, ls, q = bank(a.model, ts, f"blk.{l}.ffn_gate_up_exps.weight", 2 * F, E)
+        parts = [("gate", ty, d[:, :F], ls[:, :F], q[:, :F], tg), ("up", ty, d[:, F:], ls[:, F:], q[:, F:], tu)]
+    else:
+        parts = [(nm,) + bank(a.model, ts, f"blk.{l}.ffn_{nm}_exps.weight", F, E) + (tw,) for nm, tw in (("gate", tg), ("up", tu))]
+    parts.append(("down",) + bank(a.model, ts, f"blk.{l}.ffn_down_exps.weight", E, F) + (td,))
+    rep, rec = dict(layer=l, base_sha256=base_sha, calibration=dict(ids_sha256=ids_sha, tokens=int(s["N"]), seq=a.seq,
+                    taps="card" if a.ptx else "cpu", never_routed=int((s["n"] == 0).sum())), sweeps=a.sweeps), {}
+    for nm, ty, d, ls, q, W in parts:
+        dd, ll = np.empty_like(d), np.empty_like(ls); eb = en = base = 0.0
+        for e in range(NE):
+            H = Q.h_mid(s, e) if nm == "down" else Q.h_in(s, e)
+            dd[e], ll[e], b0, b1 = refit(W[e], q[e], d[e], ls[e], H, a.sweeps)
+            eb += b0; en += b1; base += float(np.einsum("rk,rk->", W[e].astype(np.float64) @ H, W[e].astype(np.float64)))
+        rep[nm] = dict(type=int(ty), base_rel=eb / base, refit_rel=en / base, changed_rows=int((dd != d).any(-1).sum()))
+        rec[nm] = records(dd, ll)
+        log(f"blk.{l} {nm}: output error {eb / base:.6f} -> {en / base:.6f}")
+    np.savez(os.path.join(a.out, f"blk.{l}.scales.npz"), **rec)
+    json.dump(rep, open(os.path.join(a.out, f"blk.{l}.scales.json"), "w"), indent=1)
+
+
+def write_mod(a, layers, NE, E, F, base_sha):
     name = a.name or "gt1-fidelity-scales"
     w = G.Writer(os.path.join(a.out, f"{name}.mod.gguf"), 64)
     w.kv("datum.gt.law_edition", G.U32, 3)
@@ -179,7 +192,7 @@ def main():
     s.add_argument("--threads", type=int, default=os.cpu_count()); s.add_argument("--seq", type=int, default=2048)
     s.add_argument("--ptx"); s.add_argument("--batch", type=int, default=0)
     s.add_argument("--rev", default="main"); s.add_argument("--upstream"); s.add_argument("--teacher")
-    s.add_argument("--sweeps", type=int, default=2); s.add_argument("--name")
+    s.add_argument("--sweeps", type=int, default=2); s.add_argument("--name"); s.add_argument("--group", type=int, default=4)
     a = p.parse_args()
     if a.ptx and not a.batch: raise SystemExit("refused: --ptx needs --batch")
     cmd_scales(a)
