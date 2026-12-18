@@ -3,11 +3,12 @@
  *   TARGET  the PTX file (CUDA build), the Metal source (Metal build) or the CPU thread count
  *   chat    a conversation in this terminal, each token shown as it comes
  *   serve   a local server with the OpenAI and Ollama APIs (datum_serve)
- *   ids     the prompt ids of one question (stdin), as ask.sh -p prints them
+ *   ids     the prompt ids of one question (stdin), as ask.sh -p prints them; of a chat request when stdin
+ *           is JSON ({"messages": ...} as the server takes it), or with --segments its protocol segments
  *   feed    test: prompts of ids on stdin, one a line, answered on one context in turn, the answer ids of
  *           each on one line (ask's PROMPT_COUNT 0 output); the context keeps what the next prompt shares
  * FLAGS: --ctx N (positions), --keep N (checkpoints), --max N (answer ids), --effort xhigh|high|low|off,
- *   --temp T --top-k K --top-p P --seed S (L-7; temp 0 is greedy), --hide-think, --name NAME,
+ *   --temp T --top-k K --top-p P --seed S (L-7; temp 0 is greedy), --hide-think, --name NAME, --segments (ids),
  *   --host H --port P --receipts DIR --stash-mb N --api-key KEY --think-inline --cors-all (serve). */
 #define _POSIX_C_SOURCE 200809L
 #include "datum.h"
@@ -73,9 +74,12 @@ static char *slurp(FILE *f, size_t *n) {
     return b;
 }
 
-static int cmd_ids(df_chat *c, const datum_cfg *cfg) {
+static int cmd_ids(df_chat *c, const datum_cfg *cfg, int segments) {
     size_t n; char *q = slurp(stdin, &n), err[256];
     int32_t *ids = NULL;
+    size_t w = 0;
+    while (q && w < n && (q[w] == ' ' || q[w] == '\n' || q[w] == '\r' || q[w] == '\t')) w++;
+    if (q && w < n && q[w] == '{') { int rc = datum_render(c, cfg, q, n, segments); free(q); return rc; }
     int k = q ? df_chat_render_text(c, q, cfg->effort, &ids, err, sizeof err) : -1;
     if (k < 0) { fprintf(stderr, "refused: %s\n", q ? err : "host memory"); free(q); return 3; }
     for (int i = 0; i < k; i++) printf(i ? " %d" : "%d", ids[i]);
@@ -135,7 +139,7 @@ int main(int argc, char **argv) {
     df_sampler s0 = DF_SAMPLER_INIT;
     cfg.s = s0; cfg.ctx = 16384; cfg.keep = 8; cfg.effort = "high"; cfg.think = 1;
     cfg.host = "127.0.0.1"; cfg.port = 11434; cfg.stash_mb = 4096;
-    int i = 2, r;
+    int i = 2, r, segments = 0;
     long v;
     for (; i < argc && argv[i][0] == '-' && argv[i][1] == '-'; i++) {
         const char *f = argv[i], *x = i + 1 < argc ? argv[i + 1] : NULL;
@@ -144,6 +148,7 @@ int main(int argc, char **argv) {
             i++; continue;
         }
         if (!strcmp(f, "--hide-think")) { cfg.think = 0; continue; }
+        if (!strcmp(f, "--segments")) { segments = 1; continue; }
         if (!strcmp(f, "--think-inline")) { cfg.think_inline = 1; continue; }
         if (!strcmp(f, "--cors-all")) { cfg.cors_all = 1; continue; }
         if (!x) { fprintf(stderr, "refused: %s needs a value\n", f); return 2; }
@@ -183,7 +188,7 @@ int main(int argc, char **argv) {
     df_chat *c = df_chat_open(cfg.model, err, sizeof err);
     if (!strcmp(cmd, "ids")) {
         if (!c) { fprintf(stderr, "refused: %s\n", err); return 3; }
-        int rc = cmd_ids(c, &cfg);
+        int rc = cmd_ids(c, &cfg, segments);
         df_chat_close(c);
         return rc;
     }

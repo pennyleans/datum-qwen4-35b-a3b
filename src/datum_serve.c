@@ -353,13 +353,13 @@ static int read_params(int api, const dj *b, const datum_cfg *cfg, params *p) {
 }
 
 /* The prompt ids of a request. */
-static int prompt_of(server *s, int api, const params *p, int32_t **ids, int marks[3], int *nm, char *err) {
-    df_chat_opts co = {p->effort, p->preserve};
+static int prompt_of(df_chat *c, int api, const params *p, const df_chat_opts *seg, int32_t **ids, int marks[3], int *nm, char *err) {
+    df_chat_opts co = {p->effort, p->preserve, seg ? seg->seg : NULL, seg ? seg->seg_user : NULL};
     if (api == API_OPENAI_CHAT || api == API_OLLAMA_CHAT)
-        return df_chat_render(s->c, p->messages, p->tools, &co, ids, marks, nm, err, 256);
+        return df_chat_render(c, p->messages, p->tools, &co, ids, marks, nm, err, 256);
     if (!p->prompt) { snprintf(err, 256, "prompt: expected a string"); return -1; }
     if (api == API_OPENAI_TEXT || p->raw) {     /* the text as it is, control tokens written in it included */
-        int k = df_tok_encode(df_chat_tok(s->c), p->prompt, strlen(p->prompt), 0, 1, ids);
+        int k = df_tok_encode(df_chat_tok(c), p->prompt, strlen(p->prompt), 0, 1, ids);
         if (k <= 0) { snprintf(err, 256, k == 0 ? "prompt: empty" : "host memory"); return -1; }
         marks[0] = k; *nm = 1;
         return k;
@@ -371,7 +371,7 @@ static int prompt_of(server *s, int api, const params *p, int32_t **ids, int mar
     db_s(&m, "{\"role\":\"user\",\"content\":"); db_str(&m, p->prompt, strlen(p->prompt)); db_s(&m, "}]");
     dj *msgs = dj_parse(m.p, m.n, err, 256);
     db_free(&m);
-    int k = msgs ? df_chat_render(s->c, msgs, NULL, &co, ids, marks, nm, err, 256) : -1;
+    int k = msgs ? df_chat_render(c, msgs, NULL, &co, ids, marks, nm, err, 256) : -1;
     dj_free(msgs);
     return k;
 }
@@ -411,7 +411,7 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     }
     char err[256];
     int32_t *ids = NULL; int marks[3], nm = 0;
-    int n = prompt_of(s, api, &p, &ids, marks, &nm, err);
+    int n = prompt_of(s->c, api, &p, NULL, &ids, marks, &nm, err);
     if (n < 0) { error(k, q, 400, "invalid_request_error", err); return; }
     if (n >= df_run_ctx(s->r)) {
         snprintf(err, sizeof err, "the prompt has %d tokens; the context holds %d (start datum with a larger --ctx)", n, df_run_ctx(s->r));
@@ -611,6 +611,30 @@ static void *serve_conn(void *u) {
     close(k->fd);
     free(k);
     return NULL;
+}
+
+static void seg_line(void *u, int special, const char *s, size_t n) {
+    db b = {0};
+    (void)u;
+    db_printf(&b, "[%s,", special ? "true" : "false"); db_str(&b, s, n); db_s(&b, "]\n");
+    fwrite(b.p, 1, b.n, stdout);
+    db_free(&b);
+}
+int datum_render(df_chat *c, const datum_cfg *cfg, const char *body, size_t n, int segments) {
+    char err[256];
+    params p;
+    dj *b = dj_parse(body, n, err, sizeof err);
+    if (!b) { fprintf(stderr, "refused: the request is not JSON: %s\n", err); return 3; }
+    int api = dj_get(b, "messages") ? API_OPENAI_CHAT : API_OPENAI_TEXT;
+    if (read_params(api, b, cfg, &p)) { fprintf(stderr, "refused: %s\n", p.err); dj_free(b); return 3; }
+    df_chat_opts seg = {NULL, 0, segments ? seg_line : NULL, NULL};
+    int32_t *ids = NULL; int marks[3], nm = 0;
+    int k = prompt_of(c, api, &p, &seg, &ids, marks, &nm, err);
+    if (k < 0) { fprintf(stderr, "refused: %s\n", err); dj_free(b); return 3; }
+    for (int i = 0; i < k && !segments; i++) printf(i ? " %d" : "%d", ids[i]);
+    if (!segments) printf("\n");
+    free(ids); dj_free(b);
+    return 0;
 }
 
 int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {

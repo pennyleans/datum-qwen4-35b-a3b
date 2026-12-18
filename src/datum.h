@@ -29,4 +29,7 @@ const char *datum_finish(int finish);   /* the OpenAI finish reason: stop, lengt
 
 int datum_chat(df_run *r, df_chat *c, datum_cfg *cfg);
 int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg);
+/* The prompt of a request (an OpenAI chat or text completion body) as the server makes it: its ids on one
+ * line, or with segments its segments, one JSON [special, text] a line. */
+int datum_render(df_chat *c, const datum_cfg *cfg, const char *body, size_t n, int segments);
 #endif

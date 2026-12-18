@@ -16,8 +16,13 @@ const df_tok *df_chat_tok(const df_chat *c);
 int32_t df_chat_id(const df_chat *c, int control);
 
 /* effort: xhigh, high, low or off (written into the first system turn; off also closes the think block of
- * the generation prompt). preserve: earlier assistant turns keep their reasoning (the upstream default). */
-typedef struct { const char *effort; int preserve; } df_chat_opts;
+ * the generation prompt). preserve: earlier assistant turns keep their reasoning (the upstream default).
+ * seg, when set, gets each segment of the prompt in order (special: control tokens recognized), as the
+ * upstream encoder's encode() lists them. */
+typedef struct {
+    const char *effort; int preserve;
+    void (*seg)(void *user, int special, const char *s, size_t n); void *seg_user;
+} df_chat_opts;
 
 /* The prompt: ids (malloc'd) and their count, or -1 with the reason in err (a 400 for the server).
  * marks get the positions worth a checkpoint: after the leading system turns, before the last message,

@@ -177,7 +177,7 @@ int datum_chat(df_run *r, df_chat *c, datum_cfg *cfg) {
         dj *msgs = dj_parse(all.p, all.n, err, sizeof err);
         db_free(&all);
         int32_t *ids = NULL; int marks[3], nm = 0;
-        df_chat_opts co = {cfg->effort, 1};
+        df_chat_opts co = {cfg->effort, 1, NULL, NULL};
         int n = msgs ? df_chat_render(c, msgs, NULL, &co, &ids, marks, &nm, err, sizeof err) : -1;
         dj_free(msgs);
         if (n < 0) { printf("refused: %s\n", err); continue; }

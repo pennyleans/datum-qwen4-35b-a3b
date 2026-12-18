@@ -338,6 +338,7 @@ int df_chat_render(df_chat *c, const dj *msgs, const dj *tools, const df_chat_op
     free(ord);
     if (q.bad) bad = REFUSE(&f, "host memory");
     int k = -1;
+    if (!bad && o && o->seg) for (int j = 0; j < q.n; j++) o->seg(o->seg_user, q.v[j].sp, q.v[j].s, q.v[j].n);
     if (!bad) {
         int *at = (int *)malloc(((size_t)q.n + 1) * sizeof(int));
         if (!at) REFUSE(&f, "host memory");
