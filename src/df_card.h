@@ -81,9 +81,8 @@ int df_card_short(int n);
 int df_card_short_kinds(int bits);
 /* A step's attention kernels, bits (3 unless set): 1 the softmax a block a head (else a warp),
    2 the value sums a block per (two heads, 32 elements) (else a warp per 4 elements), 4 the logits
-   in the form a pass takes them, a warp per (KV head, 32 cells) (else a warp per (head, cell)), 8 a
-   pass of at most 8 positions takes bit 2's value sums, a block per (position, two heads, 32
-   elements) with as many warps as a step's (else the prefill form). Same bytes. Any time. */
+   in the form a pass takes them, a warp per (KV head, 32 cells) (else a warp per (head, cell)).
+   Same bytes. Any time. */
 int df_card_attn(int bits);
 /* Record a step once per shape and replay it with one driver call. Traced and profiled
  * steps stay queued. Nonzero if graph entry points are unavailable. */
