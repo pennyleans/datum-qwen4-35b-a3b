@@ -16,6 +16,9 @@
  *   --host H --port P --receipts DIR --stash-mb N --api-key KEY --think-inline --cors-all (serve),
  *   --mmproj FILE (the vision tower: pictures in chat requests) --image-max-tokens N (rows a picture may take, 8 .. 4096). */
 #define _POSIX_C_SOURCE 200809L
+#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE     /* _SC_NPROCESSORS_ONLN: macOS hides it under _POSIX_C_SOURCE alone */
+#endif
 #include "datum.h"
 #include <signal.h>
 #include <stdio.h>
