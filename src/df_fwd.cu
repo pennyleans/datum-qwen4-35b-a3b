@@ -151,6 +151,14 @@ DEV float signed_sqrt1(float s, float floor_) {
 
 /* ---- stripe s of the product of one stored row with x: the elements k = s mod 32, ascending ---- */
 DEV u32 ld32(const u8 *p) { return *(const u32 *)p; }     /* blocks start at multiples of 4 bytes */
+/* 16 bytes at a multiple of 16 that no thread writes during the launch, in one read (ld.global.nc.v4):
+   the backend may split a plain vector read into four, each a pass over eight cache lines for a warp */
+#ifdef DF_EMU
+DEV v4u ld16(const u8 *p) { return *(const v4u *)p; }
+#else
+typedef unsigned int u4e __attribute__((ext_vector_type(4)));
+DEV v4u ld16(const u8 *p) { const u4e v = __nvvm_ldg_ui4((const u4e *)p); const v4u r = {v.x, v.y, v.z, v.w}; return r; }
+#endif
 /* binary16 to binary32, the normal numbers in one branch: the same bits half_to_f32 gives. */
 DEV float half_f(u32 h) {
     if (((h >> 10) & 31) - 1u < 30u) return bits_f32(((h & 0x8000u) << 16) | (((h & 0x7FFFu) << 13) + 0x38000000u));
@@ -355,8 +363,7 @@ DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j
     const int b = k >> 3;
     R->mn = 0; R->dmin = 0;
     if (type == 8) {
-        const v4u *wv = (const v4u *)(row + 32 * k);
-        const v4u wa = wv[0], wb = wv[1];
+        const v4u wa = ld16(row + 32 * k), wb = ld16(row + 32 * k + 16);
         UNROLL_ALL for (int c = 0; c < 4; c++) { R->A[c] = wa[c]; R->B[c] = wb[c]; }
         R->sa = R->sb = 1; R->dw = ((const w_t *)ws)[k];
     } else if (type == 23) {
@@ -372,9 +379,9 @@ DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j
         R->dw = W_HALF(h & 65535);
     } else if (type == 12 || type == 13) {
         const u8 *blk = row + (type == 13 ? 176 : 144) * b;
-        const v4u hd = *(const v4u *)blk;               /* blocks start at multiples of 16 bytes */
+        const v4u hd = ld16(blk);               /* blocks start at multiples of 16 bytes */
         const u32 h = hd[0], pa = hd[1], pb = hd[2], pc = hd[3];
-        const v4u cw = *(const v4u *)(blk + 16 + 16 * j);
+        const v4u cw = ld16(blk + 16 + 16 * j);
         const u32 hb = type == 13 ? ld32(blk + 144 + 4 * j) : 0;
         UNROLL_ALL for (int c = 0; c < 4; c++) {
             const u32 w = cw[c];
@@ -391,7 +398,7 @@ DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j
         R->dw = W_HALF(rd16(blk));
     } else {                                            /* 14 */
         const u8 *blk = row + 224 * b;                  /* blocks start at multiples of 16 bytes */
-        const v4u cw = *(const v4u *)(blk + 16 * j);
+        const v4u cw = ld16(blk + 16 * j);
         const u64 hw = *(const u64 *)(blk + 128 + 8 * j);
         const u32 scw = ld32(blk + 192 + 4 * (j >> 1)) >> (16 * (j & 1));
         UNROLL_ALL for (int c = 0; c < 4; c++) {
@@ -405,8 +412,7 @@ DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j
 }
 /* Term k of the row against the codes xq of one input vector, folded into acc. */
 DEV float run_term(int type, const run_t *R, const u8 *xq, int n, int k, float acc) {
-    const v4u *qv = (const v4u *)(xq + 32 * k);
-    const v4u qa = qv[0], qb = qv[1];
+    const v4u qa = ld16(xq + 32 * k), qb = ld16(xq + 32 * k + 16);
     const float fx = ((const float *)(xq + n))[k];
     int ta = 0, tb = 0;
     UNROLL_ALL for (int c = 0; c < 4; c++) { ta = dp4(R->A[c], qa[c], ta); tb = dp4(R->B[c], qb[c], tb); }
