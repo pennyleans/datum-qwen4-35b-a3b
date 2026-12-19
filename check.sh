@@ -119,6 +119,39 @@ check_ask() {
     note PASS "sampled IDs: three seeds on one load, each as if alone, at the pin ($2)" || note FAIL "sampled IDs ($2)"
 }
 
+# --answers (exact resume): over answers drawn earlier, by the base or by the mod itself, cut short, or with an ID
+# changed, generate under patch.mod.dpf prints the mod's plain run byte for byte, chunk by chunk or in one pass;
+# --first names the ID where base and mod part; a stop inside a recorded answer and a shorter limit hold.
+check_replay() {
+    g=$out/generate; T=$1; lbl=$2; r_ok=1
+    ids=$(tr '\n' ' ' < "$mx/tiny.ids")
+    { for f in 1-12 1-40 5-9 1-80 20-30; do echo "$ids" | cut -d' ' -f$f; done; } > "$out/rp.ids"
+    set -- "$gtf" "$tiny"; pm="$mx/patch.mod.dpf"
+    for smp in "--temp 0.6 --top-k 20 --top-p 0.95 --seed 5" ""; do
+        "$g" $smp "$T" 0 40 999 998 "$@" < "$out/rp.ids" > "$out/rp.A" 2> /dev/null &&
+        "$g" $smp "$T" 0 40 999 998 "$pm" "$@" < "$out/rp.ids" > "$out/rp.B" 2> /dev/null || r_ok=0
+        awk '{ $26 = ($26 + 1) % 512; print }' "$out/rp.B" > "$out/rp.Bx"; cut -d' ' -f1-30 "$out/rp.B" > "$out/rp.Bc"
+        for c in 3 256; do
+            for r in A Bx Bc; do
+                "$g" $smp --answers "$out/rp.$r" --chunk $c "$T" 0 40 999 998 "$pm" "$@" < "$out/rp.ids" 2> /dev/null | cmp -s - "$out/rp.B" ||
+                    { echo "replay of $r, chunk $c, '$smp' differs"; r_ok=0; }
+            done
+        done
+        "$g" $smp --answers "$out/rp.B" --chunk 3 "$T" 0 40 999 998 "$@" < "$out/rp.ids" 2> /dev/null | cmp -s - "$out/rp.A" || { echo "base over the mod's answers, '$smp'"; r_ok=0; }
+        paste -d'|' "$out/rp.A" "$out/rp.B" | awk -F'|' '{ n = split($1, a, " "); split($2, b, " "); f = -1
+            for (i = 1; i <= n; i++) if (a[i] != b[i]) { f = i - 1; break }; print f }' > "$out/rp.want"
+        "$g" $smp --answers "$out/rp.A" --first "$T" 0 40 999 998 "$pm" "$@" < "$out/rp.ids" 2> /dev/null | cut -d' ' -f1 | cmp -s - "$out/rp.want" ||
+            { echo "--first, '$smp'"; r_ok=0; }
+        st=$(head -1 "$out/rp.B" | cut -d' ' -f21)
+        "$g" $smp "$T" 0 40 "$st" 998 "$pm" "$@" < "$out/rp.ids" > "$out/rp.Bs" 2> /dev/null &&
+        "$g" $smp --answers "$out/rp.A" --chunk 3 "$T" 0 40 "$st" 998 "$pm" "$@" < "$out/rp.ids" 2> /dev/null | cmp -s - "$out/rp.Bs" || { echo "stop, '$smp'"; r_ok=0; }
+        "$g" $smp "$T" 0 17 999 998 "$pm" "$@" < "$out/rp.ids" > "$out/rp.B17" 2> /dev/null &&
+        "$g" $smp --answers "$out/rp.B" --chunk 4 "$T" 0 17 999 998 "$pm" "$@" < "$out/rp.ids" 2> /dev/null | cmp -s - "$out/rp.B17" || { echo "limit, '$smp'"; r_ok=0; }
+    done
+    [ $r_ok = 1 ] && note PASS "exact resume ($lbl): generate --answers under patch.mod.dpf prints the mod's plain run byte for byte over the base's answers, its own cut short or with an ID changed (chunks 3 and 256, sampled and greedy); --first names where they part" ||
+        note FAIL "exact resume ($lbl)"
+}
+
 # ---- 2. synthetic model ----
 $cc $base $fl $omp "$here/src/m2.c" $fwd $extra -lm -o "$out/m2"
 tiny=${TINY:-$here/fixtures/tiny.gguf}
@@ -368,6 +401,7 @@ if [ -n "$gt_logits" ] && [ $ok = 1 ]; then
         else note FAIL "mod refusal ${c%%|*}: $(head -1 "$out/refuse.err"), not '${c#*|}'"; fi
     done
     [ $mod_refused = $n_case ] && note PASS "mod refusals: $mod_refused of $n_case patched files and sets refused with their reason"
+    [ -x "$out/generate" ] && check_replay $threads "$be"
 elif [ -z "$gt_logits" ]; then
     note SKIP "mods: the edition 3 synthetic model did not run"
 fi
@@ -490,6 +524,7 @@ elif [ "$card" = 1 ]; then
     fi
     if [ -n "$tiny_logits" ]; then
         check_ask "$kern_file" card
+        [ -n "$gt_logits" ] && [ -f "${mx:-}/patch.mod.dpf" ] && check_replay "$kern_file" card
         build_datum
         check_feed "$bin" "$target" 8 64 && note PASS "datum on the card: prompts on one context (checkpoints, rewinds, the stash), each answered as if alone" ||
             note FAIL "datum on the card: prompts on one context differ from each alone ($out/feed.got)"
