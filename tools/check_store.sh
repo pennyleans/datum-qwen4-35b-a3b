@@ -36,17 +36,17 @@ ask() {     # ask OUT: one request, its wall time
     t1=$(date +%s.%N)
     echo "$t0 $t1" | awk '{printf "%.2f", $2 - $1}'
 }
-stop() {    # stop: SIGTERM, the park's wall time
+stop() {    # stop: SIGTERM, then the park's wall time in $took (not in $(...): wait needs this shell)
     t0=$(date +%s.%N); kill -TERM $pid; wait $pid || true; t1=$(date +%s.%N)
-    echo "$t0 $t1" | awk '{printf "%.2f", $2 - $1}'
+    took=$(echo "$t0 $t1" | awk '{printf "%.2f", $2 - $1}')
 }
 rm -rf "$store"
 serve "$work/serve1" "$@"
 cold=$(ask "$work/answer1.json")
-park=$(stop)
+stop; park=$took
 serve "$work/serve2" "$@"
 warm=$(ask "$work/answer2.json")
-stop > /dev/null
+stop
 python3 - "$work/answer1.json" "$work/answer2.json" <<'EOF' || { echo "FAIL: the restored answer differs" >&2; exit 1; }
 import json, sys
 a, b = (json.load(open(p))['choices'][0]['message'] for p in sys.argv[1:])
