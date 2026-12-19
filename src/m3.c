@@ -74,6 +74,17 @@
 #include <time.h>
 
 static double now(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
+static int cmp_d(const void *a, const void *b) { const double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
+/* The spread of the per-step times: a run whose steps are all slower differs from one with a few stalls. */
+static void step_spread(double *ms, int n) {
+    if (n < 2) return;
+    double head = 0.0, rest = 0.0;
+    const int h = n < 32 ? n / 2 : 16;
+    for (int i = 0; i < n; i++) { if (i < h) head += ms[i]; else rest += ms[i]; }
+    qsort(ms, (size_t)n, sizeof *ms, cmp_d);
+    printf("step ms: min %.3f, median %.3f, p90 %.3f, max %.3f; mean of the first %d %.3f, of the rest %.3f\n",
+           ms[0], ms[n / 2], ms[(9 * n) / 10], ms[n - 1], h, head / h, rest / (n - h));
+}
 
 /* What the card gave, by position: a digest per (position, layer) cell, the logits digest, the top token. */
 static uint8_t *cells, *lsha, d_cpu[DF_MAX_LAYER][32];
@@ -348,7 +359,9 @@ int main(int argc, char **argv) {
     printf("backend card, %d layers, n_embd %d, vocab %d, %d prompt tokens\n", m->n_layer, m->n_embd, m->n_vocab, n_tok);
 
     uint8_t state[64] = {0}, d[32], prompt[32] = {0};
-    double card_s = 0.0, cpu_s = 0.0, pre_s = 0.0;
+    double card_s = 0.0, cpu_s = 0.0, pre_s = 0.0, *step_ms = (double *)calloc((size_t)total, sizeof(double));
+    int n_ms = 0;
+    if (!step_ms) { fprintf(stderr, "refused: host memory\n"); return 3; }
     if (first < 0 || first > n_tok || !prefill) first = prefill ? 0 : n_tok;
     if (seqs) for (int q = 0, off = 0; q < n_seq; off += len[q++]) {     /* each text alone on a fresh context */
         df_card_reset(c);
@@ -373,7 +386,7 @@ int main(int argc, char **argv) {
             int32_t id = 0;
             t0 = now();
             if (df_card_step_id(c, t, &id)) { fprintf(stderr, "refused: step %d (token %d)\n", i, (int)t); return 3; }
-            card_s += now() - t0; stepped++;
+            step_ms[n_ms] = 1e3 * (now() - t0); card_s += step_ms[n_ms++] / 1e3; stepped++;
             next = top[i] = id;
             printf("pos %d token %d -> argmax %d (card)\n", i, (int)t, (int)id);
             for (int j = 0; j < n_stop; j++) if (next == stop[j]) total = i + 1;
@@ -383,7 +396,7 @@ int main(int argc, char **argv) {
         if (i < first || i >= n_tok) {
             t0 = now();
             if (df_card_step(c, t, want ? lg : NULL)) { fprintf(stderr, "refused: step %d (token %d)\n", i, (int)t); return 3; }
-            card_s += now() - t0; stepped++;
+            step_ms[n_ms] = 1e3 * (now() - t0); card_s += step_ms[n_ms++] / 1e3; stepped++;
             if (want) on_logits(NULL, i, lg);
         }
         if (cpu) {
@@ -466,6 +479,8 @@ int main(int argc, char **argv) {
                     grid ? ", every layer state and the logits" : ", logits", cpu_s > 0 ? checked / cpu_s : 0.0);
     if (prefill) printf("prefill %d tokens layer by layer, up to %d in a pass: %.2f s, %.2f tok/s\n", n_tok - first, batch, pre_s, pre_s > 0 ? (n_tok - first) / pre_s : 0.0);
     printf("card time %.2f s, %d steps, %.2f tok/s\n", card_s, stepped, card_s > 0 ? stepped / card_s : 0.0);
+    step_spread(step_ms, n_ms);
+    free(step_ms);
     df_card_report(c, stdout);
     if (cpu) df_ctx_free(cpu);
     df_card_free(c); df_model_free(m); free(lg2); free(tok); free(cells); free(lsha); free(top); free(top_v); free(len);
