@@ -121,7 +121,15 @@ typedef struct {
 enum { P_IO, P_HC, P_LINEAR, P_SPARSE, P_SELECT, P_FFN, P_NGRAM, P_HEAD, P_N };
 static const char *const prof_name[P_N] = {"copy in and out", "hyper-connection", "linear attention", "sparse attention",
                                            "sparse selection", "FFN", "n-gram layer", "head"};
-static double now(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
+static double now(void) {
+    struct timespec t;
+#if defined(_WIN32)
+    timespec_get(&t, TIME_UTC);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &t);     /* the wall clock jumps when a WSL guest resyncs it with its host */
+#endif
+    return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
+}
 #endif
 
 struct df_card {

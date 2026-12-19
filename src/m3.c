@@ -70,12 +70,24 @@
  *           src/df_math.c src/df_trig.c src/df_common.c src/df_ref.c src/sha256.c -ldl -lm
  *        host emulation of the card: add -DDF_EMU and link df_fwd_emu.cpp and df_emu.cpp built with a C++ compiler */
 #define _CRT_SECURE_NO_WARNINGS 1
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L     /* clock_gettime: a -std=c17 build hides it otherwise */
+#endif
 #include "df_card.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-static double now(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
+/* Seconds on a clock that only moves forward (a W3k step on the wall clock read -546 ms) */
+static double now(void) {
+    struct timespec t;
+#if defined(_WIN32)
+    timespec_get(&t, TIME_UTC);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &t);     /* the wall clock jumps when a WSL guest resyncs it with its host */
+#endif
+    return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
+}
 static int cmp_d(const void *a, const void *b) { const double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
 /* The spread of the per-step times: a run whose steps are all slower differs from one with a few stalls. */
 static void step_spread(double *ms, int n) {
