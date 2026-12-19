@@ -349,6 +349,12 @@ static void bankbuf_free(void) {
     for (int k = 0; k < 2; k++) { if (bankbuf.pinned) pin_free(bankbuf.p[k]); else free(bankbuf.p[k]); bankbuf.p[k] = NULL; }
     bankbuf.cap = 0; bankbuf.pinned = 0;
 }
+#ifdef DF_INFERENCE
+static double tick(void) { return 0; }
+#else
+static double tick(void) { return now(); }
+#endif
+static struct { double t0, bank, rd, chk, cp; size_t bytes; } upt;    /* where a load goes (m3 prints it) */
 static void refuse_bank(const char *msg) { fprintf(stderr, "df_card: refused: %s\n", msg); exit(3); }
 typedef struct { const df_gguf *g; const uint8_t *src; size_t n; int k; const uint8_t *q; } span_rd;
 static void *span_read(void *a) {              /* touches only its own buffer: no card calls here */
@@ -386,9 +392,12 @@ static cu_ptr bank_up(df_card *c, const df_tensor *t) {
     }
     cu_ptr d = dev_alloc(t->bytes ? t->bytes : 1);
     DIAG(c->bytes += t->bytes);
+    const double ta = tick();
+    double tx = ta;
     span_rd rd[2];
     rd[0] = (span_rd){ c->m->g, t->data, (nb < step ? nb : step) * (size_t)bb, 0, NULL };
     if (nb) span_read(&rd[0]);
+    upt.rd += tick() - tx;
     int k = 0;
     for (size_t b0 = 0; b0 < nb; b0 += step, k ^= 1) {
         const size_t kb = nb - b0 < step ? nb - b0 : step, b1 = b0 + step;
@@ -398,21 +407,30 @@ static cu_ptr bank_up(df_card *c, const df_tensor *t) {
         pthread_t th;
 #endif
         if (more) {
+            tx = tick();
             wait_all();                 /* the copy out of the other buffer is done: the next span may fill it */
+            upt.cp += tick() - tx;
             rd[k ^ 1] = (span_rd){ c->m->g, t->data + b1 * (size_t)bb, (nb - b1 < step ? nb - b1 : step) * (size_t)bb, k ^ 1, NULL };
 #ifndef _WIN32
             ahead = !pthread_create(&th, NULL, span_read, &rd[k ^ 1]);
 #endif
         }
+        tx = tick();
         if (df_model_gt_check(t, rd[k].q, b0, kb, msg, (int)sizeof msg)) refuse_bank(msg);
+        upt.chk += tick() - tx; tx = tick();
         htod_queue(d + b0 * (size_t)bb, rd[k].q, kb * (size_t)bb);
+        upt.cp += tick() - tx; tx = tick();
 #ifndef _WIN32
         if (ahead) pthread_join(th, NULL);
 #endif
         if (more && !ahead) span_read(&rd[k ^ 1]);
+        upt.rd += tick() - tx;
     }
+    tx = tick();
     wait_all();
+    upt.cp += tick() - tx;
     drop(c, t->data, t->bytes);
+    upt.bank += tick() - ta; upt.bytes += t->bytes;
     return d;
 }
 /* Every routed bank the load left to the card is on it and checked; a bank that went up some other way
@@ -688,6 +706,7 @@ static void slots_up(df_card *c) {
 
 df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *name, int cap, uint8_t ptx_sha[32]) {
     df_card *c = (df_card *)xalloc(1, sizeof *c);
+    upt.t0 = tick();
     (void)ptx_sha;
     char *ptx = NULL;
     size_t n = 0;
@@ -996,6 +1015,8 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     if (m->gt_card_check) banks_checked(c);
     bankbuf_free();
     hbuf_free();
+    DIAG(if (upt.bytes) printf("load split: card %.2f s, expert banks %.2f GB in %.2f s (read waits %.2f s, checks %.2f s, copies %.2f s), the rest %.2f s\n",
+                               tick() - upt.t0, (double)upt.bytes / 1e9, upt.bank, upt.rd, upt.chk, upt.cp, tick() - upt.t0 - upt.bank));
     return c;
 }
 
