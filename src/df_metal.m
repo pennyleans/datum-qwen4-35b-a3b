@@ -917,6 +917,7 @@ static kern kget(df_card *c, const char *name, const unsigned *bx, int twin) {
 
 static void slots_up(df_card *c) {
     size_t used = HEAD_G + sizeof(df_job) * (size_t)c->n_jobs, nd = offsetof(df_dev, E) / sizeof(dptr), nj = offsetof(df_job, type) / sizeof(dptr);
+    if (getenv("DF_SLAB")) fprintf(stderr, "slab jobs used %d of %d (%zu of %zu bytes)\n", c->n_jobs, c->job_cap, used, (size_t)c->head);
     uint8_t *im = (uint8_t *)xalloc(used, 1);
     for (int b = 0; b < c->n_slot; b++) {
         memcpy(im, c->img, used);
