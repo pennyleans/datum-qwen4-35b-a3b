@@ -30,7 +30,8 @@
  *            position's step bodies instead (9 unless given: on the 3090 Ti an MTP 3 trunk pass took
  *            14.5 ms this way against 47.7 on the tensor cores; 1: every pass on them; same bytes)
  * --short N  a pass of at most N positions off the tensor cores reads each row of a product with no
- *            pick once for all of them (8 unless given; 0: never). The same bytes.
+ *            pick once for all of them (0 unless given: never; on the 3090 Ti MTP 3 on p1 ran 151.8
+ *            tok/s without them against 145.2 with 8). The same bytes.
  * --attn N   a step's attention kernels, bits (3 unless given): 1 the softmax a block a head,
  *            2 the value sums a block per (two heads, 32 elements), 4 the logits in a pass's form;
  *            a bit not set keeps the earlier warp-per-item form. The same bytes.
