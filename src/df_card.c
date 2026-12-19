@@ -1350,17 +1350,33 @@ static void ffn_tap(df_card *c, int il) {
 #define TAPPED(c, L) 0
 #endif
 
+/* A step's FFN input stage, and beside it the routed experts' H_64 turn of cur (xr and its codes),
+   which reads only cur: with --par the turn waits for neither the router's product nor the routing,
+   and runs with the stage's launches. Returns 1 when it turned. */
+static int ffn_in_turn(df_card *c, clayer *L) {
+    const stages_t *s = &L->ffn_in;
+    if (!L->rot_in || c->nb) { mvs(c, s, 0); return 0; }
+    int group = opt_par && c->gmode == 1;
+    for (int i = 0; i < s->n; i++) codes(c, s->s[i]);
+    if (group) { memcpy(c->gbase, c->gdep, sizeof c->gdep); c->n_gbase = c->n_gdep; c->n_gnew = 0; c->par = 1; }
+    for (int i = 0; i < s->n; i++) mv_only(c, s->s[i], 0);
+    fwht(c, at(c, c->g.cur), at(c, c->xr), c->xr, c->g.E);
+    if (group) { memcpy(c->gdep, c->gnew, sizeof c->gnew); c->n_gdep = c->n_gnew; c->par = 0; }
+    return 1;
+}
 static void ffn(df_card *c, clayer *L) {
     const df_dev *g = &c->g;
     cu_ptr G = at(c, c->G), lg = at(c, g->a), np = at(c, c->step + 4 * (cu_ptr)DF_ST_NEXP), jobs = at(c, L->ffn_down.jobs);
     void *r[] = {&G, &lg, &np}, *o[] = {&G, &jobs};
-    mvs(c, &L->ffn_in, 0);
+    const int turned = ffn_in_turn(c, L);
+    const cu_ptr tqx = c->qx; const int tqn = c->qn;      /* the turn's codes: the routing launch writes neither xr nor them */
 #ifdef DF_PACKED
     const int per_warp = c->nb ? 8 : 1;
     kick(c, c->k_route, (size_t)((g->n_expert + per_warp - 1) / per_warp) * 32, r, 3);
 #else
     kick(c, c->k_route, (size_t)g->n_expert * 32, r, 3);
 #endif
+    if (turned) { c->qx = tqx; c->qn = tqn; }
     if (mpass(c) && L->ffn_m && !TAPPED(c, L)) {     /* the pass's (position, pick) pairs expert by expert: a tile's weights serve up to 32 of them */
         int gmax = (c->nb * g->n_used + 31) / 32 + g->n_expert, perx = (g->F + 15) / 16 * 32, perd = (g->E + 15) / 16 * 32;
         cu_ptr xj = at(c, L->ffn_exp.jobs), qa0 = at(c, g->qa);
@@ -1401,7 +1417,7 @@ static void ffn(df_card *c, clayer *L) {
         mark(c, P_FFN);
         return;
     }
-    if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), c->xr, g->E);
+    if (L->rot_in && !turned) fwht(c, at(c, g->cur), at(c, c->xr), c->xr, g->E);
     mv(c, L->ffn_exp, 0);
 #ifndef DF_INFERENCE
     if (TAPPED(c, L)) ffn_tap(c, (int)(L - c->L));
