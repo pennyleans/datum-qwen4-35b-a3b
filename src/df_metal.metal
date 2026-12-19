@@ -2701,7 +2701,8 @@ static inline half tt_hbyte(threadgroup const uchar4 *v, int e) { return (half)(
    other coded type has sa == sb, so one accumulator d over all 32 terms gives sa * d, the same integer
    (|sa * d| < 2^24) and so the same float as sa * da + sb * db. */
 #ifndef DF_TTX
-#define DF_TTX 0   /* the host defines it only for a measurement: 1 no products, 2 no device reads in staging */
+#define DF_TTX 0   /* the host defines it only for a measurement: 1 no products, 2 no device reads in staging,
+                           4 no per-stripe fold (scales, fma), 8 operand loads without the MMA (binary16 staging only) */
 #endif
 template<int JM, bool SPLIT, int NM>
 static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
@@ -2774,7 +2775,11 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                         simdgroup_half8x8 B;   /* B[k][c] = code k of column 8 cf + c */
                         simdgroup_load(B, &sh.xh[8 * cf][32 * jj + 8 * kk], TT_XS(JM), ulong2(0, 0), true);
                         UNROLL_ALL for (int m = 0; m < NM; m++) {
-                            if (!SPLIT || kk < 2) simdgroup_multiply_accumulate(da[m][cf], A[m], B, da[m][cf]);
+                            if (DF_TTX & 8) {   /* measurement: the operands' loads without the product */
+                                tt_el(da[m][cf])[0] += (float)tt_elh(A[m])[0] + (float)tt_elh(B)[0];
+                                tt_el(da[m][cf])[1] += (float)tt_elh(A[m])[1] + (float)tt_elh(B)[1];
+                            }
+                            else if (!SPLIT || kk < 2) simdgroup_multiply_accumulate(da[m][cf], A[m], B, da[m][cf]);
                             else simdgroup_multiply_accumulate(db[m][SPLIT ? cf : 0], A[m], B, db[m][SPLIT ? cf : 0]);
                         }
                     }
@@ -2796,7 +2801,11 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                         }
                     }
                 }
-                UNROLL_ALL for (int m = 0; m < NM; m++) {
+                if (DF_TTX & 4) {   /* measurement: the products without the per-stripe fold (no scales read, no fma) */
+                    UNROLL_ALL for (int m = 0; m < NM; m++) UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf)
+                        UNROLL_ALL for (int i = 0; i < 2; i++) p[8 * m + 2 * cf + i] += tt_el(da[m][cf])[i];
+                }
+                else UNROLL_ALL for (int m = 0; m < NM; m++) {
                     const tt_row h = sh.rs[jj][TT_ROWS * m + r + q.fm];
                     const float fa = (float)h.sa, fb = (float)h.sb;
                     UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
