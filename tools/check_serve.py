@@ -72,6 +72,11 @@ try:
          f"prefix reuse: {a2['usage']['prompt_tokens_details']['cached_tokens']} of {a2['usage']['prompt_tokens']} prompt ids reused on a repeat, "
          f"{a3['usage']['prompt_tokens_details']['cached_tokens']} after another conversation")
 
+    u, ct = a1["usage"], a1["usage"]["completion_tokens"]
+    rt = u.get("completion_tokens_details", {}).get("reasoning_tokens", -1)
+    note(0 < rt <= ct and (not a1["choices"][0]["message"].get("content") or rt < ct),
+         f"usage counts the reasoning apart: {rt} of {ct} answer ids")
+
     # a conversation that grows: the second turn reuses the first
     m2 = msgs + [{"role": "assistant", "content": a1["choices"][0]["message"].get("content") or "ok",
                   "reasoning_content": a1["choices"][0]["message"].get("reasoning_content", "")}, {"role": "user", "content": "And 15?"}]

@@ -411,9 +411,10 @@ static int prompt_of(df_chat *c, int api, const params *p, const df_chat_opts *s
     return k;
 }
 
-static void usage_json(db *b, const df_gen_out *g) {
-    db_printf(b, "\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d,\"prompt_tokens_details\":{\"cached_tokens\":%d}}",
-              g->n_prompt, g->n, g->n_prompt + g->n, g->n_prompt - g->fed);
+/* n_think: answer ids spent in the reasoning, its close included; clients count them apart from the answer. */
+static void usage_json(db *b, const df_gen_out *g, int n_think) {
+    db_printf(b, "\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d,\"prompt_tokens_details\":{\"cached_tokens\":%d},"
+              "\"completion_tokens_details\":{\"reasoning_tokens\":%d}}", g->n_prompt, g->n, g->n_prompt + g->n, g->n_prompt - g->fed, n_think);
 }
 
 static void write_receipt(server *s, const job *j, const request *q, const db *rc, const int32_t *prompt, int n, const df_gen_out *g) {
@@ -490,6 +491,12 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     int ran = !j.failed;
     if (ran) df_gen(s->r, ids, n, marks, nm, &o, &g);
     df_stream_end(j.st);
+    int n_think = 0;                            /* the answer starts in the think block when thinking */
+    if (ran && thinking) {
+        int32_t close = df_chat_id(s->c, DF_THINK_C);
+        while (n_think < g.n && g.ids[n_think] != close) n_think++;
+        if (n_think < g.n) n_think++;
+    }
     /* A call written in the reasoning, with the think block never closed: the turn would end with no answer and
        no call, and an agent would take that as done. The call goes out as a call. */
     int taken = 0;
@@ -536,11 +543,11 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
             if (j.in_think_inline) { db t = {0}; chunk_open(&j, &t); db_s(&t, "\"content\":\"\\n</think>\\n\\n\"},\"finish_reason\":null}]}"); sse(&j, &t); db_free(&t); }
             if (j.n_calls) { chunk_open(&j, &b); db_s(&b, "\"tool_calls\":["); db_put(&b, j.calls.p, j.calls.n); db_s(&b, "]},\"finish_reason\":null}]}"); sse(&j, &b); b.n = 0; }
             chunk_open(&j, &b); db_printf(&b, "},\"finish_reason\":\"%s\"}]", fin);
-            if (!j.include_usage) { db_s(&b, ","); usage_json(&b, &g); }
+            if (!j.include_usage) { db_s(&b, ","); usage_json(&b, &g, n_think); }
             db_s(&b, ",\"datum\":"); db_put(&b, rc.p, rc.n); db_s(&b, "}"); sse(&j, &b); b.n = 0;
             if (j.include_usage) {
                 db_printf(&b, "{\"id\":\"%s\",\"object\":\"chat.completion.chunk\",\"created\":%lld,\"model\":", j.id, j.created);
-                db_str(&b, s->cfg->name, strlen(s->cfg->name)); db_s(&b, ",\"choices\":[],"); usage_json(&b, &g); db_s(&b, "}"); sse(&j, &b); b.n = 0;
+                db_str(&b, s->cfg->name, strlen(s->cfg->name)); db_s(&b, ",\"choices\":[],"); usage_json(&b, &g, n_think); db_s(&b, "}"); sse(&j, &b); b.n = 0;
             }
             if (!j.failed) send_all(k->fd, "data: [DONE]\n\n", 14);
         } else {
@@ -554,20 +561,20 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
             if (j.reasoning.n && !j.think_inline) { db_s(&b, ",\"reasoning_content\":"); db_str(&b, j.reasoning.p, j.reasoning.n); }
             if (j.n_calls) { db_s(&b, ",\"tool_calls\":["); db_put(&b, j.calls.p, j.calls.n); db_s(&b, "]"); }
             db_printf(&b, "},\"finish_reason\":\"%s\"}],", fin);
-            usage_json(&b, &g);
+            usage_json(&b, &g, n_think);
             db_s(&b, ",\"datum\":"); db_put(&b, rc.p, rc.n); db_s(&b, "}");
             reply_db(k, q, 200, &b);
         }
     } else if (api == API_OPENAI_TEXT) {
         if (j.stream) {
-            chunk_open(&j, &b); db_printf(&b, "\"\",\"finish_reason\":\"%s\"}],", fin); usage_json(&b, &g);
+            chunk_open(&j, &b); db_printf(&b, "\"\",\"finish_reason\":\"%s\"}],", fin); usage_json(&b, &g, n_think);
             db_s(&b, ",\"datum\":"); db_put(&b, rc.p, rc.n); db_s(&b, "}"); sse(&j, &b);
             if (!j.failed) send_all(k->fd, "data: [DONE]\n\n", 14);
         } else {
             db_printf(&b, "{\"id\":\"%s\",\"object\":\"text_completion\",\"created\":%lld,\"model\":", j.id, j.created);
             db_str(&b, s->cfg->name, strlen(s->cfg->name));
             db_s(&b, ",\"choices\":[{\"index\":0,\"text\":"); db_str(&b, j.text.p ? j.text.p : "", j.text.n);
-            db_printf(&b, ",\"finish_reason\":\"%s\"}],", fin); usage_json(&b, &g);
+            db_printf(&b, ",\"finish_reason\":\"%s\"}],", fin); usage_json(&b, &g, n_think);
             db_s(&b, ",\"datum\":"); db_put(&b, rc.p, rc.n); db_s(&b, "}");
             reply_db(k, q, 200, &b);
         }
