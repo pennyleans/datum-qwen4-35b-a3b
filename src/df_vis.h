@@ -42,6 +42,10 @@ int df_vis_encode(const df_vis *v, const df_kernels *K, int threads, const uint8
 void df_vis_layout(int pw, int ph, int *py, int *px, float *cs);
 void df_vis_positions(const df_vis *v, int pw, int ph, float *out);
 void df_vis_patches(const df_vis *v, const uint8_t *rgb, int W, const int *py, const int *px, int n, float *pv);
+/* With DF_VIS_TAP set, each step of the tower prints "tap WHO LAYER STEP DIGEST" to stderr (WHO cpu or
+ * card): the first line that differs names the first step whose bytes differ. */
+int df_vis_tapping(void);
+void df_vis_tap(const char *who, int layer, const char *step, const float *p, size_t n);
 
 /* The tower on the card (df_vis_card.c with ptx/df_vis.ptx, with DF_EMU on the host; on Apple's GPU
  * df_vis_metal.m with src/df_vis.metal): the same rows as df_vis_encode. new: uploads the weights (BF16 or

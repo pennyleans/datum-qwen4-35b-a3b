@@ -311,6 +311,13 @@ void df_vis_patches(const df_vis *v, const uint8_t *rgb, int W, const int *py, c
                 }
 }
 
+int df_vis_tapping(void) { const char *e = getenv("DF_VIS_TAP"); return e && *e && *e != '0'; }
+void df_vis_tap(const char *who, int layer, const char *step, const float *p, size_t n) {
+    uint8_t h[32]; char hx[65];
+    df_sha256(p, n * sizeof *p, h); df_hex(h, 8, hx);
+    fprintf(stderr, "tap %s %2d %-5s %s\n", who, layer, step, hx);
+}
+
 int df_vis_encode(const df_vis *v, const df_kernels *K, int threads, const uint8_t *rgb, int W, int H, float *out) {
     const int E = v->n_embd, F = v->n_ff, NH = v->n_head, D = v->d_head, PS = v->patch, P = 3 * PS * PS;
     if (W <= 0 || H <= 0 || W % 32 || H % 32 || W > 65536 || H > 65536 || threads < 1) return 1;
@@ -335,11 +342,15 @@ int df_vis_encode(const df_vis *v, const df_kernels *K, int threads, const uint8
             const float *pp = pos + (size_t)(py[i] * pw + px[i]) * E;
             for (int e = 0; e < E; e++) x[(size_t)i * E + e] = ((t[(size_t)i * E + e] + a[(size_t)i * E + e]) + v->pb[e]) + pp[e];
         }
+    const int tap = df_vis_tapping();
+    const size_t ne = (size_t)n * E;
+    if (tap && !bad) { df_vis_tap("cpu", -1, "pk0", t, ne); df_vis_tap("cpu", -1, "pk1", a, ne); df_vis_tap("cpu", -1, "embed", x, ne); }
 
     const float scale = 1.0f / sqrtf((float)D);
     for (int l = 0; l < v->n_layer && !bad; l++) {
         const struct df_vis_blk *B = &v->blk[l];
         for (int i = 0; i < n; i++) df_layernorm(K, x + (size_t)i * E, B->ln1w, B->ln1b, E, v->eps, t + (size_t)i * E);
+        if (tap) df_vis_tap("cpu", l, "ln1", t, ne);
         if ((bad = mm(K, threads, B->qkv, E, 3 * E, t, n, u))) break;
         VIS_FOR(i, n, threads,
             float *r = u + (size_t)i * 3 * E;
@@ -349,6 +360,18 @@ int df_vis_encode(const df_vis *v, const df_kernels *K, int threads, const uint8
                 rope72(r + E + h * D, cs + py[i] * 36, cs + px[i] * 36);
                 for (int d = 0; d < D; d++) vt[((size_t)h * D + d) * n + i] = r[2 * E + h * D + d];
             });
+        if (tap) df_vis_tap("cpu", l, "qkv", u, 3 * ne);
+        if (tap) {     /* head 0, every query: the scores, then the softmax */
+            float *s = malloc((size_t)n * n * sizeof *s);
+            if (s) {
+                pairs(K, u + E, 3 * E, n, u, 3 * E, n, D, s, n);
+                for (size_t k = 0; k < (size_t)n * n; k++) s[k] = s[k] * scale;
+                df_vis_tap("cpu", l, "score", s, (size_t)n * n);
+                for (int i = 0; i < n; i++) K->softmax(s + (size_t)i * n, n, s + (size_t)i * n);
+                df_vis_tap("cpu", l, "prob", s, (size_t)n * n);
+                free(s);
+            }
+        }
         /* each head and block of VIS_Q queries: scores, softmax, the weighted sum of values */
         const int nq = (n + VIS_Q - 1) / VIS_Q;
         int *badp = &bad;
@@ -366,14 +389,20 @@ int df_vis_encode(const df_vis *v, const df_kernels *K, int threads, const uint8
                 pairs(K, vt + (size_t)h * D * n, n, D, s, n, qn, n, a + (size_t)i0 * E + h * D, E);
                 free(s);
             });
+        if (!bad && tap) df_vis_tap("cpu", l, "attn", a, ne);
         if (bad || (bad = mm(K, threads, B->o, E, E, a, n, t))) break;
         for (size_t k = 0; k < (size_t)n * E; k++) x[k] = (t[k] + B->o_b[k % E]) + x[k];
+        if (tap) df_vis_tap("cpu", l, "res1", x, ne);
         for (int i = 0; i < n; i++) df_layernorm(K, x + (size_t)i * E, B->ln2w, B->ln2b, E, v->eps, t + (size_t)i * E);
+        if (tap) df_vis_tap("cpu", l, "ln2", t, ne);
         if ((bad = mm(K, threads, B->up, E, F, t, n, u))) break;
+        if (tap) { for (size_t k = 0; k < (size_t)n * F; k++) u[k] = u[k] + B->up_b[k % F]; df_vis_tap("cpu", l, "up", u, (size_t)n * F); }
         VIS_FOR(i, n, threads,
-            for (int k = 0; k < F; k++) u[(size_t)i * F + k] = df_gelu1(u[(size_t)i * F + k] + B->up_b[k]););
+            for (int k = 0; k < F; k++) u[(size_t)i * F + k] = df_gelu1(tap ? u[(size_t)i * F + k] : u[(size_t)i * F + k] + B->up_b[k]););
+        if (tap) df_vis_tap("cpu", l, "gelu", u, (size_t)n * F);
         if ((bad = mm(K, threads, B->down, F, E, u, n, t))) break;
         for (size_t k = 0; k < (size_t)n * E; k++) x[k] = x[k] + (t[k] + B->down_b[k % E]);
+        if (tap) df_vis_tap("cpu", l, "res2", x, ne);
     }
 
     /* rows: 4 consecutive patches side by side */

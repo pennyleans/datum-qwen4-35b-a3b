@@ -154,6 +154,8 @@ int df_vis_card_encode(df_vis_card *c, const uint8_t *rgb, int W, int H, float *
     if (e && atoi(e) > 0 && atoi(e) < qc) qc = atoi(e);
     if (qc < 1) qc = 1;
     if (qc > n) qc = n;
+    const int tap = df_vis_tapping();
+    if (tap && (size_t)n * n * 4 <= (size_t)VIS_SCORES) qc = n;     /* head 0's scores in one piece */
     /* working memory: x, t, a, vt, pos (n E), u (n max(F, 3E)), scores (qc n), pv (n P), cs, py, px, out (nt n_out) */
     const size_t big = (size_t)n * (F > 3 * E ? F : 3 * E), ne = (size_t)n * E;
     const size_t floats = 5 * ne + big + (size_t)qc * n + (size_t)n * P + (size_t)pmax * 36 + 2 * (size_t)n + (size_t)nt * v->n_out;
@@ -180,38 +182,58 @@ int df_vis_card_encode(df_vis_card *c, const uint8_t *rgb, int W, int H, float *
         free(grid);
         df_vis_patches(v, rgb, W, py, px, n, base + dpv.off / 4);
 
-        id<MTLCommandBuffer> cb = [(__bridge id<MTLCommandQueue>)c->queue commandBuffer];
+        id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)c->queue;
+        id<MTLCommandBuffer> cb = [q commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial];
         [enc setThreadgroupMemoryLength:(NSUInteger)(VBX / 32) * 1024 * 4 atIndex:0];
+        /* DF_VIS_TAP: run each step to its end and print the digest of what it wrote */
+#define TAP(l, name, ref, nf) do { if (tap) { \
+            [enc endEncoding]; [cb commit]; [cb waitUntilCompleted]; \
+            cb = [q commandBuffer]; enc = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial]; \
+            [enc setThreadgroupMemoryLength:(NSUInteger)(VBX / 32) * 1024 * 4 atIndex:0]; \
+            df_vis_tap("card", (l), (name), base + (ref).off / 4, (size_t)(nf)); } } while (0)
         const vref none = {nil, 0};
         mm(c, enc, c->pk0, 0, P, E, dpv, P, n, P, t, E, none, 1.0f, 0);
         mm(c, enc, c->pk1, 0, P, E, dpv, P, n, P, a, E, none, 1.0f, 0);
+        TAP(-1, "pk0", t, ne); TAP(-1, "pk1", a, ne);
         { long nn = (long)ne; const vref bs[5] = {x, t, a, c->pb, dpos}; go(c, enc, P_EMBED, bs, 5, &nn, sizeof nn, &E, sizeof E, ne); }
+        TAP(-1, "embed", x, ne);
         const float scale = 1.0f / sqrtf((float)D);
         for (int l = 0; l < v->n_layer; l++) {
             ln(c, enc, x, c->blk[l].ln1w, c->blk[l].ln1b, t, E, n);
+            TAP(l, "ln1", t, ne);
             mm(c, enc, c->blk[l].qkv, c->blk[l].qkv_t, E, 3 * E, t, E, n, E, u, 3 * E, c->blk[l].qkv_b, 1.0f, 1);
             { struct vis_rope_args ra = {n, NH, E}; const vref bs[5] = {u, vt, dcs, dpy, dpx}; go(c, enc, P_ROPE, bs, 5, &ra, sizeof ra, NULL, 0, (size_t)n * NH); }
+            TAP(l, "qkv", u, 3 * ne);
             for (int h = 0; h < NH; h++)
                 for (int i0 = 0; i0 < n; i0 += qc) {
                     const int qn = n - i0 < qc ? n - i0 : qc;
                     mm(c, enc, at(u, (size_t)E + (size_t)h * D), 0, 3 * E, n, at(u, (size_t)i0 * 3 * E + (size_t)h * D), 3 * E, qn, D, S, n, none, scale, 2);
+                    if (h == 0 && qn == n) TAP(l, "score", S, (size_t)n * n);
                     { struct vis_sm_args sa = {n, qn}; go(c, enc, P_SM, &S, 1, &sa, sizeof sa, NULL, 0, (size_t)32 * qn); }
+                    if (h == 0 && qn == n) TAP(l, "prob", S, (size_t)n * n);
                     mm(c, enc, at(vt, (size_t)h * D * n), 0, n, D, S, n, qn, n, at(a, (size_t)i0 * E + (size_t)h * D), E, none, 1.0f, 0);
                 }
+            TAP(l, "attn", a, ne);
             mm(c, enc, c->blk[l].o, c->blk[l].o_t, E, E, a, E, n, E, t, E, c->blk[l].o_b, 1.0f, 1);
             { long nn = (long)ne; const vref bs[2] = {x, t}; go(c, enc, P_ADD, bs, 2, &nn, sizeof nn, NULL, 0, ne); }
+            TAP(l, "res1", x, ne);
             ln(c, enc, x, c->blk[l].ln2w, c->blk[l].ln2b, t, E, n);
+            TAP(l, "ln2", t, ne);
             mm(c, enc, c->blk[l].up, c->blk[l].up_t, E, F, t, E, n, E, u, F, c->blk[l].up_b, 1.0f, 1);
+            TAP(l, "up", u, (size_t)n * F);
             { long nn = (long)n * F; go(c, enc, P_GELU, &u, 1, &nn, sizeof nn, NULL, 0, (size_t)nn); }
+            TAP(l, "gelu", u, (size_t)n * F);
             mm(c, enc, c->blk[l].down, c->blk[l].down_t, F, E, u, F, n, F, t, E, c->blk[l].down_b, 1.0f, 1);
             { long nn = (long)ne; const vref bs[2] = {x, t}; go(c, enc, P_ADD, bs, 2, &nn, sizeof nn, NULL, 0, ne); }
+            TAP(l, "res2", x, ne);
         }
         /* rows: 4 consecutive patches side by side */
         ln(c, enc, x, c->post_w, c->post_b, t, E, n);
         mm(c, enc, c->mm0, c->mm0_t, E4, E4, t, E4, nt, E4, u, E4, c->mm0_b, 1.0f, 1);
         { long nn = (long)nt * E4; go(c, enc, P_GELU, &u, 1, &nn, sizeof nn, NULL, 0, (size_t)nn); }
         mm(c, enc, c->mm2, c->mm2_t, E4, v->n_out, u, E4, nt, E4, dout, v->n_out, c->mm2_b, 1.0f, 1);
+#undef TAP
         [enc endEncoding];
         [cb commit];
         [cb waitUntilCompleted];

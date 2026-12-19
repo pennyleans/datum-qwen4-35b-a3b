@@ -69,6 +69,15 @@ rows: LN_post(x) of 4 consecutive patches side by side (4608) -> Wmm0 + b -> gel
   `sqrt` and division), `y = ((d * r) * w) + b`.
 - No value depends on the threads or on the order patches are processed in. `vis --check ref` compares the
   reference kernels with the build's vector kernels byte for byte.
+- On a GPU (`vis --card`): the CUDA tower (`src/df_vis.cu`, `ptx/df_vis.ptx`) and the Metal tower
+  (`src/df_vis.metal`) do the same operations in the same order. The tower makes subnormals (GELU of a large
+  negative value, attention weights near zero, the products of those), and in an fma a subnormal partial
+  can break a tie: a BF16 weight times a binary32 value often lands exactly between two floats. Apple's GPU
+  flushes subnormals, so every add, multiply and fma of the Metal tower is guarded: operands that cannot make
+  a subnormal go to the hardware, the rest to `xf_fma`, an integer fma that keeps them. `src/visftz.c` runs
+  that arithmetic on an x86 CPU with flush-to-zero set: without the guards it gives the M4's first bytes,
+  with them the pinned rows (check.sh step 1c). `DF_VIS_TAP=1` prints the digest of each step of the CPU and
+  the Metal tower, so the first step that differs is named.
 
 ## Where stock and ours differ
 

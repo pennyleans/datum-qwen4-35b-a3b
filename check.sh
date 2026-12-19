@@ -124,6 +124,13 @@ if [ -n "${VISION:-}" ]; then
         if [ "$vis_rows" = "$(pin vis_rows)" ] && ! grep -q DIFFER "$out/vis-rows.txt"; then
             note PASS "vision tower ($be${chk:+ and ref}): 30 rows of fixtures/vis.png equal the pinned digest"
         else cat "$out/vis-rows.txt"; note FAIL "vision tower gave $vis_rows, pinned $(pin vis_rows)"; fi
+        if [ "$be" = avx2 ]; then     # the Metal tower's arithmetic with flush-to-zero, as Apple's GPU computes
+            $cc $base $fl $omp "$here/src/visftz.c" "$here/src/df_vis.c" "$here/src/df_img.c" "$here/src/df_gguf.c" \
+                "$here/src/df_math.c" "$here/src/df_trig.c" $core $extra -lm -o "$out/visftz"
+            d=$("$out/visftz" --ftz "$VISION" "$here/fixtures/vis.png" 2>&1 | awk '/^rows / {print $7}')
+            [ "$d" = "$(pin vis_rows)" ] && note PASS "Metal tower arithmetic with flush-to-zero (visftz): 30 rows equal the pinned digest" ||
+                note FAIL "visftz --ftz gave $d, pinned $(pin vis_rows)"
+        fi
     fi
 else note SKIP "vision tower: set VISION to mmproj-BF16.gguf of unsloth/Qwen4-35B-A3B-GGUF"
 fi

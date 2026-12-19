@@ -1,7 +1,11 @@
 /* The vision tower on Apple's GPU (VISION.md), loaded by src/df_vis_metal.m: the kernels of src/df_vis.cu
  * in Metal, the same operations in the same order, so the rows equal the CPU's byte for byte. Apple's GPU
- * may flush subnormals, so the steps where one can appear take the exact forms of src/df_metal.metal:
- * exp1_bits, the division of the softmax (div_exp_bits_rne), sqrt_rne. */
+ * flushes subnormals (measured: with flush-to-zero the CPU gives this GPU's bytes), and the tower makes
+ * them: GELU of a large negative value, attention weights near zero, products of those. So each add,
+ * multiply and fma here is guarded: operands that cannot make a subnormal take the hardware, any other goes
+ * to xf_fma, an integer fma that keeps subnormals (the same bits as an IEEE fma). The softmax takes the
+ * exact forms of src/df_metal.metal (exp1_bits, div_exp_bits_rne); LayerNorm's division and square root
+ * see sums of many values, never a subnormal. */
 #include <metal_stdlib>
 #pragma clang fp contract(off)
 using namespace metal;
@@ -96,29 +100,92 @@ static inline float exp1_norm(float x) {
     u32 b = exp1_bits(x);
     return (b & 0x7F800000u) ? bits_f32(b) : 0.0f;
 }
-static inline float sigmoid1(float x) { return precise::divide(1.0f, 1.0f + exp1_norm(-x)); }
-static inline float tree32r(thread const float *p) {
-    float q[32];
-    UNROLL_ALL for (int j = 0; j < 32; j++) q[j] = p[j];
-    UNROLL_ALL for (int h = 16; h >= 1; h >>= 1) UNROLL_ALL for (int j = 0; j < h; j++) q[j] = q[j] + q[j + h];
-    return q[0];
-}
 #define SHFL(v, h) simd_shuffle_xor((v), ushort(h))
-static inline float wsum(float v) {
-    v = v + SHFL(v, 16); v = v + SHFL(v, 8); v = v + SHFL(v, 4); v = v + SHFL(v, 2); v = v + SHFL(v, 1);
-    return v;
-}
 static inline float wmax(float v) {
     for (int h = 16; h >= 1; h >>= 1) { float o = SHFL(v, h); v = o > v ? o : v; }
     return v;
 }
-static inline float trees32(thread const float *v, int s, threadgroup float *sm) {
+
+/* ---- exact arithmetic with subnormals kept, in integers ---- */
+
+static inline int clz64(u64 v) { u32 h = (u32)(v >> 32); return h ? (int)clz(h) : 32 + (int)clz((u32)v); }
+/* bits of RNE(N * 2^K), N >= 0 */
+static inline u32 xf_round(u64 N, int K) {
+    if (N == 0) return 0u;
+    int msb = 63 - clz64(N), E = msb + K;
+    if (E >= 128) return 0x7F800000u;
+    int sh = E >= -126 ? msb - 23 : -149 - K;
+    u64 q;
+    if (sh <= 0) q = N << (u64)(-sh);
+    else if (sh >= 64) q = (sh == 64 && N > (1ul << 63)) ? 1ul : 0ul;
+    else {
+        q = N >> (u64)sh;
+        u64 rem = N & ((1ul << (u64)sh) - 1ul), half = 1ul << (u64)(sh - 1);
+        if (rem > half || (rem == half && (q & 1ul))) q++;
+    }
+    if (E >= -126) {
+        if (q >> 24) { q >>= 1; E++; }
+        if (E >= 128) return 0x7F800000u;
+        return ((u32)(E + 127) << 23) | ((u32)q & 0x7FFFFFu);
+    }
+    return (u32)q;
+}
+static inline u64 xf_mant(u32 a) { u32 ex = (a >> 23) & 255u, m = a & 0x7FFFFFu; return ex ? (u64)(m | 0x800000u) : (u64)m; }
+static inline int xf_exp(u32 a) { u32 ex = (a >> 23) & 255u; return ex ? (int)ex - 150 : -149; }
+static inline u64 xf_shift(u64 m, int s) {     /* m * 2^s, the bits shifted out kept as a sticky bit */
+    if (s >= 0) return m << (u64)s;
+    if (-s >= 64) return 1ul;
+    return (m >> (u64)(-s)) | (u64)((m & ((1ul << (u64)(-s)) - 1ul)) != 0ul);
+}
+/* bits of RNE(a * b + c) for finite a, b, c, subnormals kept (195 million cases equal an IEEE fma) */
+static inline u32 xf_fma(u32 A, u32 B, u32 C) {
+    const u64 ma = xf_mant(A), mb = xf_mant(B), mc = xf_mant(C);
+    const u32 sp = (A ^ B) & 0x80000000u, sc = C & 0x80000000u;
+    const u64 P = ma * mb;
+    const int ep = xf_exp(A) + xf_exp(B), ec = xf_exp(C);
+    if (P == 0) return mc ? C : (sp & sc);
+    if (mc == 0) return sp | xf_round(P, ep);
+    const int tp = 63 - clz64(P) + ep, tc = 63 - clz64(mc) + ec, K = (tp > tc ? tp : tc) - 61;
+    const u64 X = xf_shift(P, ep - K), Y = xf_shift(mc, ec - K);
+    if (sp == sc) return sp | xf_round(X + Y, K);
+    if (X == Y) return 0u;
+    return X > Y ? sp | xf_round(X - Y, K) : sc | xf_round(Y - X, K);
+}
+static inline bool xf_finite(float v) { return (f32_bits(v) & 0x7F800000u) != 0x7F800000u; }
+/* tidy: zero or at least 2^-103, so a multiple of 2^-126: sums of tidy values are never subnormal */
+static inline bool tidy(float v) { u32 a = f32_bits(v) & 0x7FFFFFFFu; return a == 0u || a >= (24u << 23); }
+/* big: zero or at least 2^-40: products of big values are multiples of 2^-126, at least 2^-80 */
+static inline bool big(float v) { u32 a = f32_bits(v) & 0x7FFFFFFFu; return a == 0u || a >= (87u << 23); }
+static inline float addx(float a, float b) {
+    if ((tidy(a) && tidy(b)) || !xf_finite(a) || !xf_finite(b)) return a + b;
+    return bits_f32(xf_fma(f32_bits(a), 0x3F800000u, f32_bits(b)));
+}
+static inline float mulx(float a, float b) {
+    if ((big(a) && big(b)) || !xf_finite(a) || !xf_finite(b)) return a * b;
+    return bits_f32(xf_fma(f32_bits(a), f32_bits(b), 0x80000000u));
+}
+static inline float fmax3(float a, float b, float c) {
+    if ((big(a) && big(b) && tidy(c)) || !xf_finite(a) || !xf_finite(b) || !xf_finite(c)) return FMA(a, b, c);
+    return bits_f32(xf_fma(f32_bits(a), f32_bits(b), f32_bits(c)));
+}
+static inline float tree32x(thread const float *p) {
+    float q[32];
+    UNROLL_ALL for (int j = 0; j < 32; j++) q[j] = p[j];
+    UNROLL_ALL for (int h = 16; h >= 1; h >>= 1) UNROLL_ALL for (int j = 0; j < h; j++) q[j] = addx(q[j], q[j + h]);
+    return q[0];
+}
+/* the butterfly of wsum, moved as bits and added exactly */
+static inline float wsumx(float v) {
+    for (int h = 16; h >= 1; h >>= 1) v = addx(v, bits_f32(simd_shuffle_xor(f32_bits(v), ushort(h))));
+    return v;
+}
+static inline float trees32x(thread const float *v, int s, threadgroup float *sm) {
     float p[32];
     UNROLL_ALL for (int d = 0; d < 32; d++) sm[32 * s + ((d + s) & 31)] = v[d];
     simdgroup_barrier(mem_flags::mem_threadgroup);
     UNROLL_ALL for (int st = 0; st < 32; st++) p[st] = sm[32 * st + ((s + st) & 31)];
     simdgroup_barrier(mem_flags::mem_threadgroup);
-    return tree32r(p);
+    return tree32x(p);
 }
 
 /* ---- the tower ---- */
@@ -141,17 +208,26 @@ kernel void k_vis_mm(device const u8 *W [[buffer(0)]], device const float *X [[b
     const int r0 = w % tr * 8, t0 = w / tr * 8;
     float p[64];
     UNROLL_ALL for (int d = 0; d < 64; d++) p[d] = 0.0f;
+    bool clean = true;     /* every partial tidy: then big operands keep them so (fast path) */
     for (int k = s; k < a.n; k += 32) {
         float xv[8], wv[8];
         UNROLL_ALL for (int t = 0; t < 8; t++) xv[t] = t0 + t < a.nv ? X[(long)(t0 + t) * a.ldx + k] : 0.0f;
         UNROLL_ALL for (int r = 0; r < 8; r++) wv[r] = r0 + r < a.rows ? vis_w(W, a.wtype, (long)(r0 + r) * a.ldw + k) : 0.0f;
-        UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int t = 0; t < 8; t++) p[8 * r + t] = FMA(wv[r], xv[t], p[8 * r + t]);
+        bool fast = clean;
+        UNROLL_ALL for (int t = 0; t < 8; t++) fast = fast && big(xv[t]) && big(wv[t]);
+        if (fast) {
+            UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int t = 0; t < 8; t++) p[8 * r + t] = FMA(wv[r], xv[t], p[8 * r + t]);
+        } else {
+            UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int t = 0; t < 8; t++) p[8 * r + t] = fmax3(wv[r], xv[t], p[8 * r + t]);
+            clean = true;
+            UNROLL_ALL for (int d = 0; d < 64; d++) clean = clean && tidy(p[d]);
+        }
     }
     UNROLL_ALL for (int h = 0; h < 2; h++) {
-        float y = trees32(p + 32 * h, s, sm);
+        float y = trees32x(p + 32 * h, s, sm);
         const int r = r0 + 4 * h + s / 8, t = t0 + s % 8;
-        if (a.op == 1 && r < a.rows) y = y + b[r];
-        else if (a.op == 2) y = y * a.scale;
+        if (a.op == 1 && r < a.rows) y = addx(y, b[r]);
+        else if (a.op == 2) y = mulx(y, a.scale);
         if (r < a.rows && t < a.nv) Y[(long)t * a.ldy + r] = y;
     }
 }
@@ -165,12 +241,12 @@ kernel void k_vis_ln(device const float *X [[buffer(0)]], device const float *wt
     device const float *x = X + (long)v * a.n;
     device float *y = Y + (long)v * a.n;
     float p = 0.0f;
-    for (int k = s; k < a.n; k += 32) p = p + x[k];
-    const float mean = precise::divide(wsum(p), (float)a.n);
+    for (int k = s; k < a.n; k += 32) p = addx(p, x[k]);
+    const float mean = precise::divide(wsumx(p), (float)a.n);
     p = 0.0f;
-    for (int k = s; k < a.n; k += 32) { float d = x[k] - mean; y[k] = d; p = FMA(d, d, p); }
-    const float r = inv_sqrt_rne(precise::divide(wsum(p), (float)a.n) + a.eps);
-    for (int k = s; k < a.n; k += 32) y[k] = ((y[k] * r) * wt[k]) + bs[k];
+    for (int k = s; k < a.n; k += 32) { float d = addx(x[k], -mean); y[k] = d; p = fmax3(d, d, p); }
+    const float r = inv_sqrt_rne(addx(precise::divide(wsumx(p), (float)a.n), a.eps));
+    for (int k = s; k < a.n; k += 32) y[k] = addx(mulx(mulx(y[k], r), wt[k]), bs[k]);
 }
 
 struct vis_rope_args { int n, nh, E; };
@@ -188,8 +264,8 @@ kernel void k_vis_rope(device float *U [[buffer(0)]], device float *VT [[buffer(
         for (int k = 0; k < 36; k++) {
             device const float *t = k < 18 ? cy + 2 * k : cx + 2 * (k - 18);
             float x0 = q[k], x1 = q[k + 36];
-            q[k] = x0 * t[0] - x1 * t[1];
-            q[k + 36] = x0 * t[1] + x1 * t[0];
+            q[k] = addx(mulx(x0, t[0]), -mulx(x1, t[1]));
+            q[k + 36] = addx(mulx(x0, t[1]), mulx(x1, t[0]));
         }
     }
     for (int d = 0; d < D; d++) VT[((long)h * D + d) * a.n + i] = r[2 * E + h * D + d];
@@ -205,27 +281,29 @@ kernel void k_vis_softmax(device float *S [[buffer(0)]], constant vis_sm_args &a
     for (int k = s; k < a.n; k += 32) m = x[k] > m ? x[k] : m;
     m = wmax(m);
     float p = 0.0f;
-    for (int k = s; k < a.n; k += 32) { u32 e = exp1_bits(x[k] - m); ((device u32 *)x)[k] = e; p = p + bits_f32(e); }
-    const float t = wsum(p);
+    for (int k = s; k < a.n; k += 32) { u32 e = exp1_bits(addx(x[k], -m)); ((device u32 *)x)[k] = e; p = addx(p, bits_f32(e)); }
+    const float t = wsumx(p);
     for (int k = s; k < a.n; k += 32) ((device u32 *)x)[k] = div_exp_bits_rne(((device u32 *)x)[k], t);
 }
 
-/* u = gelu1(u). Threads: n. */
+/* u = gelu1(u) = x * sigmoid(u'). Threads: n. The sigmoid of a large negative value is subnormal (from
+ * u' < -87.3): the quotient in integers (div_exp_bits_rne), the product guarded. Flushing the small terms
+ * inside u' and the exp cannot move the result: 1 + (a value below 2^-24) is 1 either way. */
 kernel void k_vis_gelu(device float *U [[buffer(0)]], constant long &n [[buffer(1)]], uint gid [[thread_position_in_grid]]) {
     if ((long)gid >= n) return;
     const float x = U[gid], u = (0x1.988454p+0f * x) * (1.0f + (0x1.6e4e26p-5f * x) * x);
-    U[gid] = x * sigmoid1(u);
+    U[gid] = mulx(x, bits_f32(div_exp_bits_rne(0x3F800000u, 1.0f + exp1_norm(-u))));
 }
 
 /* x = x + t. Threads: n. */
 kernel void k_vis_add(device float *X [[buffer(0)]], device const float *T [[buffer(1)]], constant long &n [[buffer(2)]],
                       uint gid [[thread_position_in_grid]]) {
-    if ((long)gid < n) X[gid] = X[gid] + T[gid];
+    if ((long)gid < n) X[gid] = addx(X[gid], T[gid]);
 }
 
 /* The patch embedding: x = ((t + a) + pb[e]) + pos. Threads: n E. */
 kernel void k_vis_embed(device float *X [[buffer(0)]], device const float *T [[buffer(1)]], device const float *A [[buffer(2)]],
                         device const float *pb [[buffer(3)]], device const float *pos [[buffer(4)]], constant long &n [[buffer(5)]],
                         constant int &E [[buffer(6)]], uint gid [[thread_position_in_grid]]) {
-    if ((long)gid < n) X[gid] = ((T[gid] + A[gid]) + pb[(long)gid % E]) + pos[gid];
+    if ((long)gid < n) X[gid] = addx(addx(addx(T[gid], A[gid]), pb[(long)gid % E]), pos[gid]);
 }
