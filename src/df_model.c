@@ -79,10 +79,14 @@ static void gt_load(ld_t *l, df_model *m) {
         if (xs ? !routed : strcmp(t->name, "per_layer_token_embd.weight")) { free(buf); fail(l, "tensor %s: an edition 3 type outside the routed experts and the n-gram table", t->name); return; }
         if ((uintptr_t)t->data % 4) { free(buf); fail(l, "tensor %s: edition 3 data does not start at a multiple of 4 bytes", t->name); return; }
         int el, bb = df_type_block(t->type, &el);
-        const size_t nb = t->bytes / (size_t)bb, step = opt_direct ? ((size_t)64 << 20) / (size_t)bb : nb;
+        /* the expert banks go to the card: their check reads past the page cache (direct). The n-gram table
+           stays in host memory, read a row per position: its check reads the mapping, which leaves the
+           table resident for those reads. */
+        const int direct = opt_direct && xs;
+        const size_t nb = t->bytes / (size_t)bb, step = direct ? ((size_t)64 << 20) / (size_t)bb : nb;
         for (size_t b0 = 0; b0 < nb; b0 += step) {     /* a span of blocks: the mapping, or (direct) a read past the page cache */
             const size_t k = nb - b0 < step ? nb - b0 : step;
-            const uint8_t *d = opt_direct ? df_gguf_read(g, t->data + b0 * (size_t)bb, k * (size_t)bb, &buf, &cap) : NULL;
+            const uint8_t *d = direct ? df_gguf_read(g, t->data + b0 * (size_t)bb, k * (size_t)bb, &buf, &cap) : NULL;
             if (!d) d = t->data + b0 * (size_t)bb;
             for (size_t b = 0; b < k; b++) {
                 int r = df_gt_check(t->type, d + b * (size_t)bb);
