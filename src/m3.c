@@ -42,7 +42,7 @@
  * --grid     one SHA-256 per (position, layer) of the residual streams (a cell), chained into
  *            "state digest"; "grid root" is the RFC 6962 Merkle tree hash over the cell digests,
  *            position by position and layer by layer within a position
- * --cells-out FILE  with --grid: writes every (position, layer) cell digest, position by position, then
+ * --cells-out FILE  with --grid: write every (position, layer) cell digest, position by position, then
  *            every position's logits digest (zeros where none), 32 bytes each
  * --cells-ref FILE  with --grid: compare with such a file from another build (same ids and flags) and
  *            name the first position that differs and, within it, the first layer (or the logits).
