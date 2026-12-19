@@ -1953,7 +1953,7 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
             DIAG(ts = now(); c->mtp_s[1][0] += ts - t1);
             {
                 int vk = tier_key(m, p + T - 1);
-                graph_slot *vs = rec_open(c, vk < GTIERS ? &c->vexec[(2 * T + ids) * GTIERS + vk] : NULL);
+                graph_slot *vs = rec_open(c, vk < GTIERS ? &c->vexec[(2 * (T - 1) + ids) * GTIERS + vk] : NULL);     /* T is 2 .. DF_MTP_MAX + 1 */
                 if (c->gmode != 2) {
                     fire(c, c->f_in_b, (size_t)nw * (size_t)T, BXW, in);
                     c->nb = T; c->snap_on = 1;

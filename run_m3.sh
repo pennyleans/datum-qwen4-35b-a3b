@@ -145,6 +145,23 @@ if command -v "$cxx" >/dev/null 2>&1; then
         DF_EMU_REV=$rev "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --graph --check ref "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-gt-graph-$rev.log" 2>&1 || true
         judge_graph "host emulation, edition 3, recorded graphs, DF_EMU_REV=$rev" "$out/emu-gt-graph-$rev.log" "$(awk '$1 == "tiny_gt_logits" {print $2}' "$here/DIGESTS")"
     done
+    # MTP with the picks on the card (fixtures/tiny_mtp.gguf in front of the synthetic model, 40 greedy tokens):
+    # the trunk pass and the commit of every draft count replay their own recorded graphs, in order and back to
+    # front; the picks equal those of plain steps (D 7 is the largest trunk pass, DF_MTP_MAX + 1 positions)
+    awk '{for (i = 1; i <= NF; i++) {print $i; if (++n == 20) exit}}' "$here/fixtures/tiny.ids" > "$out/mtp.ids"
+    mtp_run() { # DF_EMU_REV, log, flags
+        rev=$1; log=$2; shift 2
+        DF_EMU_REV=$rev "$out/m3-emu" --ptx none --ids "$out/mtp.ids" --greedy 40 --pick-card "$@" "$here/fixtures/tiny_mtp.gguf" "$here/fixtures/tiny.gguf" > "$log" 2>&1 || true
+        awk '/^ids digest/ {print $3}' "$log"
+    }
+    plain=$(mtp_run 0 "$out/emu-mtp-plain.log")
+    [ -n "$plain" ] || { cat "$out/emu-mtp-plain.log"; echo "FAIL: host emulation, MTP synthetic model, plain steps gave no ids digest"; exit 1; }
+    for leg in 3-0 3-1 7-0; do     # D 7 in order only (about 90 s a run on the emulator)
+        d=${leg%-*}; rev=${leg#*-}
+        got=$(mtp_run $rev "$out/emu-mtp-$d-$rev.log" --mtp $d --graph)
+        [ "$got" = "$plain" ] || { echo "FAIL: host emulation, MTP $d with recorded graphs and card picks, DF_EMU_REV=$rev, ids digest $got, plain steps $plain"; exit 1; }
+        echo "PASS: host emulation, MTP $d with recorded graphs and card picks, DF_EMU_REV=$rev: the plain steps' picks (ids digest $got)"
+    done
     # --place 1 (the default; the legs above name no layout): the experts' gate and up tensors place by place on the card; --place 0: block by block
     "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref --place 0 "$m2/tiny.gguf" > "$out/emu-place.log" 2>&1 || true
     judge "host emulation, --place 0" "$out/emu-place.log"
