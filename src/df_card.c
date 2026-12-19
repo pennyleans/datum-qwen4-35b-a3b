@@ -176,6 +176,8 @@ struct df_card {
 #ifndef DF_INFERENCE
     long pre_n, pre_launches;   /* prefilled positions and their launches */
     double mtp_t[3]; long mtp_rounds, mtp_l[3];     /* MTP rounds with drafts: seconds and launches in the drafts, the trunk pass, the commit */
+    double step_s[3];           /* a step's seconds the same way: host inputs, queueing, waiting for the flag and pick */
+    double mtp_s[3][3];         /* the same seconds split: the host's inputs (and their copy to the card), queueing the recorded launches, waiting for the card's picks or flag */
     size_t bytes;
     float *trace_buf;
     df_layer_fn trace; void *trace_user;
@@ -1634,11 +1636,15 @@ static int step_core(df_card *c, int32_t token, float *logits, int32_t *next) {
         if (c->gmode != 2) { mtp_move(c); mtp_block(c, p - 1, 1, -1); }
         rec_close(c, ms);
     }
+#ifndef DF_INFERENCE
+    double ts = now(), tq = 0.0;
+#endif
     if (host_in(c, p, c->host, 0)) return c->bad = 1;
     int t = tier_key(m, p);
     graph_slot *slot = rec_open(c, t < GTIERS ? &c->gexec[3 * t + mode] : NULL);
     htod(g->res, c->host, 4 * ((size_t)hcd + (size_t)E + 128 + DF_ST_N));
     mark(c, P_IO);
+    DIAG(tq = now(); c->step_s[0] += tq - ts);
 
     if (c->gmode != 2) {
         layers(c);
@@ -1653,6 +1659,7 @@ static int step_core(df_card *c, int32_t token, float *logits, int32_t *next) {
         if (p + 1 < c->n_ctx) rope_tables(c, p + 1);    /* the next position's tables, while the card works */
         DIAG(c->graphed++);
     }
+    DIAG(ts = now(); c->step_s[1] += ts - tq);
     wait_all();
     mark(c, P_HEAD);
     int strict = 1;
@@ -1662,6 +1669,7 @@ static int step_core(df_card *c, int32_t token, float *logits, int32_t *next) {
     if (logits) { dtoh(logits, g->logits, 4 * (size_t)m->n_vocab); if (strict && df_nonfinite(logits, (size_t)m->n_vocab)) return c->bad = 1; }   /* L-1: the head's own weights */
     if (next) { dtoh(next, c->am_tok, 4); if (!strict && (*next < 0 || *next >= m->n_vocab)) *next = 0; }
     mark(c, P_IO);
+    DIAG(c->step_s[2] += now() - ts);
     c->pos++; DIAG(c->steps++);
     return 0;
 }
@@ -1894,7 +1902,7 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
     for (int fed = 0; fed < n && !done && !c->bad;) {
         int p = c->pos, Dc = n - fed - 1 < D ? n - fed - 1 : D, a = 0;
 #ifndef DF_INFERENCE
-        double t0 = 0.0, t1 = 0.0; long l0 = 0, l1 = 0;
+        double t0 = 0.0, t1 = 0.0, ts = 0.0; long l0 = 0, l1 = 0;
 #endif
         if (p == 0 || pass_size(m, p, Dc + 1) < Dc + 1) Dc = 0;     /* no trunk state yet to seed a draft */
         tok[0] = y;
@@ -1905,7 +1913,9 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
             DIAG(t0 = now(); l0 = c->launches);
             c->nb = 0; c->so = 0; c->gmode = 0;
             for (int d = 1; d <= Dc; d++) {
+                DIAG(ts = now());
                 if (mtp_host(c, p + d - 2, tok + d - 1)) { c->bad = 1; break; }
+                DIAG(c->mtp_s[0][0] += now() - ts; ts = now());
                 graph_slot *ds = rec_open(c, mslot(c, 1 + (d > 1) + 2 * ids, p + d - 2));
                 if (c->gmode != 2) {
                     mtp_move(c);
@@ -1914,8 +1924,10 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
                     if (ids) pick_on_card(c, 1);
                 }
                 rec_close(c, ds);
+                DIAG(c->mtp_s[0][1] += now() - ts; ts = now());
                 if (ids) {
                     if (picks(c, 1, tok + d)) { c->bad = 1; break; }
+                    DIAG(c->mtp_s[0][2] += now() - ts);
 #ifndef DF_INFERENCE
                     if (c->draft) tok[d] = c->draft(c->draft_user, p + d, tok[d], NULL);
                     if (tok[d] < 0 || tok[d] >= V) { c->bad = 1; break; }
@@ -1938,6 +1950,7 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
             for (int b = 0; b < T; b++) bad |= host_in(c, p + b, c->host_all + (size_t)b * (size_t)nw, 1);
             if (bad) { c->bad = 1; break; }
             htod(c->stage, c->host_all, 4 * (size_t)nw * (size_t)T);
+            DIAG(ts = now(); c->mtp_s[1][0] += ts - t1);
             {
                 int vk = tier_key(m, p + T - 1);
                 graph_slot *vs = rec_open(c, vk < GTIERS ? &c->vexec[(2 * T + ids) * GTIERS + vk] : NULL);
@@ -1953,6 +1966,7 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
                 }
                 rec_close(c, vs);
             }
+            DIAG(c->mtp_s[1][1] += now() - ts; ts = now());
             if (ids) {
                 if (picks(c, T, vt)) { c->bad = 1; break; }
             } else {
@@ -1962,7 +1976,7 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
                 for (int t = 0; t < T; t++) vt[t] = argmax(lg + (size_t)t * (size_t)V, V);
             }
             while (a < Dc && tok[a + 1] == vt[a]) a++;
-            DIAG(t0 = now(); l0 = c->launches; c->mtp_t[1] += t0 - t1; c->mtp_l[1] += l0 - l1);
+            DIAG(t0 = now(); l0 = c->launches; c->mtp_t[1] += t0 - t1; c->mtp_l[1] += l0 - l1; c->mtp_s[1][2] += t0 - ts);
         }
         for (int t = 0; t <= a; t++)
             if (ids ? idf(user, p + t, vt[t]) : fn && fn(user, p + t, lg + (size_t)t * (size_t)V)) { a = t; done = 1; break; }
@@ -1972,6 +1986,7 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
                 c->nb = a;
                 if (mtp_host(c, p, tok + 1)) { c->bad = 1; break; }
             }
+            DIAG(ts = now(); c->mtp_s[2][0] += ts - t0);
             graph_slot *cs = rec_open(c, ck < GTIERS ? &c->cexec[(2 * a + back) * GTIERS + ck] : NULL);
             if (c->gmode != 2) {
                 if (back) restore(c, a);
@@ -1981,8 +1996,10 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
                 } else copy(c, c->mh, g->res, (size_t)hcd);
             }
             rec_close(c, cs);
+            DIAG(c->mtp_s[2][1] += now() - ts; ts = now());
             c->nb = 0;
             if (flagged(c)) { c->bad = 1; break; }
+            DIAG(c->mtp_s[2][2] += now() - ts);
             c->pos = p + a + 1;
             DIAG(c->mtp_t[2] += now() - t0; c->mtp_l[2] += c->launches - l0; c->mtp_rounds++);
         }
@@ -2015,11 +2032,18 @@ void df_card_report(const df_card *c, FILE *f) {
     if (c->profile && c->steps + c->pre_n)
         for (int i = 0; i < P_N; i++) fprintf(f, "profile %-18s %9.3f ms per position\n", prof_name[i], 1e3 * c->prof[i] / (double)(c->steps + c->pre_n));
     if (c->pre_n) fprintf(f, "prefill: %ld positions, up to %d in a pass, %.1f launches per position\n", c->pre_n, c->n_slot, (double)c->pre_launches / (double)c->pre_n);
+    if (c->steps)
+        fprintf(f, "step split, ms per step as host inputs / queueing the launches / waiting for the card: %.3f / %.3f / %.3f\n",
+                1e3 * c->step_s[0] / (double)c->steps, 1e3 * c->step_s[1] / (double)c->steps, 1e3 * c->step_s[2] / (double)c->steps);
     if (c->mtp_rounds) {
         double r = (double)c->mtp_rounds;
         fprintf(f, "mtp rounds with drafts: %ld; per round %.3f ms drafting (%.1f launches), %.3f ms trunk pass (%.1f), %.3f ms commit (%.1f)%s\n", c->mtp_rounds,
                 1e3 * c->mtp_t[0] / r, (double)c->mtp_l[0] / r, 1e3 * c->mtp_t[1] / r, (double)c->mtp_l[1] / r, 1e3 * c->mtp_t[2] / r, (double)c->mtp_l[2] / r,
                 c->draft ? "; drafting includes the draft callback" : "");
+        fprintf(f, "mtp round split, ms per round as host inputs / queueing the recorded launches / waiting for the card:"
+                " drafting %.3f / %.3f / %.3f, trunk pass %.3f / %.3f / %.3f, commit %.3f / %.3f / %.3f\n",
+                1e3 * c->mtp_s[0][0] / r, 1e3 * c->mtp_s[0][1] / r, 1e3 * c->mtp_s[0][2] / r, 1e3 * c->mtp_s[1][0] / r, 1e3 * c->mtp_s[1][1] / r,
+                1e3 * c->mtp_s[1][2] / r, 1e3 * c->mtp_s[2][0] / r, 1e3 * c->mtp_s[2][1] / r, 1e3 * c->mtp_s[2][2] / r);
     }
     if (c->kprof && c->steps + c->pre_n) {
         long units = c->steps + c->pre_n;
