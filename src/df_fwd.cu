@@ -650,6 +650,57 @@ DEV void act64_body(int t, const df_job *jobs, int njobs, int nrot) {
     act32_run(v1, q, n, k + 1, s);
 }
 KERNEL k_act64r(const df_job *jobs, int njobs, int nrot) { act64_body(tid(), jobs, njobs, nrot); }
+/* The same turns and codes from the launch that writes the vectors (a step), as last_code does for
+   a run: the warp that stores element i counts itself into its group of 64 (cnt), and the warp that
+   counts a group's 64th reads the group back from L2 and does k_fwht64's or k_act64r's work on it,
+   then sets the count to 0 for the next launch. The values are the stored ones: the same bytes. */
+DEV int last_of_64(int *cnt, int s) {
+    int last = 0;
+    if (s == 0) { fence_gpu(); last = count_up(cnt) == 63; }
+    if (wget(last ? 1.0f : 0.0f, s, 0) == 0.0f) return 0;
+    fence_gpu();
+    return 1;
+}
+/* --fuse 16: element i of x stored (k_up_mix's FFN input); y = k_fwht64's turn of x, yq its codes (0: none) */
+DEV void last_turn(const float *x, float *y, u8 *yq, int n, int *cnt, int i, int s) {
+    const int w = i >> 6;
+    if (i >= n || !last_of_64(cnt + w, s)) return;
+    float v0 = ld_l2(x + 64 * w + s), v1 = ld_l2(x + 64 * w + 32 + s);
+    fwht64_pair(&v0, &v1, s);
+    y[64 * w + s] = v0;
+    y[64 * w + 32 + s] = v1;
+    if (yq) { act32_run(v0, yq, n, 2 * w, s); act32_run(v1, yq, n, 2 * w + 1, s); }
+    if (s == 0) cnt[w] = 0;
+}
+/* Down job b's runs k and k + 1 (of its input x): turned in place if rot, then their codes, as k_act64r */
+DEV void act64_runs(const df_job *b, int k, int s, int rot, int l2) {
+    float *x = MF(b->x) + 32 * k;
+    float v0 = l2 ? ld_l2(x + s) : x[s], v1 = l2 ? ld_l2(x + s + 32) : x[s + 32];
+    if (rot) { fwht64_pair(&v0, &v1, s); x[s] = v0; x[s + 32] = v1; }
+    u8 *q = (u8 *)b->xq;
+    act32_run(v0, q, b->n_in, k, s);
+    act32_run(v1, q, b->n_in, k + 1, s);
+}
+/* --fuse 32: element e (at address y) of the picked experts' gated vectors stored; the down jobs dj
+   below nrot read them (k_act64r's checks hold: each a multiple of 64 elements from an even run) */
+DEV void last_act64(const float *y, const df_job *dj, int nrot, int *cnt, int s) {
+    int d = 0;
+    while (d < nrot && !(y >= CF(dj[d].x) && y < CF(dj[d].x) + dj[d].n_in)) d++;
+    if (d == nrot) return;
+    const int k = (int)(y - CF(dj[d].x)) >> 6 << 1, w = (dj[d].q0 + k) >> 1;
+    if (!last_of_64(cnt + w, s)) return;
+    act64_runs(dj + d, k, s, 1, 1);
+    if (s == 0) cnt[w] = 0;
+}
+/* --fuse 32: warp gi past the rows codes the gi-th 64 elements of the down inputs if a job from nrot on
+   holds them (inputs written by earlier launches) */
+DEV void rest_act64(int gi, const df_job *dj, int ndj, int nrot, int s) {
+    const int w = 2 * gi;
+    int j = 0;
+    while (j < ndj && (dj[j].q0 < 0 || w >= dj[j].q0 + dj[j].n_in / 32)) j++;
+    if (j == ndj || j < nrot || w < dj[j].q0) return;
+    act64_runs(dj + j, w - dj[j].q0, s, 0, 0);
+}
 KERNEL k_act64r_b(const df_job *jobs, int njobs, int nrot, SLOT_ARGS) { SLOT_OPEN; act64_body(t, AT(const df_job *, jobs), njobs, nrot); }
 
 /* The decoded Q8_0 scales of a row: one binary32 per 32 weights. */
@@ -770,8 +821,24 @@ DEV void mv_body(int t, const df_job *jobs, int njobs, const int *pp, int deep, 
     KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { SLOT_OPEN_W; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), deep, T, 0, 0); }
 K_MV(k_mv, 0, -1) K_MV(k_mv_q8, 0, 8) K_MV(k_mv_qk, 0, 12) K_MV(k_mv_q6, 0, 14) K_MV(k_mv_iq4, 0, 23)
 /* GT1_XS and GT2_XS rows: the block fills its table first, before any thread can leave */
-KERNEL k_mv_gt(const df_job *jobs, int njobs, const int *pp) { gt_tab_fill(); mv_body(tid(), jobs, njobs, pp, 0, 1001, 0, 0); }
-KERNEL k_mv_gt_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { gt_tab_fill(); SLOT_OPEN_W; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 0, 1001, 0, 0); }
+/* dj (a step, --fuse 32; 0: none): the down stage's jobs, whose inputs below nrot this launch writes;
+   the launch codes them all (k_act64r's work), its warps past the rows taking the rest. */
+DEV void gt_body(int t, const df_job *jobs, int njobs, const int *pp, const df_job *dj, int ndj, int nrot, int *cnt) {
+    const int r = t >> 5, s = t & 31, rows = jobs[njobs - 1].row0 + jobs[njobs - 1].n_out;
+    if (dj && r >= rows) { rest_act64(r - rows, dj, ndj, nrot, s); return; }
+    (void)mv_row(t, jobs, njobs, pp, 0, 1001);
+    if (!dj) return;
+    int j = 0;
+    while (j < njobs && r >= jobs[j].row0 + jobs[j].n_out) j++;
+    if (j == njobs) return;
+    last_act64(CF(jobs[j].y) + (u64)*pp * (u64)jobs[j].y_step + (u64)(r - jobs[j].row0), dj, nrot, cnt, s);
+}
+KERNEL k_mv_gt(const df_job *jobs, int njobs, const int *pp, const df_job *dj, int ndj, int nrot, int *cnt) {
+    gt_tab_fill(); gt_body(tid(), jobs, njobs, pp, dj, ndj, nrot, cnt);
+}
+KERNEL k_mv_gt_b(const df_job *jobs, int njobs, const int *pp, const df_job *dj, int ndj, int nrot, int *cnt, SLOT_ARGS) {
+    gt_tab_fill(); SLOT_OPEN_W; (void)dj; (void)ndj; (void)nrot; (void)cnt; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 0, 1001, 0, 0);
+}
 /* The same with 64 terms read ahead in the F32, BF16 and Q8_0 folds: for few long rows. */
 #define K_MVD(name, T) \
     KERNEL name(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, int *cnt) { mv_body(tid(), jobs, njobs, pp, 1, T, xq, n, cnt); } \
@@ -977,7 +1044,7 @@ DEV void res_add(const df_dev *g, int i, float v) {
 
 /* The mixer's tail, warp per element i: for each stream the up product of its row, gated
    (t = xn * sigmoid(up row . lo)); then mixed = (sum over streams, left to right) / hc. */
-DEV void up_mix_body(int t, const df_dev *g, const df_job *b, int T, u8 *xq) {
+DEV void up_mix_body(int t, const df_dev *g, const df_job *b, int T, u8 *xq, float *y = 0, u8 *yq = 0, int *cnt = 0) {
     int i = t >> 5, s = t & 31, E = g->E;
     if (i >= E) return;
     float acc = 0.0f;
@@ -1005,13 +1072,15 @@ DEV void up_mix_body(int t, const df_dev *g, const df_job *b, int T, u8 *xq) {
         if (i < g->hc) MF(g->injw)[i] = sigmoid1(CF(g->inj)[i]) * 2.0f;     /* the weights res_add uses after this block */
     }
     if (xq) block_code(v, xq, E, i, s);     /* a step in blocks of 32 warps, E a multiple of 32: the codes of the mixed vector too */
+    if (y) last_turn(CF(g->cur), y, yq, E, cnt, i, s);     /* --fuse 16: the FFN input's turn as well */
 }
 #define K_GJ(name, body, ...) \
     KERNEL name(const df_dev *g, const df_job *b) { body(tid(), g, b, __VA_ARGS__); } \
     KERNEL name##_b(const df_dev *g, const df_job *b, SLOT_ARGS) { SLOT_OPEN_W; body(t, AT(const df_dev *, g), AT(const df_job *, b), __VA_ARGS__); }
 #define K_UP(name, T) \
-    KERNEL name(const df_dev *g, const df_job *b, u8 *xq) { up_mix_body(tid(), g, b, T, xq); } \
-    KERNEL name##_b(const df_dev *g, const df_job *b, u8 *xq, SLOT_ARGS) { SLOT_OPEN_W; (void)xq; up_mix_body(t, AT(const df_dev *, g), AT(const df_job *, b), T, 0); }
+    KERNEL name(const df_dev *g, const df_job *b, u8 *xq, float *y, u8 *yq, int *cnt) { up_mix_body(tid(), g, b, T, xq, y, yq, cnt); } \
+    KERNEL name##_b(const df_dev *g, const df_job *b, u8 *xq, float *y, u8 *yq, int *cnt, SLOT_ARGS) { \
+        SLOT_OPEN_W; (void)xq; (void)y; (void)yq; (void)cnt; up_mix_body(t, AT(const df_dev *, g), AT(const df_job *, b), T, 0); }
 K_UP(k_up_mix, -1) K_UP(k_up_mix_q6, 14)
 
 /* An attention block's output product, warp per element i, straight into the residual streams. */

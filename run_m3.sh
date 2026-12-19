@@ -118,8 +118,9 @@ if command -v "$cxx" >/dev/null 2>&1; then
         judge "host emulation, prefill with $n positions in a pass, --tensor $tc" "$out/emu-prefill-$b.log"
     done
     # edition 3 (fixtures/tiny_gt.gguf in front of the synthetic model): GT rows on the tensor cores in a pass, and
-    # in a step the H_64 turns with and without their codes in the same launch (--fuse 8)
-    for f in 0 5 8 13; do
+    # in a step the H_64 turns with and without their codes in the same launch (--fuse 8), and folded into the
+    # launches that write the turned vectors (--fuse 16 and 32: 63)
+    for f in 0 5 8 13 63; do
         "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --grid --check ref --fuse $f "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-gt-fuse-$f.log" 2>&1 || true
         judge_gt "host emulation, edition 3, --fuse $f" "$out/emu-gt-fuse-$f.log"
     done

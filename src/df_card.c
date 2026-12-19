@@ -31,8 +31,11 @@ static size_t host_released;
 static int opt_regs;        /* a measurement: a cap on the registers of the tensor-core module (df_card_regs) */
 #endif
 /* the experts' gate and up tensors go up place by place (iq4_hd in df_fwd.cu): what a pass's tile kernels read next lies next */
+#define DF_ACT_CNT 4096     /* --fuse 32: the most groups of 64 down inputs a launch counts */
 static int opt_fuse;        /* in a step the kernel that writes a vector writes its L-5 codes too: 1 the mixer's norm, 2 its down product, 4 its up product,
-                               8 the edition 3 turns (k_fwht64 codes H_64 cur; k_act64r turns the picked experts' vectors and codes the down inputs) */
+                               8 the edition 3 turns (k_fwht64 codes H_64 cur; k_act64r turns the picked experts' vectors and codes the down inputs),
+                               16 the FFN input's turn in the mixer's launch (no k_fwht64), 32 the down inputs' turns and codes in the
+                               experts' gate and up launch (no k_act64r) */
 static int opt_last;
 static int opt_slots = 1;   /* positions a prefill pass can hold */
 static int opt_tensor = 1;  /* a prefill pass runs its coded products on the integer tensor cores (_m kernels) where the card has them */
@@ -199,6 +202,7 @@ struct df_card {
     void *f_copy, *f_mtp_pair;
     void *f_am_part, *f_am_pick;    /* L-7 on the card (pick_on_card) */
     cu_ptr am, am_tok;          /* their candidates [DF_MTP_MAX + 1][DF_AM_W][2] and picks [DF_MTP_MAX + 1] */
+    cu_ptr turn_cnt, act_cnt;   /* --fuse 16 and 32: counts of stored elements per 64 (each launch leaves them 0) */
 #ifndef DF_INFERENCE
     df_draft_fn draft; void *draft_user;
     df_ffn_tap_fn ffn_tap; void *ffn_tap_user;     /* converter taps (df_card_ffn_tap) */
@@ -835,6 +839,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     if (m->mtp) { c->f_copy = kget(c, "k_copy", &BXW, 0).f; c->f_mtp_pair = kget(c, "k_mtp_pair_b", &BXW, 0).f; }
     c->f_am_part = kget(c, "k_am_part", &BXW, 0).f; c->f_am_pick = kget(c, "k_am_pick", &BXW, 0).f;
     c->am = floats(c, 2 * (size_t)DF_AM_W * (DF_MTP_MAX + 1)); c->am_tok = floats(c, DF_MTP_MAX + 1);
+    c->turn_cnt = room(c, 4 * (size_t)(m->n_embd / 64 + 1)); c->act_cnt = room(c, 4 * (size_t)DF_ACT_CNT);
     c->f_ffn_cnt = kget_m(c, "k_ffn_cnt"); c->f_ffn_grp = kget_m(c, "k_ffn_grp");
     c->f_ffx = kget_m(c, "k_ffx"); c->f_ffd = kget_m(c, "k_ffd");
 #ifdef DF_PACKED_EXPERT
@@ -1070,7 +1075,9 @@ static void codes(df_card *c, stage_t s) {
 static void mv_only(df_card *c, stage_t s, int at_pos) {     /* at_pos: the outputs go to the caches at the position */
     const df_job *j = jobs_of(c, s);
     cu_ptr jobs = at(c, s.jobs), pp = at(c, c->step + 4 * (cu_ptr)(at_pos ? DF_ST_POS : DF_ST_ZERO)), xq = 0;
-    void *a[] = {&jobs, &s.n, &pp, &xq, (void *)&j->n_out, &s.cnt};
+    cu_ptr none = 0;
+    int zero = 0;
+    void *a[] = {&jobs, &s.n, &pp, &xq, (void *)&j->n_out, &s.cnt}, *gt[] = {&jobs, &s.n, &pp, &none, &zero, &zero, &none};     /* k_mv_gt: no down codes */
     kern k = s.deep ? (s.fam == 8 ? c->k_mv_q8_deep : c->k_mv_deep) : s.fam == 8 ? c->k_mv_q8 : s.fam == 12 ? c->k_mv_qk : s.fam == 14 ? c->k_mv_q6 :
              s.fam == 23 ? c->k_mv_iq4 : s.fam == 1001 ? c->k_mv_gt : c->k_mv;
     DIAG(c->tag = s.tag);
@@ -1092,6 +1099,7 @@ static void mv_only(df_card *c, stage_t s, int at_pos) {     /* at_pos: the outp
     }
     if (c->nb && !s.deep && s.riders == s.n) kick_f(c, s.ftiles, a);     /* a pass, every row binary32 or BF16 */
     else if (short_pass(c, s, k)) kick_t(c, k, (size_t)s.rows * 32, a, 3);
+    else if (!s.deep && s.fam == 1001) kick(c, k, (size_t)s.rows * 32, gt, 7);
     else kick(c, k, (size_t)s.rows * 32, a, s.deep ? 6 : 3);
 }
 static void mv(df_card *c, stage_t s, int at_pos) { codes(c, s); mv_only(c, s, at_pos); }
@@ -1135,18 +1143,19 @@ static void out_res(df_card *c, stage_t s) {
 }
 /* mixer: xn is ready; down, then up and mix in one launch (in a step the codes of the mixed vector
    too, if the next stage reads them) */
-static void hc_mix(df_card *c, stage_t down, stage_t up) {
+/* turn (a step; 0: none): the vector the mixed vector's L-5b turn goes to (--fuse 16, turn_in_mix) */
+static void hc_mix(df_card *c, stage_t down, stage_t up, cu_ptr turn) {
     const df_dev *g = &c->g;
     kern k = up.fam == 14 && g->lr <= 512 ? c->k_up_mix_q6 : c->k_up_mix;     /* k_up_mix_q6 takes rows of at most 16 runs */
-    cu_ptr G = at(c, c->G), jobs = at(c, up.jobs), xq = 0;
-    void *a[] = {&G, &jobs, &xq};
+    cu_ptr G = at(c, c->G), jobs = at(c, up.jobs), xq = 0, y = turn ? at(c, turn) : 0, yq = turn ? made(c, 16, turn, g->E) : 0, cnt = c->turn_cnt;
+    void *a[] = {&G, &jobs, &xq, &y, &yq, &cnt};
     mv(c, down, 0);
     codes(c, up);
     DIAG(c->tag = up.tag);
     if (mpass(c) && up.n == 1 && jobs_of(c, up)->xq) { kick_m(c, k, (g->E + 15) / 16, a, 2); mark(c, P_HC); return; }
     if (k.bar) xq = made(c, 4, g->cur, g->E);
     if (xq) k.bx = &BX32W;
-    kick(c, k, (size_t)g->E * 32, a, 3);
+    kick(c, k, (size_t)g->E * 32, a, 6);
     wrote(c, xq, g->cur, g->E);
     mark(c, P_HC);
 }
@@ -1277,15 +1286,20 @@ static void fwht(df_card *c, cu_ptr x, cu_ptr y, cu_ptr y0, int n) {
 /* In a step with --fuse 8: L-5b's turn of the U picked experts' vectors (g, U F elements in place) and
    the codes of the down stage's inputs in one launch (k_act64r), where the stage's coded inputs are
    the U vectors g + a F (jobs 0 .. U - 1) and others, each a multiple of 64 elements from an even run. */
-static int act64r(df_card *c, stage_t s) {
+static int act64_fits(const df_card *c, stage_t s) {
     const df_dev *g = &c->g;
     const df_job *j = jobs_of(c, s);
-    int U = g->n_used, nj = s.n;
-    if (c->nb || !(opt_fuse & 8) || !s.qw || s.n < U || g->F % 64) return 0;
+    int U = g->n_used;
+    if (c->nb || !s.qw || s.n < U || g->F % 64) return 0;
     for (int i = 0; i < s.n; i++) {
         if (i < U && (j[i].x != g->g + 4 * (cu_ptr)i * (cu_ptr)g->F || j[i].n_in != g->F || j[i].q0 < 0)) return 0;
         if (j[i].q0 >= 0 && (j[i].q0 % 2 || j[i].n_in % 64)) return 0;
     }
+    return 1;
+}
+static int act64r(df_card *c, stage_t s) {
+    int U = c->g.n_used, nj = s.n;
+    if (!(opt_fuse & 8) || !act64_fits(c, s)) return 0;
     cu_ptr jobs = at(c, s.jobs);
     void *a[] = {&jobs, &nj, &U};
     DIAG(c->tag = "act64r");
@@ -1325,6 +1339,27 @@ static void ffn_tap(df_card *c, int il) {
 #else
 #define TAPPED(c, L) 0
 #endif
+/* --fuse 16 (a step): the FFN input's L-5b turn into xr, and its codes, from the mixer's launch */
+static int turn_in_mix(const df_card *c, const clayer *L) { return !c->nb && (opt_fuse & 16) && L->rot_in && c->g.E % 64 == 0; }
+/* --fuse 32 (a step): the picked experts' gate and up launch (k_mv_gt, one job a pick writing its vector
+   where the down stage reads it) turns those vectors and codes every down input (k_act64r's work, its
+   checks); not under a converter's tap, which reads the vectors before the turn */
+static int gt_tail(const df_card *c, clayer *L) {
+    const df_dev *g = &c->g;
+    stage_t e = L->ffn_exp, d = L->ffn_down;
+    if (c->nb || !(opt_fuse & 32) || !L->rot_mid || TAPPED(c, L) || e.fam != 1001 || e.deep || e.n != g->n_used || d.qw / 2 > DF_ACT_CNT || !act64_fits(c, d)) return 0;
+    const df_job *j = jobs_of(c, e);
+    for (int a = 0; a < e.n; a++) if (j[a].y != g->g + 4 * (cu_ptr)a * (cu_ptr)g->F || j[a].n_out != g->F || j[a].row0 != a * g->F) return 0;
+    return 1;
+}
+static void mv_gt_tail(df_card *c, stage_t e, stage_t d) {
+    cu_ptr jobs = at(c, e.jobs), pp = at(c, c->step + 4 * (cu_ptr)DF_ST_ZERO), dj = at(c, d.jobs), cnt = c->act_cnt;
+    int ne = e.n, nd = d.n, nrot = c->g.n_used;
+    void *a[] = {&jobs, &ne, &pp, &dj, &nd, &nrot, &cnt};
+    DIAG(c->tag = e.tag);
+    kick(c, c->k_mv_gt, (size_t)(e.rows + d.qw / 2) * 32, a, 7);
+    wrote(c, 0, 0, 0);
+}
 
 static void ffn(df_card *c, clayer *L) {
     const df_dev *g = &c->g;
@@ -1377,12 +1412,18 @@ static void ffn(df_card *c, clayer *L) {
         mark(c, P_FFN);
         return;
     }
-    if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), c->xr, g->E);
-    mv(c, L->ffn_exp, 0);
+    if (L->rot_in) {
+        if (turn_in_mix(c, L)) wrote(c, made(c, 16, c->xr, g->E), c->xr, g->E);     /* the mixer's launch turned cur */
+        else fwht(c, at(c, g->cur), at(c, c->xr), c->xr, g->E);
+    }
+    const int tail = gt_tail(c, L);
+    if (tail) { codes(c, L->ffn_exp); mv_gt_tail(c, L->ffn_exp, L->ffn_down); }
+    else mv(c, L->ffn_exp, 0);
 #ifndef DF_INFERENCE
     if (TAPPED(c, L)) ffn_tap(c, (int)(L - c->L));
 #endif
-    if (!L->rot_mid) codes(c, L->ffn_down);
+    if (tail) { }       /* the down inputs are turned and coded */
+    else if (!L->rot_mid) codes(c, L->ffn_down);
     else if (!act64r(c, L->ffn_down)) { fwht(c, at(c, g->g), at(c, g->g), g->g, g->n_used * g->F); codes(c, L->ffn_down); }
     DIAG(c->tag = L->ffn_down.tag);
     const int short_rows = g->F <= 512 && g->Fs <= 512;     /* k_ffn_out_qk8 and k_ffn_out_gt8 take rows of at most 16 runs */
@@ -1410,10 +1451,10 @@ static void one_layer(df_card *c, int il) {
             mark(c, P_NGRAM);
         }
         rms(c, L->hc_norm[0]);
-        hc_mix(c, L->down[0], L->up[0]);
+        hc_mix(c, L->down[0], L->up[0], 0);
         if (m->recr[il]) linear(c, L); else sparse(c, L);
         rms(c, L->hc_norm[1]);
-        hc_mix(c, L->down[1], L->up[1]);
+        hc_mix(c, L->down[1], L->up[1], turn_in_mix(c, L) ? c->xr : 0);
         ffn(c, L);
 #ifndef DF_INFERENCE
         if (c->trace && il < m->n_layer) {
@@ -1435,7 +1476,7 @@ static void layers(df_card *c) {
 /* A head: its mixer, then the shared output product (the trunk's, or the MTP block's own mixer). */
 static void head_with(df_card *c, cu_ptr norm, stage_t down, stage_t up) {
     rms(c, norm);
-    hc_mix(c, down, up);
+    hc_mix(c, down, up, 0);
     mv(c, c->head_out, 0);
 }
 static void head(df_card *c) { head_with(c, c->head_norm, c->head_down, c->head_up); }
