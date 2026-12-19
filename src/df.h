@@ -59,6 +59,8 @@ typedef struct {
     /* L-5 edition 2: codes and scales per 32 elements; y = W x for a coded type in the exact form */
     void (*act32)(const float *x, df_act32 *a);
     void (*int_matvec)(int type, const uint8_t *w, int n_in, int n_out, const df_act32 *a, float *y);
+    /* Y[t * ldy + r] = dot(W + r * ldw, X + t * ldx, n) for r < rows, t < nv: the bytes of dot for every pair (NULL: none) */
+    void (*dots)(const float *W, int ldw, int rows, const float *X, int ldx, int nv, int n, float *Y, int ldy);
 } df_kernels;
 
 extern const df_kernels df_ref;

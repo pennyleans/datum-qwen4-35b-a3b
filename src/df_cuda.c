@@ -31,6 +31,9 @@ static cu_ptr dev_alloc(size_t n) { void *p = malloc(n); if (!p) refuse("malloc"
 static void dev_zero(cu_ptr d, size_t n) { memset((void *)(uintptr_t)d, 0, n); }
 static inline void dev_mem(size_t *fr, size_t *tot) { *fr = *tot = 0; }
 static void *host_alloc(size_t n) { void *p = calloc(n ? n : 1, 1); if (!p) refuse("host memory", 0); return p; }
+static void *pin_alloc(size_t n) { (void)n; return NULL; }     /* the caller stages through plain memory */
+static void pin_free(void *p) { free(p); }
+static void htod_queue(cu_ptr d, const void *h, size_t n) { memcpy((void *)(uintptr_t)d, h, n); }
 #endif
 static void htod(cu_ptr d, const void *h, size_t n) { memcpy((void *)(uintptr_t)d, h, n); }
 static void dtoh(void *h, cu_ptr d, size_t n) { memcpy(h, (void *)(uintptr_t)d, n); }
@@ -176,6 +179,34 @@ static void *host_alloc(size_t n) {
     memset(p, 0, n);
     return p;
 }
+/* Page-locked host memory for an upload's staging buffers, given back with pin_free; NULL when the
+   driver has none to give (the caller stages through plain memory then). */
+static void *pin_alloc(size_t n) {
+    int (CU_API *ah)(void **, size_t) = (int (CU_API *)(void **, size_t))lib_sym(cu_lib, "cuMemAllocHost_v2");
+    void *p = NULL;
+    return ah && !ah(&p, n ? n : 1) ? p : NULL;
+}
+static void pin_free(void *p) {
+    int (CU_API *fh)(void *) = (int (CU_API *)(void *))lib_sym(cu_lib, "cuMemFreeHost");
+    if (p && fh) (void)fh(p);
+}
+/* A copy to the card queued on the default stream: from page-locked memory it runs while the host
+   goes on (the caller waits with cu_wait before it reuses the bytes). The query after it hands the
+   copy to the card at once on a driver that batches work (WDDM, WSL). */
+static void htod_queue(cu_ptr d, const void *h, size_t n) {
+    static int (CU_API *qa)(cu_ptr, const void *, size_t, void *);
+    static int (CU_API *sq)(void *);
+    static int looked;
+    if (!looked) {
+        looked = 1;
+        qa = (int (CU_API *)(cu_ptr, const void *, size_t, void *))lib_sym(cu_lib, "cuMemcpyHtoDAsync_v2");
+        sq = (int (CU_API *)(void *))lib_sym(cu_lib, "cuStreamQuery");
+    }
+    if (!qa) { htod(d, h, n); return; }
+    int r = qa(d, h, n, NULL);
+    if (r) refuse("cuMemcpyHtoDAsync", r);
+    if (sq) (void)sq(NULL);
+}
 #endif
 static void open_driver(const char *ptx, size_t n, char *name, int cap) {
     int dev, r;
@@ -237,7 +268,7 @@ static inline int dev_sm_count(void) { int v = 0, r = cg.dev_attr(&v, 16, cu_dev
 #endif
 #endif
 
-#ifndef DF_INFERENCE
+#if !defined(DF_INFERENCE) && !defined(DF_GLUE_ONLY)     /* DF_GLUE_ONLY: the driver glue alone (df_vis_card.c) */
 /* ---- M1 kernel wrappers ---- */
 
 enum { BX = 128, NSCRATCH = 6, NWEIGHTS = 16 };
@@ -390,5 +421,5 @@ static void matvec_any(int type, const void *w, int n_in, int n_out, const float
 
 const df_kernels df_cuda = {"cuda", act_quant, iq4xs_exact, q4k_exact, iq4xs_float, q4k_float,
                             bf16_matvec, f32_matvec, sum, sumsq, rmsnorm, expv, softmax, df_topk, matvec_any, dot_host,
-    df_act32_quant, df_int_matvec};
+    df_act32_quant, df_int_matvec, NULL};
 #endif

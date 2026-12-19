@@ -147,6 +147,111 @@ static inline float acc_tree(const acc32 *c) {
 
 static float dot(const float *a, const float *b, int n) { acc32 c = acc_zero(); acc_fma(&c, a, b, n); return acc_tree(&c); }
 
+/* Short products (n <= 128: the attention scores of the vision tower's 72-wide heads), where a tree per
+   output would cost as much as its terms. Eight rows sit side by side in the lanes, transposed once;
+   each lane runs the 32 stripes of its own output, ascending k, and the tree in registers. */
+#define DOTS_SHORT 128
+static void dots_short(const float *W, int ldw, int rows, const float *X, int ldx, int nv, int n, float *Y, int ldy) {
+    const int r8 = rows / 8 * 8;
+    float wt[DOTS_SHORT * 8];
+    for (int r0 = 0; r0 < r8; r0 += 8) {
+        for (int k = 0; k < n; k++)
+            for (int l = 0; l < 8; l++) wt[8 * k + l] = W[(size_t)(r0 + l) * ldw + k];
+        int t = 0;
+        for (; t + 2 <= nv; t += 2) {     /* two vectors share the loads of the rows */
+            const float *x = X + (size_t)t * ldx, *y = x + ldx;
+            __m256 b[8], e[8];
+            for (int s = 0; s < 8; s++) {
+                __m256 p[4], q[4];     /* stripes s, s + 8, s + 16, s + 24 */
+                for (int h = 0; h < 4; h++) {
+                    __m256 a = _mm256_setzero_ps(), c = a;
+                    for (int k = s + 8 * h; k < n; k += 32) {
+                        const __m256 w = _mm256_loadu_ps(wt + 8 * k);
+                        a = _mm256_fmadd_ps(w, _mm256_set1_ps(x[k]), a);
+                        c = _mm256_fmadd_ps(w, _mm256_set1_ps(y[k]), c);
+                    }
+                    p[h] = a; q[h] = c;
+                }
+                b[s] = _mm256_add_ps(_mm256_add_ps(p[0], p[2]), _mm256_add_ps(p[1], p[3]));     /* +16, then +8 */
+                e[s] = _mm256_add_ps(_mm256_add_ps(q[0], q[2]), _mm256_add_ps(q[1], q[3]));
+            }
+            __m256 c0 = _mm256_add_ps(b[0], b[4]), c1 = _mm256_add_ps(b[1], b[5]), c2 = _mm256_add_ps(b[2], b[6]), c3 = _mm256_add_ps(b[3], b[7]);
+            _mm256_storeu_ps(Y + (size_t)t * ldy + r0, _mm256_add_ps(_mm256_add_ps(c0, c2), _mm256_add_ps(c1, c3)));
+            c0 = _mm256_add_ps(e[0], e[4]); c1 = _mm256_add_ps(e[1], e[5]); c2 = _mm256_add_ps(e[2], e[6]); c3 = _mm256_add_ps(e[3], e[7]);
+            _mm256_storeu_ps(Y + (size_t)(t + 1) * ldy + r0, _mm256_add_ps(_mm256_add_ps(c0, c2), _mm256_add_ps(c1, c3)));
+        }
+        for (; t < nv; t++) {
+            const float *x = X + (size_t)t * ldx;
+            __m256 b[8];
+            for (int s = 0; s < 8; s++) {
+                __m256 p[4];     /* stripes s, s + 8, s + 16, s + 24 */
+                for (int q = 0; q < 4; q++) {
+                    __m256 a = _mm256_setzero_ps();
+                    for (int k = s + 8 * q; k < n; k += 32) a = _mm256_fmadd_ps(_mm256_loadu_ps(wt + 8 * k), _mm256_set1_ps(x[k]), a);
+                    p[q] = a;
+                }
+                b[s] = _mm256_add_ps(_mm256_add_ps(p[0], p[2]), _mm256_add_ps(p[1], p[3]));     /* +16, then +8 */
+            }
+            __m256 c0 = _mm256_add_ps(b[0], b[4]), c1 = _mm256_add_ps(b[1], b[5]), c2 = _mm256_add_ps(b[2], b[6]), c3 = _mm256_add_ps(b[3], b[7]);
+            _mm256_storeu_ps(Y + (size_t)t * ldy + r0, _mm256_add_ps(_mm256_add_ps(c0, c2), _mm256_add_ps(c1, c3)));
+        }
+    }
+    for (int t = 0; t < nv; t++)
+        for (int r = r8; r < rows; r++) Y[(size_t)t * ldy + r] = dot(W + (size_t)r * ldw, X + (size_t)t * ldx, n);
+}
+
+/* ---- L-4 for many pairs: Y[t][r] = dot(row r of W, vector t of X) ----
+   The 32 stripes of an output are four groups of 8 that never meet before the tree, so one group at a
+   time runs for a block of 4 rows by 3 vectors: 12 accumulators, 7 loads for 12 fma. Each group keeps
+   its terms in ascending k; the tail lanes past n load +0. The partial sums go to the tree of dot. */
+#define DOTS_J 16
+static void dots(const float *W, int ldw, int rows, const float *X, int ldx, int nv, int n, float *Y, int ldy) {
+    if (n <= DOTS_SHORT) { dots_short(W, ldw, rows, X, ldx, nv, n, Y, ldy); return; }
+    const int nj = n / 32, rem = n % 32, r4 = rows / 4 * 4, t3 = nv / 3 * 3;
+    for (int t0 = 0; t0 < t3; t0 += 3) {
+        const float *x0 = X + (size_t)t0 * ldx, *x1 = x0 + ldx, *x2 = x1 + ldx;
+        for (int r0 = 0; r0 < r4; r0 += 4) {
+            const float *w0 = W + (size_t)r0 * ldw, *w1 = w0 + ldw, *w2 = w1 + ldw, *w3 = w2 + ldw;
+            float p[12][32] = {{0}};
+            for (int j0 = 0; j0 <= nj; j0 += DOTS_J)     /* DOTS_J chunks of 32: the 7 streams stay in L1 for the 4 groups */
+            for (int g = 0; g < 4; g++) {
+                __m256 a00 = _mm256_loadu_ps(p[0] + 8 * g), a01 = _mm256_loadu_ps(p[1] + 8 * g), a02 = _mm256_loadu_ps(p[2] + 8 * g);
+                __m256 a10 = _mm256_loadu_ps(p[3] + 8 * g), a11 = _mm256_loadu_ps(p[4] + 8 * g), a12 = _mm256_loadu_ps(p[5] + 8 * g);
+                __m256 a20 = _mm256_loadu_ps(p[6] + 8 * g), a21 = _mm256_loadu_ps(p[7] + 8 * g), a22 = _mm256_loadu_ps(p[8] + 8 * g);
+                __m256 a30 = _mm256_loadu_ps(p[9] + 8 * g), a31 = _mm256_loadu_ps(p[10] + 8 * g), a32 = _mm256_loadu_ps(p[11] + 8 * g);
+                const int j1 = j0 + DOTS_J < nj ? j0 + DOTS_J : nj;
+                int k = 32 * j0 + 8 * g;
+                for (int j = j0; j < j1; j++, k += 32) {
+                    __m256 v0 = _mm256_loadu_ps(x0 + k), v1 = _mm256_loadu_ps(x1 + k), v2 = _mm256_loadu_ps(x2 + k), w;
+                    w = _mm256_loadu_ps(w0 + k); a00 = _mm256_fmadd_ps(w, v0, a00); a01 = _mm256_fmadd_ps(w, v1, a01); a02 = _mm256_fmadd_ps(w, v2, a02);
+                    w = _mm256_loadu_ps(w1 + k); a10 = _mm256_fmadd_ps(w, v0, a10); a11 = _mm256_fmadd_ps(w, v1, a11); a12 = _mm256_fmadd_ps(w, v2, a12);
+                    w = _mm256_loadu_ps(w2 + k); a20 = _mm256_fmadd_ps(w, v0, a20); a21 = _mm256_fmadd_ps(w, v1, a21); a22 = _mm256_fmadd_ps(w, v2, a22);
+                    w = _mm256_loadu_ps(w3 + k); a30 = _mm256_fmadd_ps(w, v0, a30); a31 = _mm256_fmadd_ps(w, v1, a31); a32 = _mm256_fmadd_ps(w, v2, a32);
+                }
+                const int live = rem - 8 * g;
+                if (j0 + DOTS_J > nj && live > 0) {     /* the last chunk */
+                    const __m256i m = _mm256_cmpgt_epi32(_mm256_set1_epi32(live), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+                    __m256 v0 = _mm256_maskload_ps(x0 + k, m), v1 = _mm256_maskload_ps(x1 + k, m), v2 = _mm256_maskload_ps(x2 + k, m), w;
+                    w = _mm256_maskload_ps(w0 + k, m); a00 = _mm256_fmadd_ps(w, v0, a00); a01 = _mm256_fmadd_ps(w, v1, a01); a02 = _mm256_fmadd_ps(w, v2, a02);
+                    w = _mm256_maskload_ps(w1 + k, m); a10 = _mm256_fmadd_ps(w, v0, a10); a11 = _mm256_fmadd_ps(w, v1, a11); a12 = _mm256_fmadd_ps(w, v2, a12);
+                    w = _mm256_maskload_ps(w2 + k, m); a20 = _mm256_fmadd_ps(w, v0, a20); a21 = _mm256_fmadd_ps(w, v1, a21); a22 = _mm256_fmadd_ps(w, v2, a22);
+                    w = _mm256_maskload_ps(w3 + k, m); a30 = _mm256_fmadd_ps(w, v0, a30); a31 = _mm256_fmadd_ps(w, v1, a31); a32 = _mm256_fmadd_ps(w, v2, a32);
+                }
+                _mm256_storeu_ps(p[0] + 8 * g, a00); _mm256_storeu_ps(p[1] + 8 * g, a01); _mm256_storeu_ps(p[2] + 8 * g, a02);
+                _mm256_storeu_ps(p[3] + 8 * g, a10); _mm256_storeu_ps(p[4] + 8 * g, a11); _mm256_storeu_ps(p[5] + 8 * g, a12);
+                _mm256_storeu_ps(p[6] + 8 * g, a20); _mm256_storeu_ps(p[7] + 8 * g, a21); _mm256_storeu_ps(p[8] + 8 * g, a22);
+                _mm256_storeu_ps(p[9] + 8 * g, a30); _mm256_storeu_ps(p[10] + 8 * g, a31); _mm256_storeu_ps(p[11] + 8 * g, a32);
+            }
+            for (int r = 0; r < 4; r++)
+                for (int t = 0; t < 3; t++) Y[(size_t)(t0 + t) * ldy + r0 + r] = df_tree32(p[3 * r + t]);
+        }
+        for (int r = r4; r < rows; r++)
+            for (int t = 0; t < 3; t++) Y[(size_t)(t0 + t) * ldy + r] = dot(W + (size_t)r * ldw, X + (size_t)(t0 + t) * ldx, n);
+    }
+    for (int t = t3; t < nv; t++)
+        for (int r = 0; r < rows; r++) Y[(size_t)t * ldy + r] = dot(W + (size_t)r * ldw, X + (size_t)t * ldx, n);
+}
+
 static void quant_float(const uint8_t *w, int bytes, void (*dec)(const uint8_t *, float *),
                         int n_in, int n_out, const float *x, float *y) {
     int nb = n_in / DF_QK;
@@ -403,4 +508,4 @@ static void int_matvec(int type, const uint8_t *w, int n_in, int n_out, const df
 
 const df_kernels df_avx2 = {"avx2", act_quant, iq4xs_exact, q4k_exact, iq4xs_float, q4k_float,
                             bf16_matvec, f32_matvec, sum, sumsq, rmsnorm, expv, softmax, df_topk, matvec, dot,
-    df_act32_quant, int_matvec};
+    df_act32_quant, int_matvec, dots};

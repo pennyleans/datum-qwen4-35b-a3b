@@ -17,6 +17,9 @@
 #include <math.h>
 #include <stddef.h>
 #include <time.h>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 static unsigned BXF = 64;   /* threads per block of the large products: a multiple of 32, so warps are whole */
 static unsigned BXW = 256;  /* threads per block of the other launches */
@@ -159,9 +162,12 @@ struct df_card {
     const df_model *m;
     int n_ctx, pos, bad;
     int32_t *tok;
+    int rpos;                          /* the RoPE position of the next text token (pos until a picture) */
+    int32_t *rp;                       /* [cell][3]: the RoPE position t, y, x each cell took (df_model.c) */
+    const float *pic; int pic_p0, pic_n;   /* df_card_feed_picture: the rows of cells pic_p0 .. pic_p0 + pic_n - 1 */
     float *host, *logits;              /* host and logits: page-locked where the driver gives it */
     float *host_all; cu_ptr stage;                 /* a pass: the host parts of its positions side by side, and their place on the card */
-    float rope[128]; int rope_pos, rope_bad;       /* RoPE tables of position rope_pos (-1: none) */
+    float rope[128]; int rope_pos, rope_bad, rope_q[6];     /* RoPE tables of cell rope_pos (-1: none) at positions rope_q (the cell's, its pool's first cell's) */
     df_dev g;
     cu_ptr G, head_norm;
     cu_ptr slab0, slab;         /* slot 0; bytes per slot */
@@ -212,7 +218,7 @@ struct df_card {
     /* The recurrent state of every layer (GDN st and cs, the n-gram history ph) in one region, so a
        snapshot of it is one block and goes back in one copy. */
     cu_ptr rec, rec_n;          /* the region; its bytes */
-    cu_ptr ck; size_t ck_stride; int *ck_pos, n_ck;    /* checkpoints (df_card_keep): the region and each one's position (-1: none) */
+    cu_ptr ck; size_t ck_stride; int *ck_pos, *ck_rpos, n_ck;    /* checkpoints (df_card_keep): the region and each one's position (-1: none) */
     size_t pc_row[4];           /* bytes of a row of kc, vc, ir and ip (clayer pc) */
     /* MTP (GRAPH.md "MTP block"; m->mtp): the block is layer n_layer of L */
     int mtp_on, snap_on;        /* the block's caches follow the trunk; the running pass writes snapshots */
@@ -335,6 +341,123 @@ static void place_row(int pl, const uint8_t *in, uint8_t *out) {
 }
 static struct { const df_tensor *t; cu_ptr p; int pl; } seen[2048];  /* a tensor is uploaded once */
 static int n_seen;
+
+/* Edition 3 routed banks when the load left their check to the card (df_model_direct(2)): the file
+   read past the page cache a span at a time into two page-locked buffers: while one span is checked
+   (L-8b) on all cores and queued to the card, a reader thread fills the other buffer with the next span.
+   Same bytes on the card as put(). */
+#define UP_SPAN ((size_t)64 << 20)
+static struct { uint8_t *p[2]; size_t cap; int pinned; } bankbuf;
+static void bankbuf_free(void) {
+    for (int k = 0; k < 2; k++) { if (bankbuf.pinned) pin_free(bankbuf.p[k]); else free(bankbuf.p[k]); bankbuf.p[k] = NULL; }
+    bankbuf.cap = 0; bankbuf.pinned = 0;
+}
+#ifdef DF_INFERENCE
+static double tick(void) { return 0; }
+#else
+static double tick(void) { return now(); }
+#endif
+static struct { double t0, bank, rd, chk, cp; size_t bytes; } upt;    /* where a load goes (m3 prints it) */
+static void refuse_bank(const char *msg) { fprintf(stderr, "df_card: refused: %s\n", msg); exit(3); }
+typedef struct { const df_gguf *g; const uint8_t *src; size_t n; int k; const uint8_t *q; } span_rd;
+static void *span_read(void *a) {              /* touches only its own buffer: no card calls here */
+    span_rd *r = (span_rd *)a;
+    size_t cap = bankbuf.cap;
+    r->q = df_gguf_read(r->g, r->src, r->n, &bankbuf.p[r->k], &cap);     /* cap holds: no realloc */
+    if (!r->q) r->q = r->src;                                            /* the mapping: same bytes */
+    return NULL;
+}
+static cu_ptr bank_up(df_card *c, const df_tensor *t) {
+    int el, bb = df_type_block(t->type, &el);
+    size_t span = UP_SPAN;
+#ifdef DF_EMU
+    if (getenv("DF_EMU_SPAN")) span = (size_t)strtoull(getenv("DF_EMU_SPAN"), NULL, 10);    /* many spans from a tiny file */
+#endif
+    const size_t nb = t->bytes / (size_t)bb, step = span / (size_t)bb ? span / (size_t)bb : 1;
+    char msg[192];
+    if (bankbuf.cap && bankbuf.cap < step * (size_t)bb + 8192) bankbuf_free();
+    if (!bankbuf.cap) {      /* a span plus the 4096-byte rounding df_gguf_read adds at either end */
+        bankbuf.cap = step * (size_t)bb + 8192;
+        bankbuf.pinned = 1;
+        for (int k = 0; k < 2; k++) if (!(bankbuf.p[k] = (uint8_t *)pin_alloc(bankbuf.cap))) bankbuf.pinned = 0;
+        if (!bankbuf.pinned) {
+            for (int k = 0; k < 2; k++) {
+                pin_free(bankbuf.p[k]);
+#ifdef _WIN32
+                bankbuf.p[k] = (uint8_t *)malloc(bankbuf.cap);         /* no direct reads there: the mapping is read */
+#else
+                void *q = NULL;
+                bankbuf.p[k] = posix_memalign(&q, 4096, bankbuf.cap) ? NULL : (uint8_t *)q;
+#endif
+            }
+            if (!bankbuf.p[0] || !bankbuf.p[1]) refuse("host memory", 0);
+        }
+    }
+    cu_ptr d = dev_alloc(t->bytes ? t->bytes : 1);
+    DIAG(c->bytes += t->bytes);
+    const double ta = tick();
+    double tx = ta;
+    span_rd rd[2];
+    rd[0] = (span_rd){ c->m->g, t->data, (nb < step ? nb : step) * (size_t)bb, 0, NULL };
+    if (nb) span_read(&rd[0]);
+    upt.rd += tick() - tx;
+    int k = 0;
+    for (size_t b0 = 0; b0 < nb; b0 += step, k ^= 1) {
+        const size_t kb = nb - b0 < step ? nb - b0 : step, b1 = b0 + step;
+        const int more = b1 < nb;
+        int ahead = 0;
+#ifndef _WIN32
+        pthread_t th;
+#endif
+        if (more) {
+            tx = tick();
+            wait_all();                 /* the copy out of the other buffer is done: the next span may fill it */
+            upt.cp += tick() - tx;
+            rd[k ^ 1] = (span_rd){ c->m->g, t->data + b1 * (size_t)bb, (nb - b1 < step ? nb - b1 : step) * (size_t)bb, k ^ 1, NULL };
+#ifndef _WIN32
+            ahead = !pthread_create(&th, NULL, span_read, &rd[k ^ 1]);
+#endif
+        }
+        tx = tick();
+        if (df_model_gt_check(t, rd[k].q, b0, kb, msg, (int)sizeof msg)) refuse_bank(msg);
+        upt.chk += tick() - tx; tx = tick();
+        htod_queue(d + b0 * (size_t)bb, rd[k].q, kb * (size_t)bb);
+        upt.cp += tick() - tx; tx = tick();
+#ifndef _WIN32
+        if (ahead) pthread_join(th, NULL);
+#endif
+        if (more && !ahead) span_read(&rd[k ^ 1]);
+        upt.rd += tick() - tx;
+    }
+    tx = tick();
+    wait_all();
+    upt.cp += tick() - tx;
+    drop(c, t->data, t->bytes);
+    upt.bank += tick() - ta; upt.bytes += t->bytes;
+    return d;
+}
+/* Every routed bank the load left to the card is on it and checked; a bank that went up some other way
+   (decoded rows) is checked here from its file. */
+static void banks_checked(df_card *c) {
+    const df_gguf *g = c->m->g;
+    uint8_t *buf = NULL; size_t cap = 0;
+    char msg[192];
+    for (int i = 0; i < df_gguf_n_tensors(g); i++) {
+        const df_tensor *t = df_gguf_tensor_at(g, i);
+        if (t->type != DF_GT1_XS && t->type != DF_GT2_XS) continue;
+        int done = 0;
+        for (int j = 0; j < n_seen && !done; j++) done = seen[j].t == t && !seen[j].pl;
+        if (done) continue;
+        int el, bb = df_type_block(t->type, &el);
+        const size_t nb = t->bytes / (size_t)bb, step = UP_SPAN / (size_t)bb;
+        for (size_t b0 = 0; b0 < nb; b0 += step) {
+            const size_t kb = nb - b0 < step ? nb - b0 : step;
+            const uint8_t *src = t->data + b0 * (size_t)bb, *q = df_gguf_read(g, src, kb * (size_t)bb, &buf, &cap);
+            if (df_model_gt_check(t, q ? q : src, b0, kb, msg, (int)sizeof msg)) refuse_bank(msg);
+        }
+    }
+    free(buf);
+}
 /* pl: the count of blocks in a row when the tensor goes up place by place (IQ4_XS), else 0 */
 static cu_ptr tensor(df_card *c, const df_tensor *t, int pl) {
     for (int i = 0; i < n_seen; i++) if (seen[i].t == t) {
@@ -343,6 +466,10 @@ static cu_ptr tensor(df_card *c, const df_tensor *t, int pl) {
     }
     if (n_seen == 2048) refuse("tensor table full", 0);
     size_t cb = card_block(t->type);
+    if (c->m->gt_card_check && !pl && (t->type == DF_GT1_XS || t->type == DF_GT2_XS)) {
+        seen[n_seen].t = t; seen[n_seen].pl = 0; seen[n_seen].p = bank_up(c, t);
+        return seen[n_seen++].p;
+    }
     const uint8_t *data = file_bytes(c, t->data, t->bytes);
     seen[n_seen].t = t; seen[n_seen].pl = pl;
     if (pl) {       /* IQ4_XS only (job) */
@@ -582,6 +709,7 @@ static void slots_up(df_card *c) {
 
 df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *name, int cap, uint8_t ptx_sha[32]) {
     df_card *c = (df_card *)xalloc(1, sizeof *c);
+    upt.t0 = tick();
     (void)ptx_sha;
     char *ptx = NULL;
     size_t n = 0;
@@ -593,7 +721,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     if (!ptx || fread(ptx, 1, n, f) != n) refuse("read PTX", 0);
     ptx[n] = 0;
     fclose(f);
-    DIAG(df_sha256(ptx, n, ptx_sha));
+    if (ptx_sha) DIAG(df_sha256(ptx, n, ptx_sha));
     open_driver(NULL, 0, name, cap);
     fwd_mod = load_module(ptx);
     free(ptx);
@@ -620,7 +748,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     c->mma = fwd80_mod != NULL;
 #else
     (void)ptx_path;
-    DIAG(df_sha256("", 0, ptx_sha));
+    if (ptx_sha) DIAG(df_sha256("", 0, ptx_sha));
     open_driver(ptx, n, name, cap);
     c->mma = opt_tensor;
 #endif
@@ -643,6 +771,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         if (m->ple_table) df_gguf_random(m->ple_table->data, m->ple_table->bytes);
     }
     c->tok = (int32_t *)xalloc((size_t)n_ctx, sizeof(int32_t));
+    c->rp = (int32_t *)xalloc((size_t)n_ctx * 3, sizeof(int32_t));
     c->host = (float *)host_alloc(sizeof(float) * ((size_t)hcd + (size_t)E + 128 + DF_ST_N));
     c->logits = (float *)host_alloc(sizeof(float) * (size_t)m->n_vocab);
 
@@ -887,14 +1016,18 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     wait_all();
     c->k_up_mix.bar = fits(c->k_up_mix.f, BX32W) | fits(c->k_up_mix.b, BX32W) << 1;
     c->k_up_mix_q6.bar = fits(c->k_up_mix_q6.f, BX32W) | fits(c->k_up_mix_q6.b, BX32W) << 1;
+    if (m->gt_card_check) banks_checked(c);
+    bankbuf_free();
     hbuf_free();
+    DIAG(if (upt.bytes) printf("load split: card %.2f s, expert banks %.2f GB in %.2f s (read waits %.2f s, checks %.2f s, copies %.2f s), the rest %.2f s\n",
+                               tick() - upt.t0, (double)upt.bytes / 1e9, upt.bank, upt.rd, upt.chk, upt.cp, tick() - upt.t0 - upt.bank));
     return c;
 }
 
 void df_card_free(df_card *c) {     /* card memory goes with the process */
     if (!c) return;
     DIAG(free(c->trace_buf));
-    free(c->tok); free(c->img); free(c);
+    free(c->tok); free(c->rp); free(c->img); free(c);
     n_seen = n_q8 = n_qreg = 0;
 }
 float *df_card_logits(df_card *c) { return c->logits; }
@@ -1487,27 +1620,39 @@ static void restore(df_card *c, int b) { copy(c, c->rec, c->rec + c->sd + (cu_pt
 
 /* ---- step ---- */
 
-/* The RoPE tables of position p (and of its pool when p closes one), kept in c->rope: they depend
-   on the position alone, so a step computes those of the next position while the card works. */
-static int rope_tables(df_card *c, int p) {
+/* The RoPE tables of cell p at its position c->rp[p] (and of its pool, at its first cell's, when p
+   closes one) into rope[128]. Nonzero on refusal. */
+static int rope_of(const df_card *c, int p, float *rope) {
     const df_model *m = c->m;
     int kp = m->kpool;
-    if (c->rope_pos == p) return c->rope_bad;
-    c->rope_pos = p;
-    c->rope_bad = df_rope_table(m, p, c->rope, c->rope + 32);
-    if (!c->rope_bad && (p + 1) % kp == 0) c->rope_bad = df_rope_table(m, p - kp + 1, c->rope + 64, c->rope + 96);
+    const int32_t *q = c->rp + 3 * (size_t)p, *f = c->rp + 3 * (size_t)(p - kp + 1);
+    if (df_rope_table3(m, q[0], q[1], q[2], rope, rope + 32)) return 1;
+    return (p + 1) % kp == 0 && df_rope_table3(m, f[0], f[1], f[2], rope + 64, rope + 96);
+}
+/* The same kept in c->rope, by cell and positions: a step computes those of the next cell (as text)
+   while the card works. */
+static int rope_tables(df_card *c, int p) {
+    int kp = c->m->kpool, q[6];
+    memcpy(q, c->rp + 3 * (size_t)p, sizeof(int) * 3);
+    if ((p + 1) % kp == 0) memcpy(q + 3, c->rp + 3 * (size_t)(p - kp + 1), sizeof(int) * 3); else q[3] = q[4] = q[5] = -1;
+    if (c->rope_pos == p && !memcmp(q, c->rope_q, sizeof q)) return c->rope_bad;
+    c->rope_pos = p; memcpy(c->rope_q, q, sizeof q);
+    c->rope_bad = rope_of(c, p, c->rope);
     return c->rope_bad;
+}
+static void text_cells(df_card *c, int p, int n, int r) {    /* cells p .. p + n - 1 take text positions r .. */
+    for (int t = 0; t < n; t++) { int32_t *q = c->rp + 3 * (size_t)(p + t); q[0] = q[1] = q[2] = r + t; }
 }
 /* The tail of a slot's n-gram input (in) for position p: the RoPE tables, the step integers.
    Nonzero on refusal. A step takes the tables from the card's cache (rope_tables); the positions of
    a pass are filled side by side by several threads, each with tables of its own. */
 static int pos_in(df_card *c, int p, float *in, int pass) {
     const df_model *m = c->m;
-    int E = m->n_embd, kp = m->kpool;
+    int E = m->n_embd;
     float rope[128] = {0.0f};
     int *st = (int *)(in + E + 128);
     if (pass) {
-        if (df_rope_table(m, p, rope, rope + 32) || ((p + 1) % kp == 0 && df_rope_table(m, p - kp + 1, rope + 64, rope + 96))) return 1;
+        if (rope_of(c, p, rope)) return 1;
         memcpy(in + E, rope, sizeof rope);
     } else {
         if (rope_tables(c, p)) return 1;
@@ -1517,23 +1662,31 @@ static int pos_in(df_card *c, int p, float *in, int pass) {
     st[DF_ST_POS] = p; st[DF_ST_KEEP] = keep_of(m, p); st[DF_ST_IDENT] = !selects(m, p); st[DF_ST_NEXP] = m->n_expert; st[DF_ST_NV] = pools_of(m, p);
     return 0;
 }
+/* The input row of cell p: the picture's row while df_card_feed_picture feeds it, else its token's. */
+static void row_in(const df_card *c, int p, float *h) {
+    const df_model *m = c->m;
+    int E = m->n_embd;
+    size_t rb = df_row_bytes(m->tok_embd->type, E);
+    if (c->pic && p >= c->pic_p0 && p < c->pic_p0 + c->pic_n) memcpy(h, c->pic + (size_t)(p - c->pic_p0) * (size_t)E, sizeof(float) * (size_t)E);
+    else df_row_decode(m->tok_embd->type, m->tok_embd->data + (size_t)c->tok[p] * rb, E, h);
+}
 /* The host part of position p (its token is in c->tok), into h: the token row in every stream, the
    n-gram rows, then pos_in. */
 static int host_in(df_card *c, int p, float *h, int pass) {
     const df_model *m = c->m;
     int E = m->n_embd, hc = m->hc, hcd = hc * E;
-    size_t rb = df_row_bytes(m->tok_embd->type, E);
-    df_row_decode(m->tok_embd->type, m->tok_embd->data + (size_t)c->tok[p] * rb, E, h);
+    row_in(c, p, h);
     for (int s = 1; s < hc; s++) memcpy(h + s * E, h, sizeof(float) * (size_t)E);
     if (m->ple_layer >= 0) df_ple_rows(m, c->tok, p, h + hcd);
     return pos_in(c, p, h + hcd, pass);
 }
-/* The host part of MTP index i (its pair's token), into the layout of a slot's n-gram input: the
-   token row where the n-gram rows go (the block has none), then pos_in at i. */
+/* The host part of MTP index i (its pair's token, the cell i + 1), into the layout of a slot's n-gram
+   input: the token row (a picture cell's row) where the n-gram rows go (the block has none), then pos_in at i. */
 static int host_mtp(df_card *c, int i, int32_t token, float *in) {
     const df_model *m = c->m;
     size_t rb = df_row_bytes(m->tok_embd->type, m->n_embd);
-    df_row_decode(m->tok_embd->type, m->tok_embd->data + (size_t)token * rb, m->n_embd, in);
+    if (c->pic && i + 1 >= c->pic_p0 && i + 1 < c->pic_p0 + c->pic_n) row_in(c, i + 1, in);
+    else df_row_decode(m->tok_embd->type, m->tok_embd->data + (size_t)token * rb, m->n_embd, in);
     return pos_in(c, i, in, 1);
 }
 /* The MTP host parts of the c->nb positions of the running launches (a step: one), indices i0 ..
@@ -1629,6 +1782,7 @@ static int step_core(df_card *c, int32_t token, float *logits, int32_t *next) {
     if (c->bad || token < 0 || token >= m->n_vocab || p >= c->n_ctx) return c->bad = 1;
     DIAG(if (c->profile) c->t_last = now());
     c->tok[p] = token;
+    text_cells(c, p, 1, c->rpos);
     c->gmode = 0;
     if (c->mtp_on && p > 0) {       /* the MTP block's caches at index p - 1: the pair (trunk streams at p - 1, this token); recorded by the tier of p - 1 */
         if (mtp_host(c, p - 1, &token)) return c->bad = 1;
@@ -1656,7 +1810,7 @@ static int step_core(df_card *c, int32_t token, float *logits, int32_t *next) {
     }
     if (slot) {
         rec_close(c, slot);
-        if (p + 1 < c->n_ctx) rope_tables(c, p + 1);    /* the next position's tables, while the card works */
+        if (p + 1 < c->n_ctx) { text_cells(c, p + 1, 1, c->rpos + 1); rope_tables(c, p + 1); }    /* the next cell's tables (as text), while the card works */
         DIAG(c->graphed++);
     }
     DIAG(ts = now(); c->step_s[1] += ts - tq);
@@ -1670,7 +1824,7 @@ static int step_core(df_card *c, int32_t token, float *logits, int32_t *next) {
     if (next) { dtoh(next, c->am_tok, 4); if (!strict && (*next < 0 || *next >= m->n_vocab)) *next = 0; }
     mark(c, P_IO);
     DIAG(c->step_s[2] += now() - ts);
-    c->pos++; DIAG(c->steps++);
+    c->pos++; c->rpos++; DIAG(c->steps++);
     return 0;
 }
 int df_card_step(df_card *c, int32_t token, float *logits) { return step_core(c, token, logits, NULL); }
@@ -1691,13 +1845,10 @@ static int pass_size(const df_model *m, int pos, int n) {
     return n;
 }
 
-int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user) {
+/* T cells from c->pos, their tokens and RoPE positions already in c->tok and c->rp. */
+static int prefill_core(df_card *c, int T, int from, df_logits_fn fn, void *user) {
     const df_model *m = c->m; const df_dev *g = &c->g;
     int E = m->n_embd, hcd = m->hc * E, flag = 0;
-    if (c->bad || T < 0 || T > c->n_ctx - c->pos) return c->bad = 1;
-    if (c->last_only && fn && T > 1 && from < T - 1) return c->bad = 1;
-    for (int t = 0; t < T; t++) if (tok[t] < 0 || tok[t] >= m->n_vocab) return c->bad = 1;
-    memcpy(c->tok + c->pos, tok, sizeof(int32_t) * (size_t)T);
     for (int t0 = 0, n; t0 < T; t0 += n) {
         int w0;         /* the pass's first position whose logits are wanted */
 #ifndef DF_INFERENCE
@@ -1753,11 +1904,45 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
     }
     return 0;
 }
+int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user) {
+    const df_model *m = c->m;
+    if (c->bad || T < 0 || T > c->n_ctx - c->pos) return c->bad = 1;
+    if (c->last_only && fn && T > 1 && from < T - 1) return c->bad = 1;
+    for (int t = 0; t < T; t++) if (tok[t] < 0 || tok[t] >= m->n_vocab) return c->bad = 1;
+    memcpy(c->tok + c->pos, tok, sizeof(int32_t) * (size_t)T);
+    text_cells(c, c->pos, T, c->rpos);
+    if (prefill_core(c, T, from, fn, user)) return c->bad = 1;
+    c->rpos += T;
+    return 0;
+}
+/* df_feed_picture on the card: the cells' rows in place of token rows, their positions [t, y, x]. */
+int df_card_feed_picture(df_card *c, const float *rows, int nx, int ny, df_logits_fn fn, void *user) {
+    const df_model *m = c->m;
+    int p0 = c->pos, r = c->rpos, T, bad;
+    if (c->bad || !rows || nx < 1 || ny < 1 || nx > c->n_ctx || ny > c->n_ctx || (long)nx * ny > c->n_ctx - p0 ||
+        r > (1 << 24) - (nx > ny ? nx : ny) - 1) return c->bad = 1;
+    T = nx * ny;
+    if (c->last_only && fn && T > 1) return c->bad = 1;
+    if (df_nonfinite(rows, (size_t)T * (size_t)m->n_embd)) return c->bad = 1;
+    for (int t = 0; t < T; t++) {
+        int32_t *q = c->rp + 3 * (size_t)(p0 + t);
+        c->tok[p0 + t] = (int32_t)m->ple_img;
+        q[0] = r; q[1] = r + t / nx; q[2] = r + t % nx;
+    }
+    c->pic = rows; c->pic_p0 = p0; c->pic_n = T;
+    bad = prefill_core(c, T, 0, fn, user);
+    c->pic = NULL; c->pic_n = 0;
+    if (bad) return c->bad = 1;
+    c->rpos = r + (nx > ny ? nx : ny);
+    return 0;
+}
 
+int df_card_pos(const df_card *c) { return c->pos; }
+int df_card_rpos(const df_card *c) { return c->rpos; }
 void df_card_reset(df_card *c) {
     if (c->rec_n) dev_zero(c->rec, (size_t)c->rec_n);
     dev_zero(c->g.flag, 4);                 /* a refused pass's mark goes with it */
-    c->pos = 0; c->bad = 0;
+    c->pos = 0; c->rpos = 0; c->bad = 0;
 }
 
 /* ---- checkpoints (df_ctx_keep): the recurrent region and the trunk's last residual streams ---- */
@@ -1766,7 +1951,8 @@ int df_card_keep(df_card *c, int n) {
     if (n < 1 || n > 4096 || c->ck_pos) return 1;
     if (!c->f_copy) c->f_copy = kget(c, "k_copy", &BXW, 0).f;
     c->ck_stride = ((size_t)c->rec_n + (c->mh ? 4 * (size_t)c->g.hc * (size_t)c->g.E : 0) + 255) & ~(size_t)255;
-    c->ck_pos = (int *)xalloc((size_t)n, sizeof(int));
+    c->ck_pos = (int *)xalloc((size_t)n * 2, sizeof(int));
+    c->ck_rpos = c->ck_pos + n;
     for (int i = 0; i < n; i++) c->ck_pos[i] = -1;
     c->ck = room(c, (size_t)n * c->ck_stride);
     c->n_ck = n;
@@ -1780,14 +1966,14 @@ static void ck_copy(df_card *c, int slot, int out) {
 int df_card_save(df_card *c, int slot) {
     if (c->bad || slot < 0 || slot >= c->n_ck) return 1;
     ck_copy(c, slot, 1);
-    c->ck_pos[slot] = c->pos;
+    c->ck_pos[slot] = c->pos; c->ck_rpos[slot] = c->rpos;
     return 0;
 }
 int df_card_back(df_card *c, int slot) {
     if (slot < 0 || slot >= c->n_ck || c->ck_pos[slot] < 0) return 1;
     ck_copy(c, slot, 0);
     dev_zero(c->g.flag, 4);
-    c->pos = c->ck_pos[slot]; c->bad = 0;
+    c->pos = c->ck_pos[slot]; c->rpos = c->ck_rpos[slot]; c->bad = 0;
     return 0;
 }
 
@@ -1798,10 +1984,10 @@ size_t df_card_stash_bytes(const df_card *c, int pos) {
     size_t n = c->ck_stride;
     for (int il = 0; il < c->m->n_layer; il++)        /* the trunk's: plain steps leave the MTP layer's unread */
         if (c->L[il].pc[0]) n += (size_t)pos * (c->pc_row[0] + c->pc_row[1] + c->pc_row[2]) + stash_pools(c, pos) * c->pc_row[3];
-    return n;
+    return n + sizeof(int32_t) * (3 * (size_t)pos + 1);     /* then the cells' RoPE positions and the next text position */
 }
 /* The caches of positions [from, pos) (pools from from's on) between the card and h, laid out for pos. */
-static void stash_caches(df_card *c, uint8_t *h, int from, int pos, int out) {
+static uint8_t *stash_caches(df_card *c, uint8_t *h, int from, int pos, int out) {
     for (int il = 0; il < c->m->n_layer; il++) {
         const clayer *L = &c->L[il];
         if (!L->pc[0]) continue;
@@ -1814,12 +2000,16 @@ static void stash_caches(df_card *c, uint8_t *h, int from, int pos, int out) {
             h += b * row;
         }
     }
+    return h;
 }
 int df_card_stash_out(df_card *c, int slot, void *host) {
     if (slot < 0 || slot >= c->n_ck || c->ck_pos[slot] < 0) return 1;
     wait_all();
     dtoh(host, c->ck + (cu_ptr)slot * c->ck_stride, c->ck_stride);
-    stash_caches(c, (uint8_t *)host + c->ck_stride, 0, c->ck_pos[slot], 1);
+    int pos = c->ck_pos[slot];
+    uint8_t *t = stash_caches(c, (uint8_t *)host + c->ck_stride, 0, pos, 1);
+    memcpy(t, c->rp, sizeof(int32_t) * 3 * (size_t)pos);
+    memcpy(t + sizeof(int32_t) * 3 * (size_t)pos, &c->ck_rpos[slot], sizeof(int32_t));
     return 0;
 }
 void df_card_bind(df_card *c) { (void)c; cu_bind(); }
@@ -1830,7 +2020,9 @@ int df_card_stash_in(df_card *c, const void *host, const int32_t *ids, int from,
     memcpy(c->tok + from, ids + from, sizeof(int32_t) * (size_t)(pos - from));    /* the n-gram rows read them */
     if (c->rec_n) htod(c->rec, h, (size_t)c->rec_n);
     if (c->mh) htod(c->mh, h + c->rec_n, 4 * (size_t)c->g.hc * (size_t)c->g.E);
-    stash_caches(c, (uint8_t *)h + c->ck_stride, from, pos, 0);
+    const uint8_t *t = stash_caches(c, (uint8_t *)h + c->ck_stride, from, pos, 0);
+    memcpy(c->rp + 3 * (size_t)from, t + sizeof(int32_t) * 3 * (size_t)from, sizeof(int32_t) * 3 * (size_t)(pos - from));
+    memcpy(&c->rpos, t + sizeof(int32_t) * 3 * (size_t)pos, sizeof(int32_t));
     dev_zero(c->g.flag, 4);
     c->pos = pos; c->bad = 0;
     return 0;
@@ -1906,6 +2098,7 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
 #endif
         if (p == 0 || pass_size(m, p, Dc + 1) < Dc + 1) Dc = 0;     /* no trunk state yet to seed a draft */
         tok[0] = y;
+        text_cells(c, p, Dc + 1, c->rpos);     /* the drafts' cells; the trunk pass writes the same */
         if (!Dc) {
             if (ids ? step_core(c, y, NULL, vt) : df_card_step(c, y, lg)) break;
             if (!ids) vt[0] = argmax(lg, V);
@@ -2000,7 +2193,7 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
             c->nb = 0;
             if (flagged(c)) { c->bad = 1; break; }
             DIAG(c->mtp_s[2][2] += now() - ts);
-            c->pos = p + a + 1;
+            c->pos = p + a + 1; c->rpos += a + 1;
             DIAG(c->mtp_t[2] += now() - t0; c->mtp_l[2] += c->launches - l0; c->mtp_rounds++);
         }
         y = vt[a];

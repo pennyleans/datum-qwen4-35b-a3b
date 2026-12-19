@@ -179,7 +179,7 @@ int datum_chat(df_run *r, df_chat *c, datum_cfg *cfg) {
         dj *msgs = dj_parse(all.p, all.n, err, sizeof err);
         db_free(&all);
         int32_t *ids = NULL; int marks[3], nm = 0;
-        df_chat_opts co = {cfg->effort, 1, NULL, NULL};
+        df_chat_opts co = {cfg->effort, 1, NULL, NULL, NULL, NULL};
         int n = msgs ? df_chat_render(c, msgs, NULL, &co, &ids, marks, &nm, err, sizeof err) : -1;
         dj_free(msgs);
         if (n < 0) { printf("refused: %s\n", err); continue; }
@@ -188,7 +188,7 @@ int datum_chat(df_run *r, df_chat *c, datum_cfg *cfg) {
         t.tty = tty; t.think = cfg->think; t.part = strcmp(cfg->effort, "off") ? DF_PART_THINK : DF_PART_TEXT;
         t.st = df_stream_new(c, t.part == DF_PART_THINK, NULL, 0, emit, &t);
         df_gen_opts o = {cfg->s, cfg->max ? cfg->max : df_run_ctx(r) - n, on_id, &t, NULL, NULL, (volatile int *)&stop_now,
-                         t.part == DF_PART_THINK ? cfg->think_max : 0, df_chat_id(c, DF_THINK_C)};
+                         t.part == DF_PART_THINK ? cfg->think_max : 0, df_chat_id(c, DF_THINK_C), NULL, 0, NULL, NULL};
         df_gen_out g;
         stop_now = 0; generating = 1;
         if (in_tty) putchar('\n');

@@ -3,6 +3,7 @@
 #define DATUM_H
 #include "df_chat.h"
 #include "df_gen.h"
+#include "df_pics.h"
 
 #define DATUM_VERSION "0.3.0"
 
@@ -22,7 +23,13 @@ typedef struct {
     int think_inline;                   /* serve: reasoning inside the content as <think>...</think> (else reasoning_content) */
     int cors_all;                       /* serve: any web page may call (else this machine's own pages only) */
     const char *api_key;                /* serve: a key every request must carry, or NULL */
+    const char *mmproj;                 /* the vision tower file, or NULL: pictures refused */
+    int image_max;                      /* rows a picture may take (8 .. 4096) */
+    const df_vis *vis; const df_kernels *vis_k; int vis_threads; int32_t image_pad;     /* set when mmproj opens */
+    void *vis_card;                     /* the tower on the card (df_vis_card), when the build has one and its module is found */
 } datum_cfg;
+/* The pictures of one request when the tower is open, else NULL. */
+df_pics *datum_pics(const datum_cfg *cfg);
 
 /* The receipt of one answer as a JSON object: what replays it (files, sampler, prompt and answer digests). */
 void datum_receipt(db *b, const datum_cfg *cfg, const char *device, const df_sampler *s, const char *effort, int think_max, const df_gen_out *g);

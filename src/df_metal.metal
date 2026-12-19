@@ -2676,12 +2676,11 @@ struct tt_col { float fx; int xs; };
 #define DF_TTX 0   /* the host defines it only for a measurement: 1 no products, 2 no device reads in staging,
                            4 no per-stripe fold (scales, fma), 8 operand loads without the MMA (binary16 staging only),
                            64 B operands loaded at kk 0 only, 128 A operands at kk 0 only (both: products kept, threadgroup
-                           reads cut by 3/4), 256 no barriers in a chain round (races: timing only);
-                           exact variant on trial: 1024 JM 4 and 8 stage 2 stripes a sub-round (TT_SR) as binary16 */
+                           reads cut by 3/4), 256 no barriers in a chain round (races: timing only) */
 #endif
 /* TT_SR(JM): stripes staged a sub-round. A chain round of J stripes runs as ceil(J / TT_SR) sub-rounds in
    increasing stripe order, so each chain's terms keep their order. */
-#define TT_SR(JM) (((DF_TTX & 1024) && (JM) > 2) ? 2 : (JM))
+#define TT_SR(JM) ((JM) > 2 ? 2 : (JM))   /* JM 4 / 8 as 2-stripe binary16 sub-rounds: k_mvt8 0.50 -> 0.35 ms/pos */
 /* TT_WH(JM): the rows' codes are staged as binary16 as well, so A is one simdgroup_load like B: on the M4
    -3.0% prefill GPU time with JM 2 (k_mvt2 -0.18 ms/pos, k_ffx_t2 -0.10); JM 1 measured slower (k_ffd_t1 +0.05). */
 #define TT_WH(JM) (TT_SR(JM) == 2)
@@ -2718,7 +2717,7 @@ static inline thread half2 &tt_elh(thread simdgroup_half8x8 &m) { return reinter
 template<int JM, bool SPLIT, int NM>
 static inline void tt_round(threadgroup tt_share<JM, NM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
                             int ty, int n, int nt, int pl, int ncf, int t, int r, tt_place q, int kmin, int ch, int j0,
-                            int Jr, thread float *p) {
+                            int Jr, thread float (&p)[NM * 8]) {
             if (!(DF_TTX & 256)) threadgroup_barrier(mem_flags::mem_threadgroup);
             /* one loop over the row runs, then the column runs: the threads split the whole round (a pass of
                one stripe would leave half of them idle if rows and columns went one after the other) */

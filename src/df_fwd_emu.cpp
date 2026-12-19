@@ -57,6 +57,7 @@ static void lane_out(int l) { swapcontext(&emu_ctx[l], &emu_main); }
 #endif
 
 #include "df_fwd.cu"
+#include "df_vis.cu"     /* the vision tower's kernels (df_vis_card.c) */
 
 static float emu_park(float v, int s, int op, int src) {
     int l = emu_cur;
@@ -187,11 +188,13 @@ template <class... A> static void **snap(void (*f)(A...), void **p) { return sna
 #define SHORT(X) X(k_mv) X(k_mv_q8) X(k_mv_qk) X(k_mv_q6) X(k_mv_iq4) X(k_out_res) X(k_out_res_q8)
 #define TT(name) T(name##_t) T(name##_t4)
 TWINNED(T2) TENSOR(TM) SHORT(TT) T(k_gdn_ab_w) T(k_qsa_valc) T(k_softmax1) T(k_qsa_logit_s) T(k_gdn_hist_b) T(k_ple_hist_b) T(k_mvf_b) T(k_in_b) T(k_copy) T(k_mtp_pair_b) T(k_am_part) T(k_am_pick)
+#define VIS(X) X(k_vis_mm) X(k_vis_ln) X(k_vis_rope) X(k_vis_softmax) X(k_vis_gelu) X(k_vis_add) X(k_vis_embed)
+VIS(T)
 #define E(name) {#name, t_##name, s_##name},
 #define E2(name) E(name) E(name##_b)
 #define EM(name) E(name##_m)
 #define ET(name) E(name##_t) E(name##_t4)
-static const struct { const char *name; void (*fn)(void **); void **(*snap)(void **); } table[] = {TWINNED(E2) TENSOR(EM) SHORT(ET) E(k_gdn_ab_w) E(k_qsa_valc) E(k_softmax1) E(k_qsa_logit_s) E(k_gdn_hist_b) E(k_ple_hist_b) E(k_mvf_b) E(k_in_b) E(k_copy) E(k_mtp_pair_b) E(k_am_part) E(k_am_pick)};
+static const struct { const char *name; void (*fn)(void **); void **(*snap)(void **); } table[] = {TWINNED(E2) TENSOR(EM) SHORT(ET) E(k_gdn_ab_w) E(k_qsa_valc) E(k_softmax1) E(k_qsa_logit_s) E(k_gdn_hist_b) E(k_ple_hist_b) E(k_mvf_b) E(k_in_b) E(k_copy) E(k_mtp_pair_b) E(k_am_part) E(k_am_pick) VIS(E)};
 
 extern "C" void *df_fwd_emu_lookup(const char *name) {
     for (unsigned i = 0; i < sizeof table / sizeof table[0]; i++)

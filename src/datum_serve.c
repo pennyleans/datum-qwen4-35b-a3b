@@ -44,6 +44,8 @@ typedef struct {
 } server;
 
 #define BODY_MAX (8L << 20)                 /* bytes a request body may take */
+#define BODY_MAX_PICS (64L << 20)           /* with the tower open: pictures come as base64 */
+static long body_max = BODY_MAX;
 #define LIVE_MAX 64                         /* connections at once */
 #define IDLE_S 300                          /* seconds a connection may wait to send its next request */
 #define STALL_S 60                          /* seconds a client may leave an answer unread */
@@ -106,7 +108,7 @@ static int read_request(int fd, db *buf, request *q) {
         h = eol + 2;
     }
     if (chunked) return 2;
-    if (len < 0 || len > BODY_MAX) return 3;
+    if (len < 0 || len > body_max) return 3;
     while (buf->n - he < (size_t)len) {
         char t[65536];
         ssize_t k = recv(fd, t, sizeof t, 0);
@@ -388,10 +390,13 @@ static int read_params(int api, const dj *b, const datum_cfg *cfg, params *p) {
 }
 
 /* The prompt ids of a request. */
-static int prompt_of(df_chat *c, int api, const params *p, const df_chat_opts *seg, int32_t **ids, int marks[3], int *nm, char *err) {
-    df_chat_opts co = {p->effort, p->preserve, seg ? seg->seg : NULL, seg ? seg->seg_user : NULL};
-    if (api == API_OPENAI_CHAT || api == API_OLLAMA_CHAT)
-        return df_chat_render(c, p->messages, p->tools, &co, ids, marks, nm, err, 256);
+static int prompt_of(df_chat *c, int api, const params *p, const df_chat_opts *seg, df_pics *pics, int32_t pad, int32_t **ids, int marks[3], int *nm, char *err) {
+    df_chat_opts co = {p->effort, p->preserve, seg ? seg->seg : NULL, seg ? seg->seg_user : NULL, pics ? df_pics_part : NULL, pics};
+    if (api == API_OPENAI_CHAT || api == API_OLLAMA_CHAT) {
+        int k = df_chat_render(c, p->messages, p->tools, &co, ids, marks, nm, err, 256);
+        if (k > 0 && pics && df_pics_place(pics, *ids, k, pad)) { snprintf(err, 256, "the pictures' cells do not match the prompt"); free(*ids); *ids = NULL; return -1; }
+        return k;
+    }
     if (!p->prompt) { snprintf(err, 256, "prompt: expected a string"); return -1; }
     if (api == API_OPENAI_TEXT || p->raw) {     /* the text as it is, control tokens written in it included */
         int k = df_tok_encode(df_chat_tok(c), p->prompt, strlen(p->prompt), 0, 1, ids);
@@ -446,11 +451,12 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     }
     char err[256];
     int32_t *ids = NULL; int marks[3], nm = 0;
-    int n = prompt_of(s->c, api, &p, NULL, &ids, marks, &nm, err);
-    if (n < 0) { error(k, q, 400, "invalid_request_error", err); return; }
+    df_pics *pics = datum_pics(s->cfg);
+    int n = prompt_of(s->c, api, &p, NULL, pics, s->cfg->image_pad, &ids, marks, &nm, err);
+    if (n < 0) { error(k, q, 400, "invalid_request_error", err); df_pics_free(pics); return; }
     if (n >= df_run_ctx(s->r)) {
         snprintf(err, sizeof err, "the prompt has %d tokens; the context holds %d (start datum with a larger --ctx)", n, df_run_ctx(s->r));
-        error(k, q, 400, "context_length_exceeded", err); free(ids); return;
+        error(k, q, 400, "context_length_exceeded", err); free(ids); df_pics_free(pics); return;
     }
     /* stop strings */
     const char *stops[16]; int n_stops = 0;
@@ -466,7 +472,7 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     j.st = df_stream_new(s->c, thinking, stops, n_stops, emit, &j);
     if (p.json) {
         j.g = df_grammar_new(s->gv, p.format, thinking, err, sizeof err);
-        if (!j.g) { error(k, q, 400, "invalid_request_error", err); df_stream_free(j.st); free(ids); return; }
+        if (!j.g) { error(k, q, 400, "invalid_request_error", err); df_stream_free(j.st); free(ids); df_pics_free(pics); return; }
     }
     /* wait for the turn */
     pthread_mutex_lock(&s->mu);
@@ -484,7 +490,8 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     }
     int room = df_run_ctx(s->r) - n;
     df_gen_opts o = {p.s, p.max > 0 && p.max < room ? p.max : room, on_id, &j, j.g ? allow : NULL, &j, &j.cancel,
-                     thinking ? s->cfg->think_max : 0, df_chat_id(s->c, DF_THINK_C)};
+                     thinking ? s->cfg->think_max : 0, df_chat_id(s->c, DF_THINK_C),
+                     pics ? df_pics_list(pics) : NULL, pics ? df_pics_count(pics) : 0, df_pics_rows, pics};
     df_gen_out g;
     memset(&g, 0, sizeof g);
     int ran = !j.failed;
@@ -495,8 +502,12 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     if (ran) write_receipt(s, &j, q, &rc, ids, n, &g);
     int n_st, restored; size_t st_bytes;
     df_run_stash_stats(s->r, &n_st, &st_bytes, &restored);
-    fprintf(stderr, "datum: %s %s: prompt %d ids (%d reused%s), answer %d ids in %.2f s, %s; %d set aside (%zu MiB)\n", q->path, j.id, n, n - g.fed,
-            restored ? ", from the stash" : "", g.n, g.t_feed + g.t_gen, !ran ? "client gone before its turn" : j.failed ? "client gone" : datum_finish(g.finish), n_st, st_bytes >> 20);
+    int vis_rows = 0; double vis_s = 0;
+    if (pics) df_pics_stats(pics, &vis_rows, &vis_s);
+    char vis_note[96] = "";
+    if (pics && df_pics_count(pics)) snprintf(vis_note, sizeof vis_note, ", %d picture(s), %d rows from the tower in %.2f s", df_pics_count(pics), vis_rows, vis_s);
+    fprintf(stderr, "datum: %s %s: prompt %d ids (%d reused%s%s), answer %d ids in %.2f s, %s; %d set aside (%zu MiB)\n", q->path, j.id, n, n - g.fed,
+            restored ? ", from the stash" : "", vis_note, g.n, g.t_feed + g.t_gen, !ran ? "client gone before its turn" : j.failed ? "client gone" : datum_finish(g.finish), n_st, st_bytes >> 20);
     pthread_mutex_lock(&s->mu);
     s->serving++;
     pthread_cond_broadcast(&s->cv);
@@ -576,7 +587,7 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     if (j.stream) ((request *)q)->keep = 0;
     df_stream_free(j.st); df_grammar_free(j.g);
     db_free(&j.text); db_free(&j.reasoning); db_free(&j.calls);
-    df_gen_free(&g); free(ids);
+    df_gen_free(&g); free(ids); df_pics_free(pics);
 }
 
 /* ---- the other endpoints ---- */
@@ -686,9 +697,11 @@ int datum_render(df_chat *c, const datum_cfg *cfg, const char *body, size_t n, i
     if (!b) { fprintf(stderr, "refused: the request is not JSON: %s\n", err); return 3; }
     int api = dj_get(b, "messages") ? API_OPENAI_CHAT : API_OPENAI_TEXT;
     if (read_params(api, b, cfg, &p)) { fprintf(stderr, "refused: %s\n", p.err); dj_free(b); return 3; }
-    df_chat_opts seg = {NULL, 0, segments ? seg_line : NULL, NULL};
+    df_chat_opts seg = {NULL, 0, segments ? seg_line : NULL, NULL, NULL, NULL};
     int32_t *ids = NULL; int marks[3], nm = 0;
-    int k = prompt_of(c, api, &p, &seg, &ids, marks, &nm, err);
+    df_pics *pics = datum_pics(cfg);
+    int k = prompt_of(c, api, &p, &seg, pics, cfg->image_pad, &ids, marks, &nm, err);
+    df_pics_free(pics);
     if (k < 0) { fprintf(stderr, "refused: %s\n", err); dj_free(b); return 3; }
     for (int i = 0; i < k && !segments; i++) printf(i ? " %d" : "%d", ids[i]);
     if (!segments) printf("\n");
@@ -742,6 +755,8 @@ int datum_replay(df_run *r, df_chat *c, datum_cfg *cfg, const char *text, size_t
     df_ids_sha(prompt, np, ' ', sha);
     const char *want = dj_str(dj_get(rc, "prompt_sha256"));
     if (!want || strcmp(sha, want)) { fprintf(stderr, "refused: the prompt ids do not give the receipt's prompt digest\n"); goto out; }
+    for (int i = 0; i < np; i++)
+        if (prompt[i] == cfg->image_pad && cfg->image_pad >= 0) { fprintf(stderr, "refused: the prompt holds pictures; replay reads text prompts only for now\n"); goto out; }
     const char *re = effort_of(dj_str(dj_get(rc, "effort")));       /* the server's default effort, when the request named none */
     if (re) p.effort = re;
     int thinking = api != API_OPENAI_TEXT && !(api == API_OLLAMA_GEN && p.raw) && strcmp(p.effort, "off");     /* raw: generate only */
@@ -756,7 +771,7 @@ int datum_replay(df_run *r, df_chat *c, datum_cfg *cfg, const char *text, size_t
         if (!found) printf("note: the receipt names the file %s, not loaded here\n", nm ? nm : "?");
     }
     const dj *tm = dj_get(rc, "think_max");
-    df_gen_opts o = {p.s, na, replay_id, g, g ? replay_allow : NULL, g, NULL, thinking && tm ? (int)dj_num(tm, 0) : 0, df_chat_id(c, DF_THINK_C)};
+    df_gen_opts o = {p.s, na, replay_id, g, g ? replay_allow : NULL, g, NULL, thinking && tm ? (int)dj_num(tm, 0) : 0, df_chat_id(c, DF_THINK_C), NULL, 0, NULL, NULL};
     df_gen_out out;
     if (df_gen(r, prompt, np, NULL, 0, &o, &out)) { fprintf(stderr, "refused: the forward pass refused\n"); goto out; }
     int same = 0;
@@ -779,6 +794,7 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
     s.r = r; s.c = c; s.cfg = cfg;
     if (!(s.gv = df_gvocab_new(c))) { fprintf(stderr, "refused: out of memory\n"); return 3; }
     df_run_stash(r, (size_t)cfg->stash_mb << 20);
+    if (cfg->vis) body_max = BODY_MAX_PICS;
     s.started = (long long)time(NULL);
     s.loopback = !strcmp(cfg->host, "127.0.0.1") || !strcmp(cfg->host, "localhost") || !strcmp(cfg->host, "::1");
     pthread_mutex_init(&s.mu, NULL); pthread_cond_init(&s.cv, NULL);

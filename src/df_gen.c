@@ -87,7 +87,7 @@ int df_gen(df_run *r, const int32_t *prompt, int n, const int *marks, int n_mark
     df_ids_sha(prompt, n, ' ', out->prompt_sha);
     if (!out->ids || (o->allow && (!cand || !ok))) { free(cand); free(ok); out->finish = DF_FIN_REFUSED; return 1; }
     double t0 = df_now();
-    if (df_run_feed(r, prompt, n, marks, n_marks, &out->fed)) { free(cand); free(ok); out->finish = DF_FIN_REFUSED; return 1; }
+    if (df_run_feed_pics(r, prompt, n, o->pics, o->n_pics, o->rows, o->rows_user, marks, n_marks, &out->fed)) { free(cand); free(ok); out->finish = DF_FIN_REFUSED; return 1; }
     double t1 = df_now();
     out->t_feed = t1 - t0;
     out->finish = DF_FIN_LENGTH;
