@@ -707,6 +707,7 @@ struct df_card {
          k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64;
     cu_ptr xr; /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
     void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b, *f_mv_split, *f_mv2[5], *f_ffn_out2[2], *f_out_res2;
+    void *f_mvc[2];   /* passes of 2 and of 3 or 4 positions (MTP verify) */
     void *f_mvt[4], *f_ffx_t, *f_ffd_t, *f_ffn_cnt_t, *f_ffn_grp_t, *f_ffn_mix_t, *f_up_mix_t, *f_res_t;   /* v0.3.2 tiled pass products */
     cu_ptr cnt, perm, grp, pr; int tile;   /* pr: [hcd] a pass's tiled up or output product, a slot buffer (0 with one slot) */
     /* The recurrent state of every layer (GDN st and cs, the n-gram history ph) in one region, so a
@@ -1279,6 +1280,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             static const char *const mvt[4] = {"k_mvt1", "k_mvt2", "k_mvt4", "k_mvt8"};
             int ok = 1;
             for (int i = 0; i < 4; i++) { c->f_mvt[i] = kget(c, mvt[i], &BXW, 0).f; ok &= fits(c->f_mvt[i], 128); }
+            c->f_mvc[0] = kget(c, "k_mvc2", &BXW, 0).f; c->f_mvc[1] = kget(c, "k_mvc4", &BXW, 0).f;
             c->f_ffx_t = kget(c, "k_ffx_t2", &BXW, 0).f; c->f_ffd_t = kget(c, "k_ffd_t1", &BXW, 0).f;
             ok &= fits(c->f_ffx_t, 128) && fits(c->f_ffd_t, 128);
             c->f_ffn_cnt_t = kget(c, "k_ffn_cnt_t", &BXW, 0).f; c->f_ffn_grp_t = kget(c, "k_ffn_grp_t", &BXW, 0).f;
@@ -1439,7 +1441,10 @@ static void mv_tiled(df_card *c, stage_t s, cu_ptr jobs, cu_ptr pp) {
     int nct = (c->nb + 31) / 32, k = s.jm <= 1 ? 0 : s.jm == 2 ? 1 : s.jm == 4 ? 2 : 3;
     void *a[] = {&jobs, &s.n, &pp, &c->nb, &c->slab};
     DIAG(c->tag = s.tag);
-    fire(c, c->f_mvt[k], (size_t)(k == 1 || k == 2 ? s.rtiles2 : s.rtiles) * (size_t)nct * 128, 128, a);
+    static int opt_mvc = -1;
+    if (opt_mvc < 0) { const char *e = getenv("DF_MVC"); opt_mvc = e && *e ? atoi(e) : 1; }   /* 0: tiles for small passes too */
+    if (c->nb <= 4 && opt_mvc) fire(c, c->f_mvc[c->nb > 2], (size_t)s.rows * 32, 64, a);
+    else fire(c, c->f_mvt[k], (size_t)(k == 1 || k == 2 ? s.rtiles2 : s.rtiles) * (size_t)nct * 128, 128, a);
     if (s.riders) { void *f[] = {&jobs, &s.n, &pp}; kick_f(c, s.atiles, f); }
 }
 

@@ -3032,6 +3032,45 @@ DEF_K_MVT(k_mvt2, 2, 2)
 DEF_K_MVT(k_mvt4, 4, 2)
 DEF_K_MVT(k_mvt8, 8, 1)
 
+/* A pass of at most 4 positions (an MTP verify): a simdgroup per row of the stage reads the row once
+   for every slot, in place of 32-column tiles that are nearly empty. Each output folds as mv_row does
+   (lane k mod 32's chain, wsum), so it equals the tile's and the step's. Same jobs as mvt_body. */
+template<int NC>
+static inline void mvc_body(device const df_job *jobs, int njobs, device const int *pp, int nslot, u64 slab, int t) {
+    const int w = t >> 5, s = t & 31;
+    int j = 0;
+    while (j < njobs && w >= jobs[j].row0 + jobs[j].n_out) j++;
+    if (j == njobs) return;
+    device const df_job *b = jobs + j;
+    if (!CODED(b->type) || b->pick || !b->xq) return;
+    const int ra = w - b->row0, ty = b->type, sw = b->post == DF_POST_SWIGLU, nt = b->n_in / 32, jl = s & 7;
+    device const u8 *wa = CU8(b->w) + (u64)ra * (u64)b->rb, *va = sw ? CU8(b->w2) + (u64)ra * (u64)b->rb : wa;
+    float acc[2][NC];
+    UNROLL_ALL for (int c = 0; c < NC; c++) acc[0][c] = acc[1][c] = 0.0f;
+    for (int k = s; k < nt; k += 32) {
+        run_t Q, Q2;
+        run_load(ty, wa, (int)b->pl, k, jl, &Q);
+        if (sw) run_load(ty, va, (int)b->pl, k, jl, &Q2);
+        UNROLL_ALL for (int c = 0; c < NC; c++) if (c < nslot) {
+            const xs_t X = x_load(ty, CU8(b->xq + (u64)c * slab), b->n_in, k);
+            acc[0][c] = x_term(ty, &Q, X, acc[0][c]);
+            if (sw) acc[1][c] = x_term(ty, &Q2, X, acc[1][c]);
+        }
+    }
+    UNROLL_ALL for (int c = 0; c < NC; c++) if (c < nslot) {
+        float v = wsum(acc[0][c], s);
+        if (sw) { const float u = wsum(acc[1][c], s); v = silu1(v) * u; }
+        if (s == 0) (void)mv_put(AT_I(device const df_job *, (u64)b, c), ra, *AT_I(device const int *, (u64)pp, c), v);
+    }
+}
+#define DEF_K_MVC(name, NC) \
+kernel void name(constant u64 &jobs [[buffer(0)]], constant int &njobs [[buffer(1)]], constant u64 &pp [[buffer(2)]], \
+                 constant int &nslot [[buffer(3)]], constant u64 &slab [[buffer(4)]], uint gid [[thread_position_in_grid]]) { \
+    mvc_body<NC>(reinterpret_cast<device const df_job *>(jobs), njobs, CI(pp), nslot, slab, (int)gid); \
+}
+DEF_K_MVC(k_mvc2, 2)
+DEF_K_MVC(k_mvc4, 4)
+
 /* A pass's hyper-connection mix after the tiled up product: pr[st E + i] holds aux * sigmoid(row . lo)
    (mv_put's DF_POST_GATE, the tv of up_mix_body); a thread per (slot, i) sums the streams in order. */
 kernel void k_up_mix_t(constant u64 &g_p [[buffer(0)]], constant int &nslot [[buffer(1)]], constant u64 &slab [[buffer(2)]],
