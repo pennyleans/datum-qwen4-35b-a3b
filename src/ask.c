@@ -2,6 +2,9 @@
  * The only prompt logits we need are the last position's.
  * PROMPT_COUNT 0: many prompts on one loaded model, one prompt a line of stdin; each is answered
  * alone from position 0, and its answer IDs go on one line, written as soon as it ends. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L     /* clock_gettime: a -std=c17 build hides it otherwise */
+#endif
 #include "df_card.h"
 #include <ctype.h>
 #include <errno.h>
@@ -32,7 +35,11 @@ static int number(const char *s) {
 
 static double now(void) {
     struct timespec t;
+#if defined(_WIN32)
     timespec_get(&t, TIME_UTC);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &t);     /* the wall clock jumps when a WSL guest resyncs it with its host */
+#endif
     return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
 }
 
@@ -95,6 +102,9 @@ int main(int argc, char **argv) {
 
     char err[256];
     const char *paths[] = {argv[6], argv[7]};
+#ifdef DF_CUDA
+    df_model_direct(1);
+#endif
     df_model *m = df_model_load(paths, argc - 6, err, sizeof err);
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
     answer a = {m->n_vocab, 0};
@@ -102,8 +112,14 @@ int main(int argc, char **argv) {
     char name[128];
     if (df_card_options(DF_CARD_BLOCK, DF_CARD_WIDE, DF_CARD_DEEP, DF_CARD_F32_DOWN, DF_CARD_PAR, DF_CARD_FUSE) ||
         df_card_last_slots(df_card_prompt_batch(n))) { fprintf(stderr, "refused: invalid card defaults\n"); return 3; }
+#ifdef DF_CUDA
+    df_card_host_release(1);
+#endif
     df_card *c = df_card_new(m, ctx, argv[1], name, (int)sizeof name, NULL);
     int queued = df_card_graph(c, DF_CARD_GRAPH);
+#ifdef DF_CUDA
+    df_model_release_host(m);
+#endif
     float *lg = df_card_logits(c);
     fprintf(stderr, "device %s%s\n", name, queued ? " (queued launches)" : "");
     double start = now();

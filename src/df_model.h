@@ -63,7 +63,18 @@ typedef struct df_ctx df_ctx;
 /* Load from one or more GGUF files (the main file, then the PLE table file). NULL on refusal,
  * with the reason in err. */
 df_model *df_model_load(const char **paths, int n_paths, char *err, int cap);
+/* 1: the load's checks of the edition 3 expert banks read the files past the page cache (df_gguf_read),
+ * so a load leaves none of their pages behind in host memory; for a run whose weights then go to a card
+ * (CUDA) with no CPU pass over them. The n-gram table's check still reads the mapping: the table stays
+ * in host memory, read a row per position. Same checks, same refusals. Before df_model_load. */
+void df_model_direct(int on);
 void df_model_free(df_model *m);
+/* Once a card holds copies of the weights (CUDA): the host pages of the model's files go back to the
+ * system, all but the tables read per token (tok_embd, the n-gram table); a page read later comes
+ * back from its file. Bytes advised. Not for a card that reads the mapping itself (Metal). */
+size_t df_model_release_host(const df_model *m);
+/* The same for the whole pages inside [p, p + bytes) only: the bytes of a tensor the card now holds. */
+size_t df_model_release_span(const df_model *m, const uint8_t *p, size_t bytes);
 
 /* A context holds the caches for n_ctx positions. threads <= 1 runs single-threaded; the result
  * does not depend on the thread count. */
