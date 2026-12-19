@@ -964,6 +964,13 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         (void)sn; (void)ptx_sha;
         DIAG(if (ptx_sha) df_sha256(src, sn, ptx_sha));
         open_driver(name, cap);
+#ifndef DF_INFERENCE
+        if (getenv("DF_TTX")) {   /* a measurement only (wrong values): DF_TTX bits for the tiles, 1 no products, 2 no device reads in staging */
+            char *s2 = (char *)xalloc(sn + 64, 1);
+            snprintf(s2, sn + 64, "#define DF_TTX %d\n%s", atoi(getenv("DF_TTX")), src);
+            free(src); src = s2;
+        }
+#endif
         fwd_mod = load_metal_library(src);
         free(src);
 
