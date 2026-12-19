@@ -17,6 +17,9 @@
 #include <math.h>
 #include <stddef.h>
 #include <time.h>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 static unsigned BXF = 64;   /* threads per block of the large products: a multiple of 32, so warps are whole */
 static unsigned BXW = 256;  /* threads per block of the other launches */
@@ -337,8 +340,9 @@ static struct { const df_tensor *t; cu_ptr p; int pl; } seen[2048];  /* a tensor
 static int n_seen;
 
 /* Edition 3 routed banks when the load left their check to the card (df_model_direct(2)): the file
-   read past the page cache a span at a time into two page-locked buffers, each span checked (L-8b) on
-   all cores, then queued to the card while the next span is read. Same bytes on the card as put(). */
+   read past the page cache a span at a time into two page-locked buffers: while one span is checked
+   (L-8b) on all cores and queued to the card, a reader thread fills the other buffer with the next span.
+   Same bytes on the card as put(). */
 #define UP_SPAN ((size_t)64 << 20)
 static struct { uint8_t *p[2]; size_t cap; int pinned; } bankbuf;
 static void bankbuf_free(void) {
@@ -346,10 +350,23 @@ static void bankbuf_free(void) {
     bankbuf.cap = 0; bankbuf.pinned = 0;
 }
 static void refuse_bank(const char *msg) { fprintf(stderr, "df_card: refused: %s\n", msg); exit(3); }
+typedef struct { const df_gguf *g; const uint8_t *src; size_t n; int k; const uint8_t *q; } span_rd;
+static void *span_read(void *a) {              /* touches only its own buffer: no card calls here */
+    span_rd *r = (span_rd *)a;
+    size_t cap = bankbuf.cap;
+    r->q = df_gguf_read(r->g, r->src, r->n, &bankbuf.p[r->k], &cap);     /* cap holds: no realloc */
+    if (!r->q) r->q = r->src;                                            /* the mapping: same bytes */
+    return NULL;
+}
 static cu_ptr bank_up(df_card *c, const df_tensor *t) {
     int el, bb = df_type_block(t->type, &el);
-    const size_t nb = t->bytes / (size_t)bb, step = UP_SPAN / (size_t)bb;
+    size_t span = UP_SPAN;
+#ifdef DF_EMU
+    if (getenv("DF_EMU_SPAN")) span = (size_t)strtoull(getenv("DF_EMU_SPAN"), NULL, 10);    /* many spans from a tiny file */
+#endif
+    const size_t nb = t->bytes / (size_t)bb, step = span / (size_t)bb ? span / (size_t)bb : 1;
     char msg[192];
+    if (bankbuf.cap && bankbuf.cap < step * (size_t)bb + 8192) bankbuf_free();
     if (!bankbuf.cap) {      /* a span plus the 4096-byte rounding df_gguf_read adds at either end */
         bankbuf.cap = step * (size_t)bb + 8192;
         bankbuf.pinned = 1;
@@ -369,16 +386,30 @@ static cu_ptr bank_up(df_card *c, const df_tensor *t) {
     }
     cu_ptr d = dev_alloc(t->bytes ? t->bytes : 1);
     DIAG(c->bytes += t->bytes);
+    span_rd rd[2];
+    rd[0] = (span_rd){ c->m->g, t->data, (nb < step ? nb : step) * (size_t)bb, 0, NULL };
+    if (nb) span_read(&rd[0]);
     int k = 0;
     for (size_t b0 = 0; b0 < nb; b0 += step, k ^= 1) {
-        const size_t kb = nb - b0 < step ? nb - b0 : step, n = kb * (size_t)bb;
-        size_t cap = bankbuf.cap;
-        const uint8_t *src = t->data + b0 * (size_t)bb;
-        const uint8_t *q = df_gguf_read(c->m->g, src, n, &bankbuf.p[k], &cap);    /* cap holds: no realloc */
-        if (!q) q = src;                                                      /* the mapping: same bytes */
-        if (df_model_gt_check(t, q, b0, kb, msg, (int)sizeof msg)) refuse_bank(msg);
-        wait_all();                     /* the last span's copy (the other buffer) is done: the next read may refill it */
-        htod_queue(d + b0 * (size_t)bb, q, n);
+        const size_t kb = nb - b0 < step ? nb - b0 : step, b1 = b0 + step;
+        const int more = b1 < nb;
+        int ahead = 0;
+#ifndef _WIN32
+        pthread_t th;
+#endif
+        if (more) {
+            wait_all();                 /* the copy out of the other buffer is done: the next span may fill it */
+            rd[k ^ 1] = (span_rd){ c->m->g, t->data + b1 * (size_t)bb, (nb - b1 < step ? nb - b1 : step) * (size_t)bb, k ^ 1, NULL };
+#ifndef _WIN32
+            ahead = !pthread_create(&th, NULL, span_read, &rd[k ^ 1]);
+#endif
+        }
+        if (df_model_gt_check(t, rd[k].q, b0, kb, msg, (int)sizeof msg)) refuse_bank(msg);
+        htod_queue(d + b0 * (size_t)bb, rd[k].q, kb * (size_t)bb);
+#ifndef _WIN32
+        if (ahead) pthread_join(th, NULL);
+#endif
+        if (more && !ahead) span_read(&rd[k ^ 1]);
     }
     wait_all();
     drop(c, t->data, t->bytes);
