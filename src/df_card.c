@@ -155,7 +155,7 @@ struct df_card {
     const char *tag;
     void *f_nop;
     cu_ptr nop_arg;
-    const char *nop_only;   /* dry 2: only the kernels named here (DF_NOP, a comma list) run empty */
+    const char *nop_only;   /* dry 2: only the kernels named here (DF_NOP, a comma list) run empty, in recorded steps only */
     uint8_t sha80[32];          /* SHA-256 of the tensor-core PTX */
 #endif
     int graph, gmode;           /* this step: 0 launches queued, 1 recorded into a graph, 2 replayed from one */
@@ -954,7 +954,7 @@ static void fire(df_card *c, void *fn, size_t threads, unsigned bx, void **p) {
     const char *tag = c->tag;
     void *np[] = {&c->nop_arg};
     void *real = fn;
-    if (c->dry == 1 || (c->dry == 2 && nop_named(c, fn))) { fn = c->f_nop; p = np; }
+    if (c->dry == 1 || (c->dry == 2 && c->gmode == 1 && nop_named(c, fn))) { fn = c->f_nop; p = np; }
 #endif
     c->tag = NULL;
 #endif
