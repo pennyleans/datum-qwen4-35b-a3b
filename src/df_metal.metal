@@ -2703,7 +2703,7 @@ static inline half tt_hbyte(threadgroup const uchar4 *v, int e) { return (half)(
 #ifndef DF_TTX
 #define DF_TTX 0   /* the host defines it only for a measurement: 1 no products, 2 no device reads in staging,
                            4 no per-stripe fold (scales, fma), 8 operand loads without the MMA (binary16 staging only);
-                           exact variants (same digests): 16 lean fold (a thread's column scales read once a stripe as
+                           exact variants on trial (same digests): 16 lean fold (a thread's column scales read once a stripe as
                            16-byte pairs, no + 0.0f), 32 A operand pairs read as one 16-bit word */
 #endif
 template<int JM, bool SPLIT, int NM>
