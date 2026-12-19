@@ -1,4 +1,7 @@
 /* df_gen.h: one answer. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L     /* clock_gettime: a -std=c17 build hides it otherwise */
+#endif
 #include "df_gen.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,7 +10,11 @@
 
 double df_now(void) {
     struct timespec t;
+#if defined(_WIN32)
     timespec_get(&t, TIME_UTC);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &t);     /* the wall clock jumps when a WSL guest resyncs it with its host */
+#endif
     return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
 }
 
