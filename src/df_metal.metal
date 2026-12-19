@@ -2713,24 +2713,12 @@ static inline thread half2 &tt_elh(thread simdgroup_half8x8 &m) { return reinter
 /* SPLIT: two accumulators a stripe (sa on its first 16 terms, sb on the last 16), Q6_K only. Every
    other coded type has sa == sb, so one accumulator d over all 32 terms gives sa * d, the same integer
    (|sa * d| < 2^24) and so the same float as sa * da + sb * db. */
+/* One staging round of chain ch: stripes j0 .. j0 + Jr - 1 of it, staged and folded into p in increasing
+   stripe order. A round of TT_SR(JM) == JM stripes is the whole chain (called once, as before sub-rounds). */
 template<int JM, bool SPLIT, int NM>
-static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
-                             int ty, int n, int pl, int ncf, int t, thread float *out) {
-    const int nt = n >> 5, sg = t >> 5, s = t & 31, r = 8 * sg;
-    const tt_place q = tt_at(s);
-    const int kmin = ty == 12 || ty == 13;
-    float l1[NM * 8], l2[NM * 8], l4[NM * 8], l8[NM * 8], l16[NM * 8];
-    LOOP1 for (int i1 = 0; i1 < 2; i1++) {
-    LOOP1 for (int i2 = 0; i2 < 4; i2 += 2) {
-    LOOP1 for (int i4 = 0; i4 < 8; i4 += 4) {
-    LOOP1 for (int outer = 0; outer < 2; outer++) {
-    LOOP1 for (int inner = 0; inner < 2; inner++) {
-        const int ch = i1 + i2 + i4 + 8 * outer + 16 * inner;
-        const int J = ch < nt ? (nt - 1 - ch) / 32 + 1 : 0;
-        float p[NM * 8];
-        UNROLL_ALL for (int e = 0; e < NM * 8; e++) p[e] = 0.0f;
-        for (int j0 = 0; j0 < J; j0 += TT_SR(JM)) {
-            const int Jr = J - j0 < TT_SR(JM) ? J - j0 : TT_SR(JM);
+static inline void tt_round(threadgroup tt_share<JM, NM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
+                            int ty, int n, int nt, int pl, int ncf, int t, int r, tt_place q, int kmin, int ch, int j0,
+                            int Jr, thread float *p) {
             if (!(DF_TTX & 256)) threadgroup_barrier(mem_flags::mem_threadgroup);
             /* one loop over the row runs, then the column runs: the threads split the whole round (a pass of
                one stripe would leave half of them idle if rows and columns went one after the other) */
@@ -2871,7 +2859,26 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                     }
                 }
             }
-        }
+}
+template<int JM, bool SPLIT, int NM>
+static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
+                             int ty, int n, int pl, int ncf, int t, thread float *out) {
+    const int nt = n >> 5, sg = t >> 5, s = t & 31, r = 8 * sg;
+    const tt_place q = tt_at(s);
+    const int kmin = ty == 12 || ty == 13;
+    float l1[NM * 8], l2[NM * 8], l4[NM * 8], l8[NM * 8], l16[NM * 8];
+    LOOP1 for (int i1 = 0; i1 < 2; i1++) {
+    LOOP1 for (int i2 = 0; i2 < 4; i2 += 2) {
+    LOOP1 for (int i4 = 0; i4 < 8; i4 += 4) {
+    LOOP1 for (int outer = 0; outer < 2; outer++) {
+    LOOP1 for (int inner = 0; inner < 2; inner++) {
+        const int ch = i1 + i2 + i4 + 8 * outer + 16 * inner;
+        const int J = ch < nt ? (nt - 1 - ch) / 32 + 1 : 0;
+        float p[NM * 8];
+        UNROLL_ALL for (int e = 0; e < NM * 8; e++) p[e] = 0.0f;
+        if (TT_SR(JM) == JM) { if (J) tt_round<JM, SPLIT, NM>(sh, wrow, xcol, ty, n, nt, pl, ncf, t, r, q, kmin, ch, 0, J, p); }
+        else for (int j0 = 0; j0 < J; j0 += TT_SR(JM))
+            tt_round<JM, SPLIT, NM>(sh, wrow, xcol, ty, n, nt, pl, ncf, t, r, q, kmin, ch, j0, J - j0 < TT_SR(JM) ? J - j0 : TT_SR(JM), p);
         UNROLL_ALL for (int e = 0; e < NM * 8; e++) l16[e] = inner ? l16[e] + p[e] : p[e];
     }
         UNROLL_ALL for (int e = 0; e < NM * 8; e++) l8[e] = outer ? l8[e] + l16[e] : l16[e];
