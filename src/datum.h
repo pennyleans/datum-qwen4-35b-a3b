@@ -20,6 +20,7 @@ typedef struct {
     const char *host; int port;         /* serve */
     const char *receipts;               /* serve: a directory for one receipt per answer, or NULL */
     int stash_mb;                       /* serve: host memory for conversations set aside (multi-chat cache) */
+    const char *store; int store_mb;    /* serve, feed: a directory for conversations set aside on disk, and its bound */
     int think_inline;                   /* serve: reasoning inside the content as <think>...</think> (else reasoning_content) */
     int cors_all;                       /* serve: any web page may call (else this machine's own pages only) */
     const char *api_key;                /* serve: a key every request must carry, or NULL */

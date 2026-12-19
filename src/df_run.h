@@ -44,5 +44,15 @@ void df_run_reset(df_run *r);
  * the context's conversation, that one's latest checkpoint and the caches before it go to the stash; a later
  * prompt that continues it comes back from there with a copy instead of feeding it again. */
 void df_run_stash(df_run *r, size_t bytes);
+/* restored: 0 none, 1 from the stash, 2 from the store. */
 void df_run_stash_stats(const df_run *r, int *n, size_t *bytes, int *restored);
+/* The store: up to bytes of disk in dir (made if missing; 0 or NULL: none) for conversations set aside, one file
+ * each, kept across processes. Whatever the stash takes also goes there, and df_run_park adds the context's own;
+ * a prompt that continues one further than the context and the stash can comes back from its file, read whole
+ * and checked against its state digest first. Over bytes, the files used longest ago go. paths: as
+ * df_run_open took them (the files' fingerprint names the model). Nonzero when dir cannot be used. */
+int df_run_store(df_run *r, const char *dir, size_t bytes, const char **paths, int n_paths);
+void df_run_store_stats(const df_run *r, int *n, size_t *bytes);
+/* Before the model leaves memory: the context's conversation (its latest checkpoint) into the store. */
+void df_run_park(df_run *r);
 #endif

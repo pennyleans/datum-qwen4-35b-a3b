@@ -1,4 +1,6 @@
 /* df_run.h: one model and one context across many requests. */
+#define _DEFAULT_SOURCE 1
+#define _DARWIN_C_SOURCE 1
 #include "df_run.h"
 #if defined(DF_CUDA) || defined(DF_METAL)
 #include "df_card.h"
@@ -6,6 +8,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
+#include <pthread.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#include <utime.h>
 
 struct df_run {
     df_model *m;
@@ -31,6 +39,11 @@ struct df_run {
     struct stash { int32_t *ids, *ps; uint8_t (*key)[32]; int pos; void *host; size_t bytes; unsigned used; } *st;
     int n_st, cap_st, restored;
     size_t st_cap, st_bytes;
+    /* the store: conversations set aside on disk, one file each (df_run_store) */
+    char *dir; uint8_t model[32];
+    struct disk { uint8_t name[32]; int32_t *ids, *ps; uint8_t (*key)[32]; int pos; size_t bytes; time_t used; } *dk;
+    int n_dk, cap_dk;
+    size_t dk_cap, dk_bytes;
 };
 
 #if defined(DF_CUDA) || defined(DF_METAL)
@@ -45,6 +58,7 @@ struct df_run {
 #define B_BIND(r) df_card_bind((r)->c)
 #define B_PICTURE(r, rows, nx, ny) df_card_feed_picture((r)->c, rows, nx, ny, NULL, NULL)
 #define B_HAS_PICTURES 1
+#define B_LAYOUT "card"         /* CUDA and Metal lay the stash out alike */
 #else
 #define B_PREFILL(r, t, n, from, fn, u) df_prefill((r)->c, t, n, from, fn, u)
 #define B_STEP(r, id) df_step((r)->c, id, (r)->lg)
@@ -57,6 +71,7 @@ struct df_run {
 #define B_BIND(r) ((void)(r))
 #define B_PICTURE(r, rows, nx, ny) df_feed_picture((r)->c, rows, nx, ny, NULL, NULL)
 #define B_HAS_PICTURES 1
+#define B_LAYOUT "cpu"
 #endif
 
 df_run *df_run_open(const char *target, const char **paths, int n_paths, int n_ctx, int n_keep, char *err, int cap) {
@@ -113,8 +128,11 @@ df_run *df_run_open(const char *target, const char **paths, int n_paths, int n_c
     return r;
 }
 
+static void disk_forget(df_run *r);
 void df_run_close(df_run *r) {
     if (!r) return;
+    if (r->c) df_run_park(r);
+    disk_forget(r);
 #if defined(DF_CUDA) || defined(DF_METAL)
     if (r->c) df_card_free(r->c);
 #else
@@ -209,22 +227,24 @@ static void drop(df_run *r, int i) {
     r->st_bytes -= r->st[i].bytes;
     r->st[i] = r->st[--r->n_st];
 }
-/* Set the context's conversation aside before a prompt that shares only same of its ids writes over it:
-   its latest checkpoint and the caches before it, when that checkpoint lies well past same. */
-static void stash_live(df_run *r, int same) {
+/* The latest checkpoint, when it lies at least STASH_MIN past same: its slot, else -1. */
+static int latest(const df_run *r, int same) {
     int k = -1;
     for (int i = 0; i < r->n_keep; i++) if (r->ck_pos[i] > 0 && (k < 0 || r->ck_pos[i] > r->ck_pos[k])) k = i;
-    if (k < 0 || r->ck_pos[k] < same + STASH_MIN) return;
+    return k >= 0 && r->ck_pos[k] >= same + STASH_MIN ? k : -1;
+}
+/* Checkpoint k and the caches before it into the stash; the state bytes it holds, or NULL. */
+static const void *stash_mem(df_run *r, int k) {
     int pos = r->ck_pos[k];
     for (int i = 0; i < r->n_st; i++) {
         struct stash *e = &r->st[i];
         cells ec = {e->ids, e->ps, (const uint8_t (*)[32])e->key, e->pos};
         int l = lcp(ec, live(r, pos));
-        if (l == pos) { e->used = ++r->tick; return; }             /* held already, or a longer one */
+        if (l == pos) { e->used = ++r->tick; return NULL; }        /* held already, or a longer one */
         if (l == e->pos) { drop(r, i); i--; }                       /* this one goes further */
     }
     size_t bytes = B_STASH_BYTES(r, pos) + (size_t)pos * (2 * sizeof(int32_t) + 32);
-    if (bytes > r->st_cap) return;
+    if (bytes > r->st_cap) return NULL;
     while (r->n_st && r->st_bytes + bytes > r->st_cap) {             /* the one used longest ago goes */
         int o = 0;
         for (int i = 1; i < r->n_st; i++) if (r->st[i].used < r->st[o].used) o = i;
@@ -233,21 +253,47 @@ static void stash_live(df_run *r, int same) {
     if (r->n_st == r->cap_st) {
         int cap = r->cap_st ? 2 * r->cap_st : 8;
         struct stash *v = (struct stash *)realloc(r->st, (size_t)cap * sizeof *v);
-        if (!v) return;
+        if (!v) return NULL;
         r->st = v; r->cap_st = cap;
     }
     struct stash e = {(int32_t *)malloc((size_t)pos * sizeof(int32_t)), (int32_t *)malloc((size_t)pos * sizeof(int32_t)),
                       (uint8_t (*)[32])malloc((size_t)pos * 32), pos, malloc(bytes - (size_t)pos * (2 * sizeof(int32_t) + 32)), bytes, ++r->tick};
-    if (!e.ids || !e.ps || !e.key || !e.host || B_STASH_OUT(r, k, e.host)) { free(e.ids); free(e.ps); free(e.key); free(e.host); return; }
+    if (!e.ids || !e.ps || !e.key || !e.host || B_STASH_OUT(r, k, e.host)) { free(e.ids); free(e.ps); free(e.key); free(e.host); return NULL; }
     memcpy(e.ids, r->ids, (size_t)pos * sizeof(int32_t));
     memcpy(e.ps, r->ps, (size_t)pos * sizeof(int32_t));
     memcpy(e.key, r->key, (size_t)pos * 32);
     r->st[r->n_st++] = e;
     r->st_bytes += bytes;
+    return e.host;
 }
-/* A conversation set aside that this prompt continues further than the context can: back on the card. */
+static void disk_put(df_run *r, int k, const void *host);
+/* Set the context's conversation aside before a prompt that shares only same of its ids writes over it:
+   its latest checkpoint and the caches before it, when that checkpoint lies well past same; in the stash,
+   and on disk when there is a store. */
+static void stash_live(df_run *r, int same) {
+    int k = latest(r, same);
+    if (k < 0) return;
+    const void *host = stash_mem(r, k);
+    if (r->dir) disk_put(r, k, host);
+}
+/* Make the context hold e, a conversation set aside, from its state bytes in host. Nonzero: it holds nothing. */
+static int take(df_run *r, cells e, const void *host, int *same) {
+    int from = lcp(live(r, r->pos), e);
+    if (B_STASH_IN(r, host, e.ids, from, e.n)) { B_RESET(r); r->pos = 0; *same = 0; for (int i = 0; i < r->n_keep; i++) r->ck_pos[i] = -1; return 1; }
+    memcpy(r->ids + from, e.ids + from, (size_t)(e.n - from) * sizeof(int32_t));
+    memcpy(r->ps + from, e.ps + from, (size_t)(e.n - from) * sizeof(int32_t));
+    memcpy(r->key + from, e.key + from, (size_t)(e.n - from) * 32);
+    r->pos = e.n;
+    for (int i = 0; i < r->n_keep; i++) if (r->ck_pos[i] > from) r->ck_pos[i] = -1;     /* the other conversation's */
+    save(r, r->pos);
+    *same = e.n;
+    return 0;
+}
+static void *disk_get(df_run *r, int i);
+/* The conversation set aside, in the stash or on disk, that this prompt continues furthest past what the
+   context can reach: back in the context (the stash's first on a tie: a copy, not a read). */
 static void restore(df_run *r, const int32_t *ids, int n, int *same) {
-    int reach = *same >= r->pos ? r->pos : 0, use = *same < n ? *same : n - 1, b = -1;
+    int reach = *same >= r->pos ? r->pos : 0, use = *same < n ? *same : n - 1, b = -1, d = -1;
     if (*same < r->pos)
         for (int i = 0; i < r->n_keep; i++) if (r->ck_pos[i] > reach && r->ck_pos[i] <= use) reach = r->ck_pos[i];
     for (int i = 0; i < r->n_st; i++) {
@@ -255,20 +301,290 @@ static void restore(df_run *r, const int32_t *ids, int n, int *same) {
         cells ec = {e->ids, e->ps, (const uint8_t (*)[32])e->key, e->pos};
         if (e->pos <= n - 1 && e->pos > reach + 16 && (b < 0 || e->pos > r->st[b].pos) && lcp(ec, prompt(r, ids, n)) == e->pos) b = i;
     }
+    int got = b >= 0 ? r->st[b].pos : reach + 16;
+    for (int i = 0; i < r->n_dk; i++) {
+        const struct disk *e = &r->dk[i];
+        cells ec = {e->ids, e->ps, (const uint8_t (*)[32])e->key, e->pos};
+        if (e->pos <= n - 1 && e->pos > got && (d < 0 || e->pos > r->dk[d].pos) && lcp(ec, prompt(r, ids, n)) == e->pos) d = i;
+    }
+    void *h = d >= 0 ? disk_get(r, d) : NULL;     /* read and checked by its digest, else gone from the index */
+    if (h) {
+        const struct disk *e = &r->dk[d];
+        cells ec = {e->ids, e->ps, (const uint8_t (*)[32])e->key, e->pos};
+        if (!take(r, ec, h, same)) r->restored = 2;
+        free(h);
+        return;
+    }
     if (b < 0) return;
     struct stash *e = &r->st[b];
     cells ec = {e->ids, e->ps, (const uint8_t (*)[32])e->key, e->pos};
-    int from = lcp(live(r, r->pos), ec);
-    if (B_STASH_IN(r, e->host, e->ids, from, e->pos)) { B_RESET(r); r->pos = 0; *same = 0; for (int i = 0; i < r->n_keep; i++) r->ck_pos[i] = -1; return; }
-    memcpy(r->ids + from, e->ids + from, (size_t)(e->pos - from) * sizeof(int32_t));
-    memcpy(r->ps + from, e->ps + from, (size_t)(e->pos - from) * sizeof(int32_t));
-    memcpy(r->key + from, e->key + from, (size_t)(e->pos - from) * 32);
-    r->pos = e->pos;
-    for (int i = 0; i < r->n_keep; i++) if (r->ck_pos[i] > from) r->ck_pos[i] = -1;     /* the other conversation's */
-    save(r, r->pos);
-    *same = e->pos;
+    if (take(r, ec, e->host, same)) return;
     r->restored = 1;
     drop(r, b);
+}
+
+/* ---- the store: conversations set aside on disk ----
+ * One file a conversation start, named by the hex SHA-256 of the model's fingerprint and its cells. Little
+ * endian, as every target is:
+ *   0 "DATUMST1"  8 u32 version (1)  12 u32 header bytes (160)  16 the layout, 16 bytes ("card" or "cpu")
+ *   32 the model's fingerprint  64 the name  96 the state's digest  128 i32 pos  132 i32 0
+ *   136 u64 state bytes  144 u64 cell bytes  152 u64 0
+ *   160 the cells: ids [pos] i32, picture starts [pos] i32 (-1: text), picture keys [pos][32] (zero for text)
+ *   then the state: the backend's stash bytes for a checkpoint at pos.
+ * The state's digest is the Merkle tree hash (RFC 6962) of the SHA-256 of each MiB of the state; a restore
+ * reads the state and checks it first. The fingerprint: SHA-256 over each model file (in load order) of its
+ * size as u64 and the SHA-256 of its first and of its last MiB, then the layout. */
+
+#define STORE_MAGIC "DATUMST1"
+#define STORE_HEAD 160
+#define STORE_MIB ((size_t)1 << 20)
+
+static size_t cell_bytes(int pos) { return (size_t)pos * (2 * sizeof(int32_t) + 32); }
+static void cells_pack(cells c, uint8_t *b) {
+    memcpy(b, c.ids, (size_t)c.n * sizeof(int32_t));
+    memcpy(b + (size_t)c.n * sizeof(int32_t), c.ps, (size_t)c.n * sizeof(int32_t));
+    uint8_t *k = b + (size_t)c.n * 2 * sizeof(int32_t);
+    for (int t = 0; t < c.n; t++) { if (c.ps[t] >= 0) memcpy(k + 32 * (size_t)t, c.key[t], 32); else memset(k + 32 * (size_t)t, 0, 32); }
+}
+/* SHA-256 of the fingerprint and the packed cells b (bytes of them): the file's name. */
+static void cells_name(const df_run *r, const uint8_t *b, size_t bytes, uint8_t out[32]) {
+    uint8_t *v = (uint8_t *)malloc(32 + bytes);
+    if (!v) { memset(out, 0, 32); return; }
+    memcpy(v, r->model, 32); memcpy(v + 32, b, bytes);
+    df_sha256(v, 32 + bytes, out);
+    free(v);
+}
+
+typedef struct { const uint8_t *p; size_t n, i0, i1; uint8_t *out; } hjob;
+static void *hash_mibs(void *a) {
+    hjob *j = (hjob *)a;
+    for (size_t i = j->i0; i < j->i1; i++) {
+        size_t o = i * STORE_MIB;
+        df_sha256(j->p + o, j->n - o < STORE_MIB ? j->n - o : STORE_MIB, j->out + 32 * i);
+    }
+    return NULL;
+}
+/* The state's digest, its MiBs hashed on all cores. Nonzero: no memory. */
+static int state_digest(const void *p, size_t n, uint8_t out[32]) {
+    size_t nc = (n + STORE_MIB - 1) / STORE_MIB;
+    uint8_t *leaves = (uint8_t *)malloc(32 * (nc ? nc : 1));
+    if (!leaves) return 1;
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    int nt = cpus < 1 ? 1 : cpus > 16 ? 16 : (int)cpus;
+    if ((size_t)nt > nc) nt = nc ? (int)nc : 1;
+    pthread_t th[16]; hjob j[16]; int up[16] = {0};
+    for (int t = 0; t < nt; t++) {
+        j[t] = (hjob){(const uint8_t *)p, n, nc * (size_t)t / (size_t)nt, nc * (size_t)(t + 1) / (size_t)nt, leaves};
+        if (t) up[t] = !pthread_create(&th[t], NULL, hash_mibs, &j[t]);
+    }
+    hash_mibs(&j[0]);
+    for (int t = 1; t < nt; t++) { if (up[t]) pthread_join(th[t], NULL); else hash_mibs(&j[t]); }
+    df_merkle_root(leaves, nc, out);
+    free(leaves);
+    return 0;
+}
+static int fingerprint(const char **paths, int n, uint8_t out[32]) {
+    uint8_t *v = (uint8_t *)calloc((size_t)n * 72 + 16, 1), *buf = (uint8_t *)malloc(STORE_MIB);
+    int bad = !v || !buf;
+    for (int i = 0; i < n && !bad; i++) {
+        FILE *f = fopen(paths[i], "rb");
+        struct stat st;
+        if (!f || fstat(fileno(f), &st)) { if (f) fclose(f); bad = 1; break; }
+        uint64_t size = (uint64_t)st.st_size;
+        size_t m = size < STORE_MIB ? (size_t)size : STORE_MIB;
+        memcpy(v + 72 * (size_t)i, &size, 8);
+        bad = fread(buf, 1, m, f) != m;
+        if (!bad) df_sha256(buf, m, v + 72 * (size_t)i + 8);
+        bad = bad || fseeko(f, (off_t)(size - m), SEEK_SET) || fread(buf, 1, m, f) != m;
+        if (!bad) df_sha256(buf, m, v + 72 * (size_t)i + 40);
+        fclose(f);
+    }
+    if (!bad) { memcpy(v + (size_t)n * 72, B_LAYOUT, strlen(B_LAYOUT)); df_sha256(v, (size_t)n * 72 + 16, out); }
+    free(v); free(buf);
+    return bad;
+}
+static void disk_path(const df_run *r, const uint8_t name[32], char *p, size_t cap) {
+    char hx[65];
+    df_hex(name, 32, hx);
+    snprintf(p, cap, "%s/%s.dst", r->dir, hx);
+}
+static void disk_drop(df_run *r, int i, int unlink_it) {
+    struct disk *e = &r->dk[i];
+    if (unlink_it) { char p[4200]; disk_path(r, e->name, p, sizeof p); remove(p); }
+    free(e->ids); free(e->ps); free(e->key);
+    r->dk_bytes -= e->bytes;
+    r->dk[i] = r->dk[--r->n_dk];
+}
+static void disk_forget(df_run *r) {
+    while (r->n_dk) disk_drop(r, r->n_dk - 1, 0);
+    free(r->dk); free(r->dir);
+    r->dk = NULL; r->dir = NULL; r->cap_dk = 0;
+}
+static int disk_add(df_run *r, const struct disk *e) {
+    if (r->n_dk == r->cap_dk) {
+        int cap = r->cap_dk ? 2 * r->cap_dk : 16;
+        struct disk *v = (struct disk *)realloc(r->dk, (size_t)cap * sizeof *v);
+        if (!v) return 1;
+        r->dk = v; r->cap_dk = cap;
+    }
+    r->dk[r->n_dk++] = *e;
+    r->dk_bytes += e->bytes;
+    return 0;
+}
+/* Room for bytes more: the files used longest ago go. */
+static void disk_room(df_run *r, size_t bytes) {
+    while (r->n_dk && r->dk_bytes + bytes > r->dk_cap) {
+        int o = 0;
+        for (int i = 1; i < r->n_dk; i++) if (r->dk[i].used < r->dk[o].used) o = i;
+        disk_drop(r, o, 1);
+    }
+}
+static uint32_t u32_at(const uint8_t *h, int o) { uint32_t v; memcpy(&v, h + o, 4); return v; }
+static uint64_t u64_at(const uint8_t *h, int o) { uint64_t v; memcpy(&v, h + o, 8); return v; }
+/* The header and cells of an open file into e (its arrays allocated), and its state's digest and bytes.
+   1: not this model's or layout's (left alone); 2: this model's but wrong (to go); 3: no memory. */
+static int disk_head(const df_run *r, FILE *f, struct disk *e, uint8_t state[32], size_t *state_bytes) {
+    uint8_t h[STORE_HEAD], nm[32];
+    char lay[16] = {0};
+    memcpy(lay, B_LAYOUT, strlen(B_LAYOUT));
+    if (fread(h, 1, STORE_HEAD, f) != STORE_HEAD || memcmp(h, STORE_MAGIC, 8) || u32_at(h, 8) != 1 || u32_at(h, 12) != STORE_HEAD ||
+        memcmp(h + 16, lay, 16) || memcmp(h + 32, r->model, 32)) return 1;
+    int32_t pos; memcpy(&pos, h + 128, 4);
+    if (pos < 1 || pos > r->n_ctx || u64_at(h, 136) != B_STASH_BYTES(r, pos) || u64_at(h, 144) != cell_bytes(pos)) return 2;
+    size_t cb = cell_bytes(pos);
+    uint8_t *b = (uint8_t *)malloc(cb);
+    e->ids = (int32_t *)malloc((size_t)pos * sizeof(int32_t)); e->ps = (int32_t *)malloc((size_t)pos * sizeof(int32_t));
+    e->key = (uint8_t (*)[32])malloc((size_t)pos * 32);
+    int bad = !b || !e->ids || !e->ps || !e->key ? 3 : fread(b, 1, cb, f) != cb ? 2 : 0;
+    if (!bad) {
+        cells_name(r, b, cb, nm);
+        memcpy(e->ids, b, (size_t)pos * sizeof(int32_t));
+        memcpy(e->ps, b + (size_t)pos * sizeof(int32_t), (size_t)pos * sizeof(int32_t));
+        memcpy(e->key, b + (size_t)pos * 2 * sizeof(int32_t), (size_t)pos * 32);
+        if (memcmp(nm, h + 64, 32)) bad = 2;
+        for (int t = 0; t < pos && !bad; t++)
+            if (e->ps[t] < -1 || e->ps[t] > t || (e->ps[t] >= 0 && e->ids[t] != (int32_t)r->m->ple_img)) bad = 2;
+    }
+    free(b);
+    if (bad) { free(e->ids); free(e->ps); free(e->key); return bad; }
+    memcpy(e->name, h + 64, 32); memcpy(state, h + 96, 32);
+    e->pos = pos; e->bytes = STORE_HEAD + cb + (size_t)u64_at(h, 136);
+    *state_bytes = (size_t)u64_at(h, 136);
+    return 0;
+}
+/* File i's state, read and checked by its digest (the caller frees it), or NULL: then the file is gone from
+   the index, and from the disk when its bytes are wrong. */
+static void *disk_get(df_run *r, int i) {
+    char p[4200];
+    disk_path(r, r->dk[i].name, p, sizeof p);
+    FILE *f = fopen(p, "rb");
+    if (!f) { disk_drop(r, i, 0); return NULL; }
+    struct disk e; uint8_t want[32], got[32]; size_t sb = 0;
+    int bad = disk_head(r, f, &e, want, &sb);
+    void *h = NULL;
+    if (!bad) {
+        free(e.ids); free(e.ps); free(e.key);
+        bad = e.pos != r->dk[i].pos || memcmp(e.name, r->dk[i].name, 32) ? 2 : !(h = malloc(sb)) ? 3 : fread(h, 1, sb, f) != sb ? 2 : 0;
+        if (!bad) bad = state_digest(h, sb, got) ? 3 : memcmp(got, want, 32) ? 2 : 0;
+    }
+    fclose(f);
+    if (bad) {
+        fprintf(stderr, "datum: the stored start %s was not restored (%s)\n", p, bad == 3 ? "no memory" : "its bytes do not match its digest");
+        free(h); disk_drop(r, i, bad == 2);
+        return NULL;
+    }
+    utime(p, NULL);
+    r->dk[i].used = time(NULL);
+    return h;
+}
+/* Checkpoint k and the caches before it on disk (from host when the stash holds those bytes already). */
+static void disk_put(df_run *r, int k, const void *host) {
+    int pos = r->ck_pos[k];
+    cells lc = live(r, pos);
+    for (int i = 0; i < r->n_dk; i++) {
+        struct disk *e = &r->dk[i];
+        cells ec = {e->ids, e->ps, (const uint8_t (*)[32])e->key, e->pos};
+        int l = lcp(ec, lc);
+        if (l == pos) {                                              /* held already, or a longer one */
+            char p[4200]; disk_path(r, e->name, p, sizeof p);
+            utime(p, NULL); e->used = time(NULL);
+            return;
+        }
+        if (l == e->pos) { disk_drop(r, i, 1); i--; }                /* this one goes further */
+    }
+    size_t sb = B_STASH_BYTES(r, pos), cb = cell_bytes(pos), fb = STORE_HEAD + cb + sb;
+    if (fb > r->dk_cap) return;
+    disk_room(r, fb);
+    void *own = NULL;
+    uint8_t *b = (uint8_t *)malloc(cb);
+    struct disk e = {{0}, (int32_t *)malloc((size_t)pos * sizeof(int32_t)), (int32_t *)malloc((size_t)pos * sizeof(int32_t)),
+                     (uint8_t (*)[32])malloc((size_t)pos * 32), pos, fb, time(NULL)};
+    if (!host && (own = malloc(sb)) && !B_STASH_OUT(r, k, own)) host = own;
+    uint8_t h[STORE_HEAD] = {0}, state[32];
+    int ok = b && e.ids && e.ps && e.key && host && !state_digest(host, sb, state);
+    char p[4200], tmp[4300];
+    if (ok) {
+        cells_pack(lc, b);
+        cells_name(r, b, cb, e.name);
+        memcpy(e.ids, b, (size_t)pos * sizeof(int32_t));
+        memcpy(e.ps, b + (size_t)pos * sizeof(int32_t), (size_t)pos * sizeof(int32_t));
+        memcpy(e.key, b + (size_t)pos * 2 * sizeof(int32_t), (size_t)pos * 32);
+        uint32_t ver = 1, hb = STORE_HEAD; int32_t ip = pos; uint64_t s8 = sb, c8 = cb;
+        memcpy(h, STORE_MAGIC, 8); memcpy(h + 8, &ver, 4); memcpy(h + 12, &hb, 4); memcpy(h + 16, B_LAYOUT, strlen(B_LAYOUT));
+        memcpy(h + 32, r->model, 32); memcpy(h + 64, e.name, 32); memcpy(h + 96, state, 32);
+        memcpy(h + 128, &ip, 4); memcpy(h + 136, &s8, 8); memcpy(h + 144, &c8, 8);
+        disk_path(r, e.name, p, sizeof p);
+        snprintf(tmp, sizeof tmp, "%s.%ld.part", p, (long)getpid());   /* whole or not at all: renamed when written */
+        FILE *f = fopen(tmp, "wb");
+        ok = f && fwrite(h, 1, STORE_HEAD, f) == STORE_HEAD && fwrite(b, 1, cb, f) == cb && fwrite(host, 1, sb, f) == sb;
+        if (f && fclose(f)) ok = 0;
+        if (!ok || rename(tmp, p)) { remove(tmp); ok = 0; fprintf(stderr, "datum: the store could not write %s\n", p); }
+    }
+    free(b); free(own);
+    if (!ok || disk_add(r, &e)) { free(e.ids); free(e.ps); free(e.key); }
+}
+
+int df_run_store(df_run *r, const char *dir, size_t bytes, const char **paths, int n_paths) {
+    disk_forget(r);
+    if (!dir || !bytes) return 0;
+    mkdir(dir, 0700);
+    DIR *d = opendir(dir);
+    if (!d || fingerprint(paths, n_paths, r->model) || !(r->dir = strdup(dir))) { if (d) closedir(d); return 1; }
+    r->dk_cap = bytes;
+    struct dirent *de;
+    time_t now = time(NULL);
+    while ((de = readdir(d))) {
+        size_t l = strlen(de->d_name);
+        char p[4200];
+        snprintf(p, sizeof p, "%s/%s", dir, de->d_name);
+        struct stat st;
+        if (l > 5 && !strcmp(de->d_name + l - 5, ".part")) {          /* a write cut short an hour ago or more */
+            if (!stat(p, &st) && now - st.st_mtime > 3600) remove(p);
+            continue;
+        }
+        if (l != 68 || strcmp(de->d_name + 64, ".dst")) continue;
+        FILE *f = fopen(p, "rb");
+        if (!f) continue;
+        struct disk e; uint8_t state[32]; size_t sb;
+        int why = disk_head(r, f, &e, state, &sb);
+        struct stat fs;
+        if (!why && (fstat(fileno(f), &fs) || (size_t)fs.st_size != e.bytes)) { free(e.ids); free(e.ps); free(e.key); why = 2; }
+        fclose(f);
+        if (why == 2) remove(p);
+        if (why) continue;
+        e.used = fs.st_mtime;
+        if (disk_add(r, &e)) { free(e.ids); free(e.ps); free(e.key); }
+    }
+    closedir(d);
+    disk_room(r, 0);
+    return 0;
+}
+void df_run_store_stats(const df_run *r, int *n, size_t *bytes) { *n = r->n_dk; *bytes = r->dk_bytes; }
+void df_run_park(df_run *r) {
+    if (!r->dir) return;
+    B_BIND(r);
+    int k = latest(r, 0);
+    if (k >= 0) disk_put(r, k, NULL);
 }
 
 int df_run_feed(df_run *r, const int32_t *ids, int n, const int *marks, int n_marks, int *fed) {
@@ -293,8 +609,8 @@ int df_run_feed_pics(df_run *r, const int32_t *ids, int n, const df_run_pic *pic
     r->pics = pics; r->n_pics = n_pics; r->rows = rows; r->rows_user = user;
     int same = lcp(live(r, r->pos), prompt(r, ids, n));
     r->restored = 0;
-    if (r->st_cap && same < r->pos) stash_live(r, same);
-    if (r->n_st) restore(r, ids, n, &same);
+    if ((r->st_cap || r->dir) && same < r->pos) stash_live(r, same);
+    if (r->n_st || r->n_dk) restore(r, ids, n, &same);
     for (int i = 0; i < r->n_keep; i++) if (r->ck_pos[i] > same) r->ck_pos[i] = -1;    /* past the first difference */
     int use = same < n ? same : n - 1;          /* the last id is fed again for its logits */
     if (use < r->pos) {                         /* back to the latest checkpoint at or before use */
