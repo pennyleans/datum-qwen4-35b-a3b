@@ -59,12 +59,8 @@
  *            N registers and spills the rest (more warps fit a multiprocessor); same bytes out
  * --fuse N   in a step a kernel that writes a vector writes its L-5 codes too, in place of a launch
  *            for them: 1 the mixer's norm, 2 its down product, 4 its up product, 8 the edition 3 turns
- *            (H_64 of the experts' input and of the picked experts' vectors), 16 the experts' input turned
- *            by the mixer's launch (no k_fwht64), 32 the picked experts' vectors turned and the down inputs
- *            coded by the experts' gate and up launch (no k_act64r), 64 the experts picked by the router's
- *            launch (no k_route_group), 128 the GDN norm and its codes by the state rows' launch (no
- *            k_gdn_norm_code), or a sum (15 unless given: the first four; on the 3090 Ti with --par, 15
- *            measured 164 tok/s against 159 for 13; 0 none); same bytes out
+ *            (H_64 of the experts' input and of the picked experts' vectors), or a sum (15 unless given:
+ *            all four; on the 3090 Ti with --par, 15 measured 164 tok/s against 159 for 13; 0 none); same bytes out
  * --par      in a recorded step the launches of one stage (one per weight format) do not
  *            wait for each other (the default; --no-par: they do)
  * --f32-down hold the hyper-connection down weights on the card as the binary32 values the
