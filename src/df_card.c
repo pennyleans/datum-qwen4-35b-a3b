@@ -17,6 +17,9 @@
 #include <math.h>
 #include <stddef.h>
 #include <time.h>
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 
 static unsigned BXF = 64;   /* threads per block of the large products: a multiple of 32, so warps are whole */
 static unsigned BXW = 256;  /* threads per block of the other launches */
@@ -335,6 +338,123 @@ static void place_row(int pl, const uint8_t *in, uint8_t *out) {
 }
 static struct { const df_tensor *t; cu_ptr p; int pl; } seen[2048];  /* a tensor is uploaded once */
 static int n_seen;
+
+/* Edition 3 routed banks when the load left their check to the card (df_model_direct(2)): the file
+   read past the page cache a span at a time into two page-locked buffers: while one span is checked
+   (L-8b) on all cores and queued to the card, a reader thread fills the other buffer with the next span.
+   Same bytes on the card as put(). */
+#define UP_SPAN ((size_t)64 << 20)
+static struct { uint8_t *p[2]; size_t cap; int pinned; } bankbuf;
+static void bankbuf_free(void) {
+    for (int k = 0; k < 2; k++) { if (bankbuf.pinned) pin_free(bankbuf.p[k]); else free(bankbuf.p[k]); bankbuf.p[k] = NULL; }
+    bankbuf.cap = 0; bankbuf.pinned = 0;
+}
+#ifdef DF_INFERENCE
+static double tick(void) { return 0; }
+#else
+static double tick(void) { return now(); }
+#endif
+static struct { double t0, bank, rd, chk, cp; size_t bytes; } upt;    /* where a load goes (m3 prints it) */
+static void refuse_bank(const char *msg) { fprintf(stderr, "df_card: refused: %s\n", msg); exit(3); }
+typedef struct { const df_gguf *g; const uint8_t *src; size_t n; int k; const uint8_t *q; } span_rd;
+static void *span_read(void *a) {              /* touches only its own buffer: no card calls here */
+    span_rd *r = (span_rd *)a;
+    size_t cap = bankbuf.cap;
+    r->q = df_gguf_read(r->g, r->src, r->n, &bankbuf.p[r->k], &cap);     /* cap holds: no realloc */
+    if (!r->q) r->q = r->src;                                            /* the mapping: same bytes */
+    return NULL;
+}
+static cu_ptr bank_up(df_card *c, const df_tensor *t) {
+    int el, bb = df_type_block(t->type, &el);
+    size_t span = UP_SPAN;
+#ifdef DF_EMU
+    if (getenv("DF_EMU_SPAN")) span = (size_t)strtoull(getenv("DF_EMU_SPAN"), NULL, 10);    /* many spans from a tiny file */
+#endif
+    const size_t nb = t->bytes / (size_t)bb, step = span / (size_t)bb ? span / (size_t)bb : 1;
+    char msg[192];
+    if (bankbuf.cap && bankbuf.cap < step * (size_t)bb + 8192) bankbuf_free();
+    if (!bankbuf.cap) {      /* a span plus the 4096-byte rounding df_gguf_read adds at either end */
+        bankbuf.cap = step * (size_t)bb + 8192;
+        bankbuf.pinned = 1;
+        for (int k = 0; k < 2; k++) if (!(bankbuf.p[k] = (uint8_t *)pin_alloc(bankbuf.cap))) bankbuf.pinned = 0;
+        if (!bankbuf.pinned) {
+            for (int k = 0; k < 2; k++) {
+                pin_free(bankbuf.p[k]);
+#ifdef _WIN32
+                bankbuf.p[k] = (uint8_t *)malloc(bankbuf.cap);         /* no direct reads there: the mapping is read */
+#else
+                void *q = NULL;
+                bankbuf.p[k] = posix_memalign(&q, 4096, bankbuf.cap) ? NULL : (uint8_t *)q;
+#endif
+            }
+            if (!bankbuf.p[0] || !bankbuf.p[1]) refuse("host memory", 0);
+        }
+    }
+    cu_ptr d = dev_alloc(t->bytes ? t->bytes : 1);
+    DIAG(c->bytes += t->bytes);
+    const double ta = tick();
+    double tx = ta;
+    span_rd rd[2];
+    rd[0] = (span_rd){ c->m->g, t->data, (nb < step ? nb : step) * (size_t)bb, 0, NULL };
+    if (nb) span_read(&rd[0]);
+    upt.rd += tick() - tx;
+    int k = 0;
+    for (size_t b0 = 0; b0 < nb; b0 += step, k ^= 1) {
+        const size_t kb = nb - b0 < step ? nb - b0 : step, b1 = b0 + step;
+        const int more = b1 < nb;
+        int ahead = 0;
+#ifndef _WIN32
+        pthread_t th;
+#endif
+        if (more) {
+            tx = tick();
+            wait_all();                 /* the copy out of the other buffer is done: the next span may fill it */
+            upt.cp += tick() - tx;
+            rd[k ^ 1] = (span_rd){ c->m->g, t->data + b1 * (size_t)bb, (nb - b1 < step ? nb - b1 : step) * (size_t)bb, k ^ 1, NULL };
+#ifndef _WIN32
+            ahead = !pthread_create(&th, NULL, span_read, &rd[k ^ 1]);
+#endif
+        }
+        tx = tick();
+        if (df_model_gt_check(t, rd[k].q, b0, kb, msg, (int)sizeof msg)) refuse_bank(msg);
+        upt.chk += tick() - tx; tx = tick();
+        htod_queue(d + b0 * (size_t)bb, rd[k].q, kb * (size_t)bb);
+        upt.cp += tick() - tx; tx = tick();
+#ifndef _WIN32
+        if (ahead) pthread_join(th, NULL);
+#endif
+        if (more && !ahead) span_read(&rd[k ^ 1]);
+        upt.rd += tick() - tx;
+    }
+    tx = tick();
+    wait_all();
+    upt.cp += tick() - tx;
+    drop(c, t->data, t->bytes);
+    upt.bank += tick() - ta; upt.bytes += t->bytes;
+    return d;
+}
+/* Every routed bank the load left to the card is on it and checked; a bank that went up some other way
+   (decoded rows) is checked here from its file. */
+static void banks_checked(df_card *c) {
+    const df_gguf *g = c->m->g;
+    uint8_t *buf = NULL; size_t cap = 0;
+    char msg[192];
+    for (int i = 0; i < df_gguf_n_tensors(g); i++) {
+        const df_tensor *t = df_gguf_tensor_at(g, i);
+        if (t->type != DF_GT1_XS && t->type != DF_GT2_XS) continue;
+        int done = 0;
+        for (int j = 0; j < n_seen && !done; j++) done = seen[j].t == t && !seen[j].pl;
+        if (done) continue;
+        int el, bb = df_type_block(t->type, &el);
+        const size_t nb = t->bytes / (size_t)bb, step = UP_SPAN / (size_t)bb;
+        for (size_t b0 = 0; b0 < nb; b0 += step) {
+            const size_t kb = nb - b0 < step ? nb - b0 : step;
+            const uint8_t *src = t->data + b0 * (size_t)bb, *q = df_gguf_read(g, src, kb * (size_t)bb, &buf, &cap);
+            if (df_model_gt_check(t, q ? q : src, b0, kb, msg, (int)sizeof msg)) refuse_bank(msg);
+        }
+    }
+    free(buf);
+}
 /* pl: the count of blocks in a row when the tensor goes up place by place (IQ4_XS), else 0 */
 static cu_ptr tensor(df_card *c, const df_tensor *t, int pl) {
     for (int i = 0; i < n_seen; i++) if (seen[i].t == t) {
@@ -343,6 +463,10 @@ static cu_ptr tensor(df_card *c, const df_tensor *t, int pl) {
     }
     if (n_seen == 2048) refuse("tensor table full", 0);
     size_t cb = card_block(t->type);
+    if (c->m->gt_card_check && !pl && (t->type == DF_GT1_XS || t->type == DF_GT2_XS)) {
+        seen[n_seen].t = t; seen[n_seen].pl = 0; seen[n_seen].p = bank_up(c, t);
+        return seen[n_seen++].p;
+    }
     const uint8_t *data = file_bytes(c, t->data, t->bytes);
     seen[n_seen].t = t; seen[n_seen].pl = pl;
     if (pl) {       /* IQ4_XS only (job) */
@@ -582,6 +706,7 @@ static void slots_up(df_card *c) {
 
 df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *name, int cap, uint8_t ptx_sha[32]) {
     df_card *c = (df_card *)xalloc(1, sizeof *c);
+    upt.t0 = tick();
     (void)ptx_sha;
     char *ptx = NULL;
     size_t n = 0;
@@ -887,7 +1012,11 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     wait_all();
     c->k_up_mix.bar = fits(c->k_up_mix.f, BX32W) | fits(c->k_up_mix.b, BX32W) << 1;
     c->k_up_mix_q6.bar = fits(c->k_up_mix_q6.f, BX32W) | fits(c->k_up_mix_q6.b, BX32W) << 1;
+    if (m->gt_card_check) banks_checked(c);
+    bankbuf_free();
     hbuf_free();
+    DIAG(if (upt.bytes) printf("load split: card %.2f s, expert banks %.2f GB in %.2f s (read waits %.2f s, checks %.2f s, copies %.2f s), the rest %.2f s\n",
+                               tick() - upt.t0, (double)upt.bytes / 1e9, upt.bank, upt.rd, upt.chk, upt.cp, tick() - upt.t0 - upt.bank));
     return c;
 }
 

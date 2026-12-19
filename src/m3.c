@@ -58,7 +58,8 @@
  * --place N  1: the experts' gate and up tensors (IQ4_XS) lie on the card place by place, the order
  *            a pass's tile kernels read them in (1 unless given); 0: block by block; same bytes out
  * --host-release N  1: each weight's host pages of the model files go back to the system right after
- *            its upload (1 unless given, with no --check); 0: all at once once the card holds them
+ *            its upload (1 unless given, with no --check); 0: all at once once the card holds them;
+ *            2: as 1, and the card checks the edition 3 expert banks as it uploads them (datum's load)
  * --regs N   a measurement: the driver's compiler gives a thread of the tensor-core kernels at most
  *            N registers and spills the rest (more warps fit a multiprocessor); same bytes out
  * --fuse N   in a step a kernel that writes a vector writes its L-5 codes too, in place of a launch
@@ -319,7 +320,7 @@ int main(int argc, char **argv) {
     char err[256], name[128], hex[65];
     uint8_t sha[32];
 #ifdef DF_CUDA
-    df_model_direct(hrel == 1 && !K);     /* as df_card_host_release below */
+    df_model_direct(K ? 0 : hrel);     /* as df_card_host_release below */
 #endif
     df_model *m = df_model_load(paths, np, err, sizeof err);
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
@@ -338,9 +339,9 @@ int main(int argc, char **argv) {
     if (mtp > 0 && !prefill) df_card_slots(mtp + 1);
     if (place >= 0 && df_card_place(place)) { fprintf(stderr, "refused: --place takes 0 or 1\n"); return 2; }
     if (tensor >= 0 && df_card_tensor(tensor)) { fprintf(stderr, "refused: --tensor takes 0 or 1\n"); return 2; }
-    if (hrel != 0 && hrel != 1) { fprintf(stderr, "refused: --host-release takes 0 or 1\n"); return 2; }
+    if (hrel < 0 || hrel > 2) { fprintf(stderr, "refused: --host-release takes 0, 1 or 2\n"); return 2; }
 #ifdef DF_CUDA
-    df_card_host_release(hrel && !K);     /* on only when no CPU pass reads the weights */
+    df_card_host_release(hrel != 0 && !K);     /* on only when no CPU pass reads the weights */
 #endif
     df_card *c = df_card_new(m, n_ctx, ptx, name, (int)sizeof name, sha);
     if (mtp >= 0 && df_card_mtp(c, 1)) { fprintf(stderr, "refused: --mtp needs a model with an MTP block\n"); return 3; }
