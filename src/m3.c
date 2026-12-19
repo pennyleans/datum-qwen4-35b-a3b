@@ -294,6 +294,9 @@ int main(int argc, char **argv) {
     }
     printf("weights on the card in %.1f s\n", now() - t0);
     df_ctx *cpu = K ? df_ctx_new(m, K, n_ctx, threads) : NULL;
+#ifdef DF_CUDA
+    if (!cpu) printf("host pages of the model files released: %.2f GiB\n", (double)df_model_release_host(m) / 1073741824.0);
+#endif
     if (grid) df_card_trace(c, on_card, NULL);
     if (cpu && grid) df_ctx_tap(cpu, on_cpu, NULL);
     df_card_profile(c, profile);

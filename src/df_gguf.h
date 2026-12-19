@@ -26,6 +26,11 @@ typedef struct df_gguf df_gguf;
  * message in err. */
 df_gguf *df_gguf_open(df_gguf *set, const char *path, char *err, int cap);
 void df_gguf_close(df_gguf *g);
+/* Hands the host pages of the set's mappings back to the system, all but the nk byte ranges keep
+ * (rounded out to whole pages): a page read later comes back from its file with the same bytes.
+ * For a run whose weights now live on a card. Returns the bytes advised (0 where the system has
+ * no such advice). */
+size_t df_gguf_release(const df_gguf *g, const uint8_t *const *keep, const size_t *keep_n, int nk);
 
 const df_tensor *df_gguf_tensor(const df_gguf *g, const char *name);
 int df_gguf_n_tensors(const df_gguf *g);

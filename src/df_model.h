@@ -64,6 +64,10 @@ typedef struct df_ctx df_ctx;
  * with the reason in err. */
 df_model *df_model_load(const char **paths, int n_paths, char *err, int cap);
 void df_model_free(df_model *m);
+/* Once a card holds copies of the weights (CUDA): the host pages of the model's files go back to the
+ * system, all but the tables read per token (tok_embd, the n-gram table); a page read later comes
+ * back from its file. Bytes advised. Not for a card that reads the mapping itself (Metal). */
+size_t df_model_release_host(const df_model *m);
 
 /* A context holds the caches for n_ctx positions. threads <= 1 runs single-threaded; the result
  * does not depend on the thread count. */

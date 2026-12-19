@@ -105,6 +105,36 @@ static void unmap(const uint8_t *m, size_t n) {
     munmap((void *)m, n);
 #endif
 }
+static void advise(const uint8_t *lo, const uint8_t *hi, size_t pg, size_t *done) {
+#if !defined(_WIN32) && defined(MADV_PAGEOUT)
+    uintptr_t a = ((uintptr_t)lo + pg - 1) / pg * pg, b = (uintptr_t)hi / pg * pg;
+    if (b > a && madvise((void *)a, (size_t)(b - a), MADV_PAGEOUT) == 0) *done += (size_t)(b - a);
+#else
+    (void)lo; (void)hi; (void)pg; (void)done;
+#endif
+}
+size_t df_gguf_release(const df_gguf *g, const uint8_t *const *keep, const size_t *keep_n, int nk) {
+    size_t done = 0;
+#ifndef _WIN32
+    const size_t pg = (size_t)sysconf(_SC_PAGESIZE);
+    for (int i = 0; i < g->n_map; i++) {
+        const uint8_t *at = g->map[i], *end = g->map[i] + g->map_n[i];
+        while (at < end) {      /* the next kept range at or after `at` in this mapping */
+            const uint8_t *klo = end, *khi = end;
+            for (int k = 0; k < nk; k++) {
+                if (!keep[k] || keep[k] + keep_n[k] <= at || keep[k] >= end) continue;
+                const uint8_t *lo = keep[k] < at ? at : keep[k];
+                if (lo < klo) { klo = lo; khi = keep[k] + keep_n[k]; }
+            }
+            advise(at, klo, pg, &done);
+            at = khi;
+        }
+    }
+#else
+    (void)g; (void)keep; (void)keep_n; (void)nk;
+#endif
+    return done;
+}
 /* A failed open leaves nothing behind: a g it made is closed, a g it was given keeps what it held
    (plus the file's mapping and the entries read so far, which df_gguf_close releases). */
 df_gguf *df_gguf_open(df_gguf *g, const char *path, char *err, int cap) {

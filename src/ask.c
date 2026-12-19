@@ -104,6 +104,9 @@ int main(int argc, char **argv) {
         df_card_last_slots(df_card_prompt_batch(n))) { fprintf(stderr, "refused: invalid card defaults\n"); return 3; }
     df_card *c = df_card_new(m, ctx, argv[1], name, (int)sizeof name, NULL);
     int queued = df_card_graph(c, DF_CARD_GRAPH);
+#ifdef DF_CUDA
+    df_model_release_host(m);
+#endif
     float *lg = df_card_logits(c);
     fprintf(stderr, "device %s%s\n", name, queued ? " (queued launches)" : "");
     double start = now();
