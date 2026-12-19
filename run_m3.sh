@@ -15,6 +15,9 @@
 # The card tests put the matching m3 beside them. PACKED_DIR points to that directory.
 # PACKED_QSA=1 builds the packed attention value kernels and their matching host in OUT.
 set -eu
+# passes of at most 8 positions name --short 8 --short-kinds 127, so every _t kernel stays tested
+# (by default only the Q4_K and Q6_K ones run)
+short_of() { if [ "$1" -le 8 ]; then echo "--short 8 --short-kinds 127"; fi; }
 here=$(cd "$(dirname "$0")" && pwd)
 m2=${1:-${TMPDIR:-/tmp}/datum-m2}
 if [ "${ED:-2}" != 2 ]; then echo "The card runs edition 2 only." >&2; exit 2; fi
@@ -28,8 +31,9 @@ if [ "${PACKED:-0}" = 1 ]; then
     packed=1
     option=-DDF_PACKED
 fi
-test_packed=$packed
-if [ "${WIDE:-0}" = 1 ]; then test_packed=1; fi
+# The 64-cell model runs every time: the fixtures keep at most 11 cells, so only it gives the step's
+# attention chains (lane or warp q: cells q, q + 32, ...) more than one term.
+test_packed=1
 if [ "$test_packed" = 1 ]; then
     # At 68 tokens selection starts. Through 71 the open pool has every possible length.
     python3 "$here/tools/make_tiny.py" "$out/top64.gguf" 1 top64 > /dev/null
@@ -74,6 +78,14 @@ judge() { # label, log
     grep -E "^state digest|^grid root" "$2"
 }
 root=
+# A run with recorded graphs (no per-layer trace): the logits against the CPU and the pin, every step from a graph.
+judge_graph() { # label, log, pinned logits digest
+    grep -q "^check: the card's bytes equal the CPU's" "$2" || { cat "$2"; echo "FAIL: $1 differs from the CPU pass"; exit 1; }
+    d=$(awk '/^logits digest/ {print $3}' "$2")
+    [ -z "$3" ] || [ "$d" = "$3" ] || { echo "FAIL: $1 digest $d, not $3"; exit 1; }
+    awk '/steps ran as one recorded graph/ {for (i = 2; i < NF; i++) if ($i == "of") {a = $(i - 1); b = $(i + 1)}} END {exit !(a != "" && a == b)}' "$2" || { cat "$2"; echo "FAIL: $1 queued some steps launch by launch"; exit 1; }
+    echo "PASS: $1 equals the CPU pass on the logits of every position; logits digest $d"
+}
 
 check_packed() (
     root=; want=
@@ -111,7 +123,7 @@ if command -v "$cxx" >/dev/null 2>&1; then
     done
     for b in 7-1 33-1 64-1 7-0 64-0; do
         n=${b%-*}; tc=${b#*-}
-        "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref --prefill --batch $n --tensor $tc "$m2/tiny.gguf" > "$out/emu-prefill-$b.log" 2>&1 || true
+        "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref --prefill --batch $n --tensor $tc --mma-min 1 $(short_of $n) "$m2/tiny.gguf" > "$out/emu-prefill-$b.log" 2>&1 || true
         judge "host emulation, prefill with $n positions in a pass, --tensor $tc" "$out/emu-prefill-$b.log"
     done
     # edition 3 (fixtures/tiny_gt.gguf in front of the synthetic model): GT rows on the tensor cores in a pass, and
@@ -122,13 +134,38 @@ if command -v "$cxx" >/dev/null 2>&1; then
     done
     for b in 7-1 33-1 33-0; do
         n=${b%-*}; tc=${b#*-}
-        "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --grid --check ref --prefill --batch $n --tensor $tc "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-gt-prefill-$b.log" 2>&1 || true
+        "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --grid --check ref --prefill --batch $n --tensor $tc --mma-min 1 $(short_of $n) "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-gt-prefill-$b.log" 2>&1 || true
         judge_gt "host emulation, edition 3, prefill with $n positions in a pass, --tensor $tc" "$out/emu-gt-prefill-$b.log"
+    done
+    # recorded graphs replayed in order, then each group back to front (DF_EMU_REV=1): a launch that reads
+    # the output of another launch of its group fails the second
+    for rev in 0 1; do
+        DF_EMU_REV=$rev "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --graph --check ref "$m2/tiny.gguf" > "$out/emu-graph-$rev.log" 2>&1 || true
+        judge_graph "host emulation, recorded graphs, DF_EMU_REV=$rev" "$out/emu-graph-$rev.log" "$want"
+        DF_EMU_REV=$rev "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --graph --check ref "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-gt-graph-$rev.log" 2>&1 || true
+        judge_graph "host emulation, edition 3, recorded graphs, DF_EMU_REV=$rev" "$out/emu-gt-graph-$rev.log" "$(awk '$1 == "tiny_gt_logits" {print $2}' "$here/DIGESTS")"
+    done
+    # MTP with the picks on the card (fixtures/tiny_mtp.gguf in front of the synthetic model, 40 greedy tokens):
+    # the trunk pass and the commit of every draft count replay their own recorded graphs, in order and back to
+    # front; the picks equal those of plain steps (D 7 is the largest trunk pass, DF_MTP_MAX + 1 positions)
+    awk '{for (i = 1; i <= NF; i++) {print $i; if (++n == 20) exit}}' "$here/fixtures/tiny.ids" > "$out/mtp.ids"
+    mtp_run() { # DF_EMU_REV, log, flags
+        rev=$1; log=$2; shift 2
+        DF_EMU_REV=$rev "$out/m3-emu" --ptx none --ids "$out/mtp.ids" --greedy 40 --pick-card "$@" "$here/fixtures/tiny_mtp.gguf" "$here/fixtures/tiny.gguf" > "$log" 2>&1 || true
+        awk '/^ids digest/ {print $3}' "$log"
+    }
+    plain=$(mtp_run 0 "$out/emu-mtp-plain.log")
+    [ -n "$plain" ] || { cat "$out/emu-mtp-plain.log"; echo "FAIL: host emulation, MTP synthetic model, plain steps gave no ids digest"; exit 1; }
+    for leg in 3-0 3-1 7-0; do     # D 7 in order only (about 90 s a run on the emulator)
+        d=${leg%-*}; rev=${leg#*-}
+        got=$(mtp_run $rev "$out/emu-mtp-$d-$rev.log" --mtp $d --graph)
+        [ "$got" = "$plain" ] || { echo "FAIL: host emulation, MTP $d with recorded graphs and card picks, DF_EMU_REV=$rev, ids digest $got, plain steps $plain"; exit 1; }
+        echo "PASS: host emulation, MTP $d with recorded graphs and card picks, DF_EMU_REV=$rev: the plain steps' picks (ids digest $got)"
     done
     # --place 1 (the default; the legs above name no layout): the experts' gate and up tensors place by place on the card; --place 0: block by block
     "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref --place 0 "$m2/tiny.gguf" > "$out/emu-place.log" 2>&1 || true
     judge "host emulation, --place 0" "$out/emu-place.log"
-    "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref --place 0 --prefill --batch 33 --tensor 1 "$m2/tiny.gguf" > "$out/emu-place-33.log" 2>&1 || true
+    "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref --place 0 --prefill --batch 33 --tensor 1 --mma-min 1 "$m2/tiny.gguf" > "$out/emu-place-33.log" 2>&1 || true
     judge "host emulation, --place 0, prefill with 33 positions in a pass, --tensor 1" "$out/emu-place-33.log"
     if [ "$test_packed" = 1 ]; then check_packed emu "$out/m3-emu" none; fi
     # WIDE=1: also a model with the real widths (2048 wide, 16 heads of 256 on 2 key heads) that keeps
@@ -142,10 +179,10 @@ if command -v "$cxx" >/dev/null 2>&1; then
         judge "host emulation, real widths, steps, --fuse 7" "$out/emu-wide-step.log"
         root=; want=
         for b in 33-1 7-0; do
-            "$out/m3-emu" --ptx none --ids "$out/wide.ids" --grid --check ref --prefill --batch ${b%-*} --tensor ${b#*-} "$out/wide8.gguf" > "$out/emu-wide-$b.log" 2>&1 || true
+            "$out/m3-emu" --ptx none --ids "$out/wide.ids" --grid --check ref --prefill --batch ${b%-*} --tensor ${b#*-} --mma-min 1 $(short_of ${b%-*}) "$out/wide8.gguf" > "$out/emu-wide-$b.log" 2>&1 || true
             judge "host emulation, real widths, prefill with ${b%-*} positions in a pass, --tensor ${b#*-}" "$out/emu-wide-$b.log"
         done
-        "$out/m3-emu" --ptx none --ids "$out/wide.ids" --grid --check ref --place 0 --prefill --batch 33 --tensor 1 "$out/wide8.gguf" > "$out/emu-wide-place.log" 2>&1 || true
+        "$out/m3-emu" --ptx none --ids "$out/wide.ids" --grid --check ref --place 0 --prefill --batch 33 --tensor 1 --mma-min 1 "$out/wide8.gguf" > "$out/emu-wide-place.log" 2>&1 || true
         judge "host emulation, real widths, --place 0, prefill with 33 positions in a pass, --tensor 1" "$out/emu-wide-place.log"
         root=; want=
         "$out/m3-emu" --ptx none --ids "$out/wide-step.ids" --grid --check ref --place 0 "$out/wide8.gguf" > "$out/emu-wide-place-step.log" 2>&1 || true
@@ -158,18 +195,18 @@ if command -v "$cxx" >/dev/null 2>&1; then
         wait $p1 && wait $p2 || { echo "FAIL: tools/make_tiny_gt.py wide"; exit 1; }
         root=; want=
         for b in 33-1 7-1 64-1; do
-            "$out/m3-emu" --ptx none --ids "$out/wide.ids" --grid --check ref --prefill --batch ${b%-*} --tensor ${b#*-} "$out/widegt/tiny_gt.gguf" "$out/wide8.gguf" > "$out/emu-widegt-$b.log" 2>&1 || true
+            "$out/m3-emu" --ptx none --ids "$out/wide.ids" --grid --check ref --prefill --batch ${b%-*} --tensor ${b#*-} --mma-min 1 $(short_of ${b%-*}) "$out/widegt/tiny_gt.gguf" "$out/wide8.gguf" > "$out/emu-widegt-$b.log" 2>&1 || true
             judge "host emulation, real widths, edition 3 experts, prefill with ${b%-*} positions in a pass, --tensor ${b#*-}" "$out/emu-widegt-$b.log"
         done
         gtroot=$root; root=
         # 128 positions in passes of 64: 512 (position, pick) pairs over 16 experts a pass, so expert groups
         # fill all 32 columns and some experts take a second group
         awk '{for (i=1; i<=NF; i++) {print $i; if (++n == 128) exit}} END {if (n != 128) exit 1}' "$m2/ids.txt" > "$out/wide128.ids"
-        "$out/m3-emu" --ptx none --ids "$out/wide128.ids" --grid --check ref --prefill --batch 64 --tensor 1 "$out/widegt/tiny_gt.gguf" "$out/wide8.gguf" > "$out/emu-widegt-128.log" 2>&1 || true
+        "$out/m3-emu" --ptx none --ids "$out/wide128.ids" --grid --check ref --prefill --batch 64 --tensor 1 --mma-min 1 "$out/widegt/tiny_gt.gguf" "$out/wide8.gguf" > "$out/emu-widegt-128.log" 2>&1 || true
         judge "host emulation, real widths, edition 3 experts, 128 positions in passes of 64, --tensor 1" "$out/emu-widegt-128.log"
         root=
         for b in 33-1 33-0; do
-            "$out/m3-emu" --ptx none --ids "$out/wide.ids" --grid --check ref --prefill --batch ${b%-*} --tensor ${b#*-} "$out/widegtm/tiny_gt.gguf" "$out/wide8.gguf" > "$out/emu-widegtm-$b.log" 2>&1 || true
+            "$out/m3-emu" --ptx none --ids "$out/wide.ids" --grid --check ref --prefill --batch ${b%-*} --tensor ${b#*-} --mma-min 1 $(short_of ${b%-*}) "$out/widegtm/tiny_gt.gguf" "$out/wide8.gguf" > "$out/emu-widegtm-$b.log" 2>&1 || true
             judge "host emulation, real widths, edition 3 experts mixed with IQ4_XS and Q8_0, prefill with ${b%-*} positions in a pass, --tensor ${b#*-}" "$out/emu-widegtm-$b.log"
         done
         # the experts' down matrices as K types (the real file's), in both layouts of gate and up
@@ -181,12 +218,12 @@ if command -v "$cxx" >/dev/null 2>&1; then
         for mg in 1 2; do
             build_emu "$out/m3-emu-$mg" "-DDF_MG=$mg" "$@"
             log=$out/emu-mg$mg.log
-            "$out/m3-emu-$mg" --ptx none --ids "$out/partial.ids" --grid --check ref --prefill --batch 33 --tensor 1 "$out/wideqk.gguf" > "$log" 2>&1 || { cat "$log"; exit 1; }
+            "$out/m3-emu-$mg" --ptx none --ids "$out/partial.ids" --grid --check ref --prefill --batch 33 --tensor 1 --mma-min 1 "$out/wideqk.gguf" > "$log" 2>&1 || { cat "$log"; exit 1; }
             judge "host emulation, real widths, 33 positions, DF_MG=$mg" "$log"
         done
         for mg in 1 2; do
             root=$gtroot; log=$out/emu-widegt-mg$mg.log
-            "$out/m3-emu-$mg" --ptx none --ids "$out/wide.ids" --grid --check ref --prefill --batch 33 --tensor 1 "$out/widegt/tiny_gt.gguf" "$out/wide8.gguf" > "$log" 2>&1 || true
+            "$out/m3-emu-$mg" --ptx none --ids "$out/wide.ids" --grid --check ref --prefill --batch 33 --tensor 1 --mma-min 1 "$out/widegt/tiny_gt.gguf" "$out/wide8.gguf" > "$log" 2>&1 || true
             judge "host emulation, real widths, edition 3 experts, 33 positions, DF_MG=$mg" "$log"
         done
         for pl in 0 1; do
@@ -194,7 +231,7 @@ if command -v "$cxx" >/dev/null 2>&1; then
             "$out/m3-emu" --ptx none --ids "$out/wide-step.ids" --grid --check ref --place $pl "$out/wideqk.gguf" > "$out/emu-wideqk-step-$pl.log" 2>&1 || true
             judge "host emulation, real widths, K-type expert down, --place $pl, steps" "$out/emu-wideqk-step-$pl.log"
             root=; want=
-            "$out/m3-emu" --ptx none --ids "$out/wide.ids" --grid --check ref --place $pl --prefill --batch 33 --tensor 1 "$out/wideqk.gguf" > "$out/emu-wideqk-$pl.log" 2>&1 || true
+            "$out/m3-emu" --ptx none --ids "$out/wide.ids" --grid --check ref --place $pl --prefill --batch 33 --tensor 1 --mma-min 1 "$out/wideqk.gguf" > "$out/emu-wideqk-$pl.log" 2>&1 || true
             judge "host emulation, real widths, K-type expert down, --place $pl, prefill with 33 positions in a pass, --tensor 1" "$out/emu-wideqk-$pl.log"
         done
         root=$root0; want=$want0
@@ -218,7 +255,7 @@ if [ "$card" = 1 ]; then
     grep -E "^device|^card time|^launches" "$out/card.log"
     for b in 1-1 7-1 33-1 64-1 7-0 64-0; do
         n=${b%-*}; tc=${b#*-}
-        "$m3" --ptx "$px/df_fwd.ptx" --ids "$m2/ids.txt" --grid --check ref --prefill --batch $n --tensor $tc "$m2/tiny.gguf" > "$out/card-prefill-$b.log" 2>&1 || true
+        "$m3" --ptx "$px/df_fwd.ptx" --ids "$m2/ids.txt" --grid --check ref --prefill --batch $n --tensor $tc --mma-min 1 $(short_of $n) "$m2/tiny.gguf" > "$out/card-prefill-$b.log" 2>&1 || true
         judge "card, prefill with $n positions in a pass, --tensor $tc" "$out/card-prefill-$b.log"
     done
     grep -E "^tensor-core" "$out/card-prefill-64-1.log"

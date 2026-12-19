@@ -66,6 +66,8 @@ static int ends(const char *s, const char *t) { size_t a = strlen(s), b = strlen
    DF_GT4_E128 the n-gram table only. Any such tensor needs datum.gt.law_edition 3 and the other datum.gt keys, data at a
    multiple of 4 bytes, and every block canonical (df_gt_check). Gate and up of a layer are both edition 3
    or neither, since they read one rotated input. */
+static int opt_direct;     /* df_model_direct */
+void df_model_direct(int on) { opt_direct = on != 0; }
 /* Blocks [b0, b1) of t: the first that is not canonical (its rule in *rule), else b1 and *rule 0. */
 static size_t gt_scan(const df_tensor *t, int bb, size_t b0, size_t b1, int *rule) {
     for (size_t b = b0; b < b1; b++) {
@@ -104,6 +106,7 @@ static size_t gt_first_bad(const df_tensor *t, int bb, int *rule) {
 static void gt_load(ld_t *l, df_model *m) {
     char msg[192];
     const df_gguf *g = m->g;
+    uint8_t *buf = NULL; size_t cap = 0;
     /* The n-gram table first, then the rest: the check reads every block once, and the routed experts,
        read last, are then still in the page cache when the card maps them (a file set larger than RAM). */
     for (int pass = 0; pass < 2; pass++)
@@ -114,15 +117,37 @@ static void gt_load(ld_t *l, df_model *m) {
         int xs = t->type == DF_GT1_XS || t->type == DF_GT2_XS;
         int routed = !strncmp(t->name, "blk.", 4) && (ends(t->name, ".ffn_gate_exps.weight") || ends(t->name, ".ffn_up_exps.weight")
                      || ends(t->name, ".ffn_gate_up_exps.weight") || ends(t->name, ".ffn_down_exps.weight"));
-        if (xs ? !routed : strcmp(t->name, "per_layer_token_embd.weight")) { fail(l, "tensor %s: an edition 3 type outside the routed experts and the n-gram table", t->name); return; }
-        if ((uintptr_t)t->data % 4) { fail(l, "tensor %s: edition 3 data does not start at a multiple of 4 bytes", t->name); return; }
-        int el, bb = df_type_block(t->type, &el), r = 0;
-        size_t b = gt_first_bad(t, bb, &r);
-        if (r) {
-            snprintf(msg, sizeof msg, "tensor %s block %zu: %s (L-8b rule %d)", t->name, b, df_gt_rule(r), r);
-            fail(l, "%s", msg); return;
+        if (xs ? !routed : strcmp(t->name, "per_layer_token_embd.weight")) { free(buf); fail(l, "tensor %s: an edition 3 type outside the routed experts and the n-gram table", t->name); return; }
+        if ((uintptr_t)t->data % 4) { free(buf); fail(l, "tensor %s: edition 3 data does not start at a multiple of 4 bytes", t->name); return; }
+        int el, bb = df_type_block(t->type, &el);
+        /* the expert banks go to the card: their check reads past the page cache (direct). The n-gram table
+           stays in host memory, read a row per position: its check reads the mapping, which leaves the
+           table resident for those reads. */
+        const int direct = opt_direct && xs;
+        if (!direct) {     /* the mapping, all cores at once (gt_first_bad) */
+            int r = 0;
+            size_t b = gt_first_bad(t, bb, &r);
+            if (r) {
+                snprintf(msg, sizeof msg, "tensor %s block %zu: %s (L-8b rule %d)", t->name, b, df_gt_rule(r), r);
+                free(buf); fail(l, "%s", msg); return;
+            }
+            continue;
+        }
+        const size_t nb = t->bytes / (size_t)bb, step = ((size_t)64 << 20) / (size_t)bb;
+        for (size_t b0 = 0; b0 < nb; b0 += step) {     /* a span of blocks read past the page cache */
+            const size_t k = nb - b0 < step ? nb - b0 : step;
+            const uint8_t *d = df_gguf_read(g, t->data + b0 * (size_t)bb, k * (size_t)bb, &buf, &cap);
+            if (!d) d = t->data + b0 * (size_t)bb;
+            for (size_t b = 0; b < k; b++) {
+                int r = df_gt_check(t->type, d + b * (size_t)bb);
+                if (r) {
+                    snprintf(msg, sizeof msg, "tensor %s block %zu: %s (L-8b rule %d)", t->name, b0 + b, df_gt_rule(r), r);
+                    free(buf); fail(l, "%s", msg); return;
+                }
+            }
         }
     }
+    free(buf);
     if (!m->gt) return;
     uint64_t ed = key_u(l, "datum.gt.law_edition", 1, 0), hb = key_u(l, "datum.gt.hadamard_block", 1, 0);
     uint64_t rr = key_u(l, "datum.gt.routed_hadamard", 1, 0), re = key_u(l, "datum.gt.engram_hadamard", 1, 0);
@@ -360,6 +385,16 @@ out:
     return m;
 }
 
+size_t df_model_release_host(const df_model *m) {
+    const uint8_t *keep[2] = {m->tok_embd->data, m->ple_table ? m->ple_table->data : NULL};
+    const size_t n[2] = {m->tok_embd->bytes, m->ple_table ? m->ple_table->bytes : 0};
+    return df_gguf_release(m->g, keep, n, 2);
+}
+size_t df_model_release_span(const df_model *m, const uint8_t *p, size_t bytes) {
+    const uint8_t *keep[2] = {m->tok_embd->data, m->ple_table ? m->ple_table->data : NULL};
+    const size_t n[2] = {m->tok_embd->bytes, m->ple_table ? m->ple_table->bytes : 0};
+    return df_gguf_release_span(m->g, p, bytes, keep, n, 2);
+}
 void df_model_free(df_model *m) {
     if (!m) return;
     for (int i = 0; i < m->n_own; i++) free(m->own[i]);

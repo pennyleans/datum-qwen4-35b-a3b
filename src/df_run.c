@@ -60,13 +60,22 @@ df_run *df_run_open(const char *target, const char **paths, int n_paths, int n_c
     r->ck_used = (unsigned *)calloc((size_t)n_keep, sizeof(unsigned));
     if (!r->ids || !r->ck_pos || !r->ck_used) { snprintf(err, (size_t)cap, "host memory"); df_run_close(r); return NULL; }
     for (int i = 0; i < n_keep; i++) r->ck_pos[i] = -1;
+#ifdef DF_CUDA
+    df_model_direct(1);
+#endif
     if (!(r->m = df_model_load(paths, n_paths, err, cap))) { df_run_close(r); return NULL; }
 #if defined(DF_CUDA) || defined(DF_METAL)
     char name[128];
     if (df_card_options(DF_CARD_BLOCK, DF_CARD_WIDE, DF_CARD_DEEP, DF_CARD_F32_DOWN, DF_CARD_PAR, DF_CARD_FUSE) ||
         df_card_last_slots(df_card_prompt_batch(n_ctx))) { snprintf(err, (size_t)cap, "invalid card defaults"); df_run_close(r); return NULL; }
+#ifdef DF_CUDA
+    df_card_host_release(1);
+#endif
     r->c = df_card_new(r->m, n_ctx, target, name, (int)sizeof name, NULL);
     int queued = df_card_graph(r->c, DF_CARD_GRAPH);
+#ifdef DF_CUDA
+    df_model_release_host(r->m);
+#endif
     if (df_card_keep(r->c, n_keep)) { snprintf(err, (size_t)cap, "checkpoints on the card"); df_run_close(r); return NULL; }
     r->lg = df_card_logits(r->c);
     snprintf(r->device, sizeof r->device, "%s%s", name, queued ? " (queued launches)" : "");
