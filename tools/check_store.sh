@@ -2,7 +2,8 @@
 # The store on a real model: serve with --store, one long prompt cold, stop (the start parks on disk), serve
 # again, the same prompt restored from the file; the two answers must be equal. Then the stored start's parts
 # and packing (tools/store_probe.py). Prints the timings; leaves the store and the logs in WORK.
-# usage: sh tools/check_store.sh WORK MODEL [TABLE]   (PORT, default 11451; CHARS of prompt text, default 34000)
+# usage: sh tools/check_store.sh WORK MODEL [TABLE]   (PORT, default 11451; CHARS of prompt text, default 34000;
+#        FLAGS for serve, such as --ctx 8192)
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 [ $# -ge 2 ] || { sed -n '2,6p' "$0" >&2; exit 2; }
@@ -22,7 +23,7 @@ print(json.dumps({'model': 'datum', 'max_tokens': 1, 'temperature': 0,
 EOF
 serve() {   # serve LOG MODEL [TABLE]: start the server, wait until it listens
     log=$1; shift
-    OUT=${OUT:-$work/build} sh "$here/datum.sh" serve --port "$port" --store "$store" --store-mb 2048 --stash-mb 0 "$@" 2> "$log.log" &
+    OUT=${OUT:-$work/build} sh "$here/datum.sh" serve --port "$port" --store "$store" --store-mb 2048 --stash-mb 0 ${FLAGS:-} "$@" 2> "$log.log" &
     pid=$!
     i=0
     until grep -q '^  OpenAI API' "$log.log" 2>/dev/null; do
