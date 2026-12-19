@@ -555,6 +555,29 @@ DEV void block_code(float v, u8 *xq, int n, int i, int s) {
     BSYNC();
     if ((i & 31) == 0 && i < n) act32_run(sb[s], xq, n, i >> 5, s);
 }
+#ifdef DF_EMU
+DEV int count_up(int *c) { return (*c)++; }         /* the emulation runs one warp at a time */
+DEV void fence_gpu(void) { }
+DEV float ld_l2(const float *p) { return *p; }
+#else
+DEV int count_up(int *c) { return __nvvm_atom_add_gen_i(c, 1); }
+DEV void fence_gpu(void) { __nvvm_membar_gl(); }
+/* from L2, past the SM's own cache, which another SM's store does not reach (a move of bits, no arithmetic) */
+DEV float ld_l2(const float *p) { u32 v; asm volatile("ld.global.cg.u32 %0, [%1];" : "=r"(v) : "l"(p)); return bits_f32(v); }
+#endif
+/* The same codes from a launch in blocks of any size, warp i of the launch on element i (stored in y, the
+   vector's first job's outputs): each warp counts itself into cnt[i / 32] once its element is stored, and
+   the warp that counts a run's 32nd reads the run's elements back and writes its codes, then sets the count
+   to 0 for the next launch. The elements are the stored values, so the codes are block_code's. */
+DEV void last_code(const float *y, u8 *xq, int n, int *cnt, int i, int s) {
+    if (i >= n) return;
+    int last = 0;
+    if (s == 0) { fence_gpu(); last = count_up(cnt + (i >> 5)) == 31; }
+    if (wget(last ? 1.0f : 0.0f, s, 0) == 0.0f) return;
+    fence_gpu();
+    act32_run(ld_l2(y + 32 * (i >> 5) + s), xq, n, i >> 5, s);
+    if (s == 0) cnt[i >> 5] = 0;
+}
 DEV void act32_body(int t, const df_job *jobs, int njobs, const u8 *qa, u8 *pz, int sl, u64 offset = 0) {
     int w = t >> 5, s = t & 31, j = 0;
     while (j < njobs && (jobs[j].q0 < 0 || w >= jobs[j].q0 + jobs[j].n_in / 32)) j++;
@@ -736,11 +759,11 @@ DEV float mv_row(int t, const df_job *jobs, int njobs, const int *pp, int deep, 
     if (!deep && T >= 0 && b->type == 0) MV_DOT(0); else MV_DOT(TYPE_OF(b, T));
     return s == 0 ? mv_put(b, r, p, v) : v;
 }
-/* xq (a few-row launch of a step, in blocks of 32 warps): the codes of the first job's n outputs,
-   written here too; every thread of the launch passes the one barrier. */
-DEV void mv_body(int t, const df_job *jobs, int njobs, const int *pp, int deep, int T, u8 *xq, int n) {
-    const float v = mv_row(t, jobs, njobs, pp, deep, T);
-    if (xq) block_code(v, xq, n, t >> 5, t & 31);
+/* xq (a few-row launch of a step): the codes of the first job's n outputs, written here too by the
+   last warp of each run (last_code, counts in cnt). */
+DEV void mv_body(int t, const df_job *jobs, int njobs, const int *pp, int deep, int T, u8 *xq, int n, int *cnt = 0) {
+    (void)mv_row(t, jobs, njobs, pp, deep, T);
+    if (xq) last_code(CF(jobs[0].y), xq, n, cnt, t >> 5, t & 31);
 }
 #define K_MV(name, deep, T) \
     KERNEL name(const df_job *jobs, int njobs, const int *pp) { mv_body(tid(), jobs, njobs, pp, deep, T, 0, 0); } \
@@ -751,8 +774,8 @@ KERNEL k_mv_gt(const df_job *jobs, int njobs, const int *pp) { gt_tab_fill(); mv
 KERNEL k_mv_gt_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { gt_tab_fill(); SLOT_OPEN_W; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 0, 1001, 0, 0); }
 /* The same with 64 terms read ahead in the F32, BF16 and Q8_0 folds: for few long rows. */
 #define K_MVD(name, T) \
-    KERNEL name(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n) { mv_body(tid(), jobs, njobs, pp, 1, T, xq, n); } \
-    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, SLOT_ARGS) { SLOT_OPEN_W; (void)xq; (void)n; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 1, T, 0, 0); }
+    KERNEL name(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, int *cnt) { mv_body(tid(), jobs, njobs, pp, 1, T, xq, n, cnt); } \
+    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, int *cnt, SLOT_ARGS) { SLOT_OPEN_W; (void)xq; (void)n; (void)cnt; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 1, T, 0, 0); }
 K_MVD(k_mv_deep, -1) K_MVD(k_mv_q8_deep, 8)
 /* A short pass (at most DF_TS positions) over rows with no pick: warp r on row r for every position
    of the launch, `per` = 32 threads a row. A lane decodes each of its runs once and folds it into

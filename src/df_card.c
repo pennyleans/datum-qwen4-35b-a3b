@@ -71,7 +71,7 @@ static void *kfn(const char *n) { return function_in(fwd_mod, n); }
 static void *kfn_m(const char *n) { return fwd80_mod ? function_in(fwd80_mod, n) : NULL; }
 static void go(void *fn, size_t threads, unsigned bx, void **p) { launch_q(fn, (unsigned)((threads + bx - 1) / bx), bx, p); }
 static void wait_all(void) { cu_wait(); }
-/* Code fusion needs one whole block of 32 warps. If the driver cannot
+/* Code fusion in the mixer's launches needs one whole block of 32 warps. If the driver cannot
    confirm a block fits, keep the separate coding launch. */
 static int fits(void *fn, int threads) {
     typedef int (CU_API *occupancy_fn)(int *, void *, int, size_t);
@@ -88,6 +88,7 @@ typedef struct {
     int n, rows, deep, fam, qw, tiles, m_ok, riders, picks;
     cu_ptr rjobs;
     int rrows, ftiles;
+    cu_ptr cnt;                 /* a few-row stage: a count per run of 32 outputs for the codes of a step (last_code) */
 #ifndef DF_INFERENCE
     const char *tag;
 #endif
@@ -434,6 +435,7 @@ static stage_t stage(df_card *c, const char *tag, int deep) {
     size_t off = HEAD_G + sizeof(df_job) * (size_t)c->n_jobs;     /* the table's place in a slot */
     stage_t s = {0};
     s.jobs = c->slab0 + off; s.n = nJ; s.rows = rowsJ; s.deep = deep; s.fam = -2;
+    if (deep) s.cnt = room(c, 4 * (size_t)((rowsJ + 31) / 32));
     (void)tag;
     DIAG(s.tag = tag);
     if (c->n_jobs + nJ > c->job_cap) refuse("job tables of a slot full", 0);
@@ -848,8 +850,6 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     memcpy(c->img, g, sizeof *g);
     slots_up(c);
     wait_all();
-    c->k_mv_deep.bar = fits(c->k_mv_deep.f, BX32W);
-    c->k_mv_q8_deep.bar = fits(c->k_mv_q8_deep.f, BX32W);
     c->k_up_mix.bar = fits(c->k_up_mix.f, BX32W);
     c->k_up_mix_q6.bar = fits(c->k_up_mix_q6.f, BX32W);
     hbuf_free();
@@ -1048,14 +1048,13 @@ static void codes(df_card *c, stage_t s) {
 static void mv_only(df_card *c, stage_t s, int at_pos) {     /* at_pos: the outputs go to the caches at the position */
     const df_job *j = jobs_of(c, s);
     cu_ptr jobs = at(c, s.jobs), pp = at(c, c->step + 4 * (cu_ptr)(at_pos ? DF_ST_POS : DF_ST_ZERO)), xq = 0;
-    void *a[] = {&jobs, &s.n, &pp, &xq, (void *)&j->n_out};
+    void *a[] = {&jobs, &s.n, &pp, &xq, (void *)&j->n_out, &s.cnt};
     kern k = s.deep ? (s.fam == 8 ? c->k_mv_q8_deep : c->k_mv_deep) : s.fam == 8 ? c->k_mv_q8 : s.fam == 12 ? c->k_mv_qk : s.fam == 14 ? c->k_mv_q6 :
              s.fam == 23 ? c->k_mv_iq4 : s.fam == 1001 ? c->k_mv_gt : c->k_mv;
     DIAG(c->tag = s.tag);
     if (s.deep && !c->nb) {     /* a few-row launch of a step: the codes of its first job's outputs too, if the next stage reads them */
-        if (k.bar && !at_pos) xq = made(c, 2, j->y, j->n_out);
-        if (xq) k.bx = &BX32W;
-        kick(c, k, (size_t)s.rows * 32, a, 5);
+        if (!at_pos) xq = made(c, 2, j->y, j->n_out);
+        kick(c, k, (size_t)s.rows * 32, a, 6);
         wrote(c, xq, j->y, j->n_out);
         return;
     }
@@ -1071,7 +1070,7 @@ static void mv_only(df_card *c, stage_t s, int at_pos) {     /* at_pos: the outp
     }
     if (c->nb && !s.deep && s.riders == s.n) kick_f(c, s.ftiles, a);     /* a pass, every row binary32 or BF16 */
     else if (short_pass(c, s, k)) kick_t(c, k, (size_t)s.rows * 32, a, 3);
-    else kick(c, k, (size_t)s.rows * 32, a, s.deep ? 5 : 3);
+    else kick(c, k, (size_t)s.rows * 32, a, s.deep ? 6 : 3);
 }
 static void mv(df_card *c, stage_t s, int at_pos) { codes(c, s); mv_only(c, s, at_pos); }
 /* The launches of one stage read the same input and write different outputs. With --par a recorded
@@ -1954,8 +1953,8 @@ void df_card_report(const df_card *c, FILE *f) {
     if (tot) fprintf(f, ", %.2f of %.2f GiB free on the card", (double)fr / 1073741824.0, (double)tot / 1073741824.0);
     fprintf(f, "\nlaunches per step %.1f; %ld of %ld steps ran as one recorded graph\n", c->steps ? (double)c->launches / (double)c->steps : 0.0, c->graphed, c->steps);
     if (c->sms) fprintf(f, "multiprocessors on the card: %d; threads per block %u in the large products, %u in the few-row launches, %u in the others\n", c->sms, BXF, BXD, BXW);
-    if (opt_fuse) fprintf(f, "--fuse %d; kernels the driver takes in blocks of 32 warps: k_mv_deep %d, k_mv_q8_deep %d, k_up_mix %d, k_up_mix_q6 %d\n",
-                          opt_fuse, c->k_mv_deep.bar, c->k_mv_q8_deep.bar, c->k_up_mix.bar, c->k_up_mix_q6.bar);
+    if (opt_fuse) fprintf(f, "--fuse %d; kernels the driver takes in blocks of 32 warps: k_up_mix %d, k_up_mix_q6 %d\n",
+                          opt_fuse, c->k_up_mix.bar, c->k_up_mix_q6.bar);
     if (c->profile && c->steps + c->pre_n)
         for (int i = 0; i < P_N; i++) fprintf(f, "profile %-18s %9.3f ms per position\n", prof_name[i], 1e3 * c->prof[i] / (double)(c->steps + c->pre_n));
     if (c->pre_n) fprintf(f, "prefill: %ld positions, up to %d in a pass, %.1f launches per position\n", c->pre_n, c->n_slot, (double)c->pre_launches / (double)c->pre_n);
