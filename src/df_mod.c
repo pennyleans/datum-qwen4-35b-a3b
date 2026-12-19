@@ -92,12 +92,23 @@ static void put(pf_t *f, df_model *m, const char *pn, int pins, const df_tensor 
     uint8_t *c = copy_of(f, m, pn, slot);
     if (c) memcpy(c + off, src, n);
 }
-/* SHA-256 of file i of the set as 64 hex digits into hex (computed once); 1 if the set has no file i */
+/* SHA-256 of file i of the set as 64 hex digits into hex (computed once); 1 if the set has no file i.
+   The file is read past the page cache 64 MiB at a time (df_gguf_read; the mapping where that read is
+   refused), so checking a pin leaves none of a model's pages resident in host memory. Same digest. */
 static int file_sha(const df_model *m, int i, char *hex) {
     if (hex[0]) return 0;
-    const uint8_t *b; size_t bn; uint8_t h[32];
+    const uint8_t *b; size_t bn; uint8_t h[32], *buf = NULL; size_t cap = 0;
     if (df_gguf_map(m->g, i, &b, &bn)) return 1;
-    df_sha256(b, bn, h); df_hex(h, 32, hex);
+    df_sha256_ctx c;
+    df_sha256_init(&c);
+    for (size_t o = 0; o < bn; ) {
+        const size_t k = bn - o < ((size_t)64 << 20) ? bn - o : (size_t)64 << 20;
+        const uint8_t *d = df_gguf_read(m->g, b + o, k, &buf, &cap);
+        df_sha256_update(&c, d ? d : b + o, k);
+        o += k;
+    }
+    free(buf);
+    df_sha256_final(&c, h); df_hex(h, 32, hex);
     return 0;
 }
 

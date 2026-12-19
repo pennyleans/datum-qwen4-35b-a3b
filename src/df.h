@@ -131,6 +131,11 @@ extern const int8_t df_kv_iq4nl[16];
 
 /* sha256.c */
 void df_sha256(const void *data, size_t n, uint8_t out[32]);
+/* The same digest over bytes that come in pieces (a file read a span at a time). */
+typedef struct { uint32_t h[8]; uint64_t n; uint8_t buf[64]; } df_sha256_ctx;
+void df_sha256_init(df_sha256_ctx *c);
+void df_sha256_update(df_sha256_ctx *c, const void *data, size_t n);
+void df_sha256_final(df_sha256_ctx *c, uint8_t out[32]);
 void df_merkle_root(const uint8_t *leaves, size_t n, uint8_t out[32]);
 void df_hex(const uint8_t *b, int n, char *s);
 #endif
