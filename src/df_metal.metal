@@ -2678,7 +2678,7 @@ struct tt_share {
     uchar4 x[TT_COLS][TT_HX(JM) ? 1 : JM * 8];
     half xh[TT_COLS][TT_HX(JM) ? TT_XS(JM) : 1];
     tt_row rs[JM][NM * TT_ROWS];
-    tt_col cs[JM][TT_COLS];
+    alignas(16) tt_col cs[JM][TT_COLS];   /* 16-byte pairs: a thread's columns 8 cf + fn, fn + 1 (fn even) */
 };
 struct tt_place { short fm, fn; };
 static inline tt_place tt_at(int s) {
@@ -2702,7 +2702,9 @@ static inline half tt_hbyte(threadgroup const uchar4 *v, int e) { return (half)(
    (|sa * d| < 2^24) and so the same float as sa * da + sb * db. */
 #ifndef DF_TTX
 #define DF_TTX 0   /* the host defines it only for a measurement: 1 no products, 2 no device reads in staging,
-                           4 no per-stripe fold (scales, fma), 8 operand loads without the MMA (binary16 staging only) */
+                           4 no per-stripe fold (scales, fma), 8 operand loads without the MMA (binary16 staging only);
+                           exact variants (same digests): 16 lean fold (a thread's column scales read once a stripe as
+                           16-byte pairs, no + 0.0f), 32 A operand pairs read as one 16-bit word */
 #endif
 template<int JM, bool SPLIT, int NM>
 static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
@@ -2769,7 +2771,8 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                     simdgroup_half8x8 A[NM];
                     UNROLL_ALL for (int m = 0; m < NM; m++) {
                         threadgroup const uchar4 *wr = sh.w[TT_ROWS * m + r + q.fm] + 8 * jj;
-                        tt_elh(A[m]) = half2(tt_hbyte(wr, 8 * kk + q.fn), tt_hbyte(wr, 8 * kk + q.fn + 1));
+                        if (DF_TTX & 32) tt_elh(A[m]) = half2(as_type<char2>(reinterpret_cast<threadgroup const ushort *>(wr)[4 * kk + (q.fn >> 1)]));
+                        else tt_elh(A[m]) = half2(tt_hbyte(wr, 8 * kk + q.fn), tt_hbyte(wr, 8 * kk + q.fn + 1));
                     }
                     UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
                         simdgroup_half8x8 B;   /* B[k][c] = code k of column 8 cf + c */
@@ -2804,6 +2807,25 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                 if (DF_TTX & 4) {   /* measurement: the products without the per-stripe fold (no scales read, no fma) */
                     UNROLL_ALL for (int m = 0; m < NM; m++) UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf)
                         UNROLL_ALL for (int i = 0; i < 2; i++) p[8 * m + 2 * cf + i] += tt_el(da[m][cf])[i];
+                }
+                else if ((DF_TTX & 16) && !SPLIT) {
+                    /* p is never -0 (it starts at +0, and a sum is -0 only from two -0), so fma(fa * d + 0, w, p)
+                       == fma(fa * d, w, p): the + 0.0f goes. A column pair's {fx, xs} are one 16-byte read. */
+                    float fx[8]; int xs[8];
+                    UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
+                        const float4 c2 = *reinterpret_cast<threadgroup const float4 *>(&sh.cs[jj][8 * cf + q.fn]);
+                        fx[2 * cf] = c2.x; fx[2 * cf + 1] = c2.z;
+                        xs[2 * cf] = as_type<int>(c2.y); xs[2 * cf + 1] = as_type<int>(c2.w);
+                    }
+                    UNROLL_ALL for (int m = 0; m < NM; m++) {
+                        const tt_row h = sh.rs[jj][TT_ROWS * m + r + q.fm];
+                        const float fa = (float)h.sa;
+                        UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) UNROLL_ALL for (int i = 0; i < 2; i++) {
+                            float a = FMA(fa * tt_el(da[m][cf])[i], h.dw * fx[2 * cf + i], p[8 * m + 2 * cf + i]);
+                            if (kmin) a = FMA(-(float)(h.mn * xs[2 * cf + i]), h.dmin * fx[2 * cf + i], a);
+                            p[8 * m + 2 * cf + i] = a;
+                        }
+                    }
                 }
                 else UNROLL_ALL for (int m = 0; m < NM; m++) {
                     const tt_row h = sh.rs[jj][TT_ROWS * m + r + q.fm];
