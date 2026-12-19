@@ -33,9 +33,9 @@ static const char *SRC_H =
 "    simdgroup_multiply_accumulate(c4, a, b, c4); simdgroup_multiply_accumulate(c5, a, b, c5);\n"
 "    simdgroup_multiply_accumulate(c6, a, b, c6); simdgroup_multiply_accumulate(c7, a, b, c7);\n"
 "  }\n"
-"  c0 = c0 + c1; c2 = c2 + c3; c4 = c4 + c5; c6 = c6 + c7;\n"
-"  simdgroup_store(c0, out + 64 * (tg * 4 + sg), 8); simdgroup_store(c2, out + 64 * (tg * 4 + sg), 8);\n"
-"  simdgroup_store(c4, out + 64 * (tg * 4 + sg), 8); simdgroup_store(c6, out + 64 * (tg * 4 + sg), 8);\n"
+"  device float *o = out + 64 * (tg * 4 + sg);\n"
+"  simdgroup_store(c0, o, 8); simdgroup_store(c1, o, 8); simdgroup_store(c2, o, 8); simdgroup_store(c3, o, 8);\n"
+"  simdgroup_store(c4, o, 8); simdgroup_store(c5, o, 8); simdgroup_store(c6, o, 8); simdgroup_store(c7, o, 8);\n"
 "}\n";
 
 static const char *SRC_S =
@@ -59,7 +59,7 @@ static double run(id<MTLDevice> dev, id<MTLCommandQueue> q, const char *src, con
                   NSUInteger groups, NSUInteger bx, int n, id<MTLBuffer> out) {
     NSError *err = nil;
     MTLCompileOptions *o = [MTLCompileOptions new];
-    o.fastMathEnabled = NO;
+    o.mathMode = MTLMathModeSafe;
     id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:src] options:o error:&err];
     if (!lib) { printf("%s: compile failed: %s\n", name, err.localizedDescription.UTF8String); return -1; }
     id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:name]];
