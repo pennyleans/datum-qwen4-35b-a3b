@@ -1660,6 +1660,52 @@ static inline gdn_input gdn_read(device const df_dev *g, int h, int j, int s, in
     V = conv_[2 * kd + h * S + js]; EG = CF(g->eg + so_)[h]; BE = CF(g->beta + so_)[h]; \
 } while (0)
 
+/* A pass's delta rule for S == 128 (the host picks it over k_gdn_ab_b): the state rows stay in
+   registers and the kernel needs none of k_gdn_ab_b's 32 KB of threadgroup memory, which held the GPU
+   to one threadgroup a core. */
+kernel void k_gdn_ab128_b(constant u64 &g_p [[buffer(0)]], constant u64 &l_p [[buffer(1)]],
+                       constant int &nslot [[buffer(2)]], constant u64 &slab [[buffer(3)]],
+                       constant u64 &sd [[buffer(4)]], constant u64 &ss [[buffer(5)]],
+                       uint gid [[thread_position_in_grid]]) {
+    device const df_dev *g = reinterpret_cast<device const df_dev *>(g_p);
+    device const df_dlayer *l = reinterpret_cast<device const df_dlayer *>(l_p);
+    const int t = (int)gid, w = t >> 5, s = t & 31, S = g->S, nw = (S + DF_GR - 1) / DF_GR, h = w / nw, j0 = DF_GR * (w % nw);
+    if (h >= g->nvh) return;
+    const int row = s >> 2, j = j0 + row;
+    device float *st = MF(l->st) + ((u64)h * 128 + j0) * 128 + s;
+    float a[8][4];
+    UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
+        a[r][q] = st[128 * (row ^ r) + 32 * q];
+    gdn_input in = gdn_read(g, h, j, s, 0, slab);
+    LOOP1 for (int b = 0; b < nslot; b++) {
+        const gdn_input now = in;
+        if (b + 1 < nslot) in = gdn_read(g, h, j, s, b + 1, slab);
+        float key[8] = {}, out[8] = {};
+        UNROLL_ALL for (int q = 0; q < 4; q++) UNROLL_ALL for (int r = 0; r < 8; r++) {
+            a[r][q] *= now.e;
+            key[r] = FMA(a[r][q], now.k[q], key[r]);
+        }
+        const float dj = (now.v - gdn_row_sum(key, s)) * now.beta;
+        WALL(deltas, dj);
+        UNROLL_ALL for (int r = 0; r < 8; r++) {
+            const float delta = WAT(deltas, dj, s ^ (4 * r));
+            UNROLL_ALL for (int q = 0; q < 4; q++) {
+                a[r][q] = FMA(now.k[q], delta, a[r][q]);
+                out[r] = FMA(a[r][q], now.q[q], out[r]);
+            }
+        }
+        const float y = gdn_row_sum(out, s);
+        if (!(s & 3)) MF(g->b + (u64)b * slab)[128 * h + j] = y * g->isn;
+        if (sd && b + 1 < nslot) {
+            device float *sn = SNAP(l->st, b) + ((u64)h * 128 + j0) * 128 + s;
+            UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
+                sn[128 * (row ^ r) + 32 * q] = a[r][q];
+        }
+    }
+    UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
+        st[128 * (row ^ r) + 32 * q] = a[r][q];
+}
+
 kernel void k_gdn_ab_b(constant u64 &g_p [[buffer(0)]], constant u64 &l_p [[buffer(1)]],
                        constant int &nslot [[buffer(2)]], constant u64 &slab [[buffer(3)]],
                        constant u64 &sd [[buffer(4)]], constant u64 &ss [[buffer(5)]],
@@ -1669,42 +1715,6 @@ kernel void k_gdn_ab_b(constant u64 &g_p [[buffer(0)]], constant u64 &l_p [[buff
     device const df_dlayer *l = reinterpret_cast<device const df_dlayer *>(l_p);
     const int t = (int)gid, w = t >> 5, s = t & 31, S = g->S, nw = (S + DF_GR - 1) / DF_GR, h = w / nw, j0 = DF_GR * (w % nw);
     if (h >= g->nvh) return;
-    if (S == 128 && nslot > 0) {
-        const int row = s >> 2, j = j0 + row;
-        device float *st = MF(l->st) + ((u64)h * 128 + j0) * 128 + s;
-        float a[8][4];
-        UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
-            a[r][q] = st[128 * (row ^ r) + 32 * q];
-        gdn_input in = gdn_read(g, h, j, s, 0, slab);
-        LOOP1 for (int b = 0; b < nslot; b++) {
-            const gdn_input now = in;
-            if (b + 1 < nslot) in = gdn_read(g, h, j, s, b + 1, slab);
-            float key[8] = {}, out[8] = {};
-            UNROLL_ALL for (int q = 0; q < 4; q++) UNROLL_ALL for (int r = 0; r < 8; r++) {
-                a[r][q] *= now.e;
-                key[r] = FMA(a[r][q], now.k[q], key[r]);
-            }
-            const float dj = (now.v - gdn_row_sum(key, s)) * now.beta;
-            WALL(deltas, dj);
-            UNROLL_ALL for (int r = 0; r < 8; r++) {
-                const float delta = WAT(deltas, dj, s ^ (4 * r));
-                UNROLL_ALL for (int q = 0; q < 4; q++) {
-                    a[r][q] = FMA(now.k[q], delta, a[r][q]);
-                    out[r] = FMA(a[r][q], now.q[q], out[r]);
-                }
-            }
-            const float y = gdn_row_sum(out, s);
-            if (!(s & 3)) MF(g->b + (u64)b * slab)[128 * h + j] = y * g->isn;
-            if (sd && b + 1 < nslot) {
-                device float *sn = SNAP(l->st, b) + ((u64)h * 128 + j0) * 128 + s;
-                UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
-                    sn[128 * (row ^ r) + 32 * q] = a[r][q];
-            }
-        }
-        UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
-            st[128 * (row ^ r) + 32 * q] = a[r][q];
-        return;
-    }
     threadgroup float *sm = sm_all + 1024 * (lid >> 5);
     const int kd = S * g->nk, ko = (h % g->nk) * S, js = j0 + s < S ? j0 + s : S - 1;
     device float *st = MF(l->st) + (u64)h * S * S;
@@ -2689,9 +2699,12 @@ static inline thread float2 &tt_el(thread simdgroup_float8x8 &m) { return reinte
 /* The tree roots of the outputs of one tile (out[2 cf + i]: row 8 sg + fm, column 8 cf + fn + i).
    wrow[r]: row r's address or 0; xcol[c]: column c's codes (n bytes, n / 32 binary32 d_x, n / 32 sums)
    or 0. ncf: column groups of 8 that hold a live column. */
-template<int JM>
-static inline void tt_fold(threadgroup tt_share<JM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
-                           int ty, int n, int pl, int ncf, int t, thread float *out) {
+/* SPLIT: two accumulators a stripe (sa on its first 16 terms, sb on the last 16), Q6_K only. Every
+   other coded type has sa == sb, so one accumulator d over all 32 terms gives sa * d, the same integer
+   (|sa * d| < 2^24) and so the same float as sa * da + sb * db. */
+template<int JM, bool SPLIT>
+static inline void tt_fold_q(threadgroup tt_share<JM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
+                             int ty, int n, int pl, int ncf, int t, thread float *out) {
     const int nt = n >> 5, sg = t >> 5, s = t & 31, r = 8 * sg;
     const tt_place q = tt_at(s);
     const int kmin = ty == 12 || ty == 13;
@@ -2735,8 +2748,9 @@ static inline void tt_fold(threadgroup tt_share<JM> &sh, threadgroup const u64 *
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
             for (int jj = 0; jj < J; jj++) {
-                simdgroup_float8x8 da[4], db[4];
-                UNROLL_ALL for (int cf = 0; cf < 4; cf++) { da[cf] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f); db[cf] = da[cf]; }
+                simdgroup_float8x8 da[4], db[SPLIT ? 4 : 1];
+                UNROLL_ALL for (int cf = 0; cf < 4; cf++) da[cf] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                if (SPLIT) UNROLL_ALL for (int cf = 0; cf < 4; cf++) db[cf] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
                 UNROLL_ALL for (int kk = 0; kk < 4; kk++) {
                     simdgroup_float8x8 A;
                     threadgroup const uchar4 *wr = sh.w[r + q.fm] + 8 * jj;
@@ -2746,8 +2760,8 @@ static inline void tt_fold(threadgroup tt_share<JM> &sh, threadgroup const u64 *
                         simdgroup_float8x8 B;
                         tt_el(B)[0] = tt_byte(sh.x[8 * cf + q.fn] + 8 * jj, 8 * kk + q.fm);
                         tt_el(B)[1] = tt_byte(sh.x[8 * cf + q.fn + 1] + 8 * jj, 8 * kk + q.fm);
-                        if (kk < 2) simdgroup_multiply_accumulate(da[cf], A, B, da[cf]);
-                        else simdgroup_multiply_accumulate(db[cf], A, B, db[cf]);
+                        if (!SPLIT || kk < 2) simdgroup_multiply_accumulate(da[cf], A, B, da[cf]);
+                        else simdgroup_multiply_accumulate(db[SPLIT ? cf : 0], A, B, db[SPLIT ? cf : 0]);
                     }
                 }
                 const tt_row h = sh.rs[jj][r + q.fm];
@@ -2755,7 +2769,8 @@ static inline void tt_fold(threadgroup tt_share<JM> &sh, threadgroup const u64 *
                 UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
                     UNROLL_ALL for (int i = 0; i < 2; i++) {
                         const tt_col cx = sh.cs[jj][8 * cf + q.fn + i];
-                        const float v = (fa * tt_el(da[cf])[i] + fb * tt_el(db[cf])[i]) + 0.0f;
+                        const float v = SPLIT ? (fa * tt_el(da[cf])[i] + fb * tt_el(db[SPLIT ? cf : 0])[i]) + 0.0f
+                                              : fa * tt_el(da[cf])[i] + 0.0f;
                         float a = FMA(v, h.dw * cx.fx, p[2 * cf + i]);
                         if (kmin) a = FMA(-(float)(h.mn * cx.xs), h.dmin * cx.fx, a);
                         p[2 * cf + i] = a;
@@ -2774,6 +2789,12 @@ static inline void tt_fold(threadgroup tt_share<JM> &sh, threadgroup const u64 *
         UNROLL_ALL for (int e = 0; e < 8; e++) l1[e] = i1 ? l1[e] + l2[e] : l2[e];
     }
     UNROLL_ALL for (int e = 0; e < 8; e++) out[e] = l1[e];
+}
+template<int JM>
+static inline void tt_fold(threadgroup tt_share<JM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
+                           int ty, int n, int pl, int ncf, int t, thread float *out) {
+    if (ty == 14) tt_fold_q<JM, true>(sh, wrow, xcol, ty, n, pl, ncf, t, out);
+    else tt_fold_q<JM, false>(sh, wrow, xcol, ty, n, pl, ncf, t, out);
 }
 
 /* The groups of a pass's (position, pick) pairs by expert, as k_ffn_cnt_m and k_ffn_grp_m in

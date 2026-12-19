@@ -690,7 +690,7 @@ struct df_card {
          k_ffn_out, k_ffn_out_qk8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
          k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64;
     cu_ptr xr; /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
-    void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b, *f_mv_split, *f_mv2[5], *f_ffn_out2[2], *f_out_res2;
+    void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b, *f_mv_split, *f_mv2[5], *f_ffn_out2[2], *f_out_res2, *f_gdn_ab128;
     void *f_mvt[4], *f_ffx_t, *f_ffd_t, *f_ffn_cnt_t, *f_ffn_grp_t, *f_ffn_mix_t, *f_up_mix_t, *f_res_t;   /* v0.3.2 tiled pass products */
     cu_ptr cnt, perm, grp, pr; int tile;   /* pr: [hcd] a pass's tiled up or output product, a slot buffer (0 with one slot) */
     /* The recurrent state of every layer (GDN st and cs, the n-gram history ph) in one region, so a
@@ -1240,6 +1240,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         c->f_ple_hist_b = kget(c, "k_ple_hist_b", &BXW, 0).f;
         c->f_in_b = kget(c, "k_in_b", &BXW, 0).f;
         c->f_gdn_hist_b = kget(c, "k_gdn_hist_b", &BXW, 0).f;
+        c->f_gdn_ab128 = kget(c, "k_gdn_ab128_b", &BXW, 0).f;
         c->f_mvf_b = kget(c, "k_mvf_b", &BXW, 0).f;
         if (opt_tile < 0) { const char *e = getenv("DF_TILE"); opt_tile = e && *e ? atoi(e) & 15 : 15; }
         if (opt_tile && c->n_slot > 1) {
@@ -1532,7 +1533,7 @@ static void linear(df_card *c, clayer *L) {
         cu_ptr sd = c->snap_on ? c->sd : 0;
         void *h[] = {&G, &L->L, &c->nb, &c->slab, &sd, &c->rec_n};
         fire(c, c->f_gdn_hist_b, (size_t)(2 * g->nk + g->nvh) * g->S, BXW, h);
-        fire(c, c->k_gdn_ab.b, (size_t)g->nvh * (size_t)((g->S + DF_GR - 1) / DF_GR) * 32, 256, h);
+        fire(c, g->S == 128 ? c->f_gdn_ab128 : c->k_gdn_ab.b, (size_t)g->nvh * (size_t)((g->S + DF_GR - 1) / DF_GR) * 32, 256, h);
     } else kick(c, c->k_gdn_ab, (size_t)g->nvh * g->S * 32, a, 2);
 
     const df_job *out = jobs_of(c, L->attn_out);
