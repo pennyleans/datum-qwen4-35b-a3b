@@ -692,7 +692,7 @@ struct df_card {
     double gpu_pre, gpu_step, gpu_gen;     /* GPU seconds in df_card_prefill, df_card_step, df_card_generate */
     long launches, steps;
     int profile, kprof, dry, n_kt;
-    struct { void *fn; const char *tag; size_t threads; long n; double t, tmin; } kt[256];
+    struct { void *fn; const char *tag; size_t threads; int nb; long n; double t, tmin; } kt[512];   /* nb: positions in the launch's pass (0: a step) */
     const char *tag;
     void *f_nop;
     cu_ptr nop_arg;
@@ -1387,9 +1387,9 @@ static void fire(df_card *c, void *fn, size_t threads, unsigned bx, void **p) {
         go(fn, threads, bx, p);
         wait_all();
         double t = g_gpu_s - t0;
-        for (; i < c->n_kt; i++) if (c->kt[i].fn == real && c->kt[i].threads == threads && c->kt[i].tag == tag) break;
-        if (i == 256) return;
-        if (i == c->n_kt) { c->kt[i].fn = real; c->kt[i].threads = threads; c->kt[i].tag = tag; c->kt[i].tmin = t; c->n_kt++; }
+        for (; i < c->n_kt; i++) if (c->kt[i].fn == real && c->kt[i].threads == threads && c->kt[i].tag == tag && c->kt[i].nb == c->nb) break;
+        if (i == 512) return;
+        if (i == c->n_kt) { c->kt[i].fn = real; c->kt[i].threads = threads; c->kt[i].tag = tag; c->kt[i].nb = c->nb; c->kt[i].tmin = t; c->n_kt++; }
         c->kt[i].n++; c->kt[i].t += t;
         if (t < c->kt[i].tmin) c->kt[i].tmin = t;
         return;
@@ -2265,8 +2265,8 @@ void df_card_report(const df_card *c, FILE *f) {
         for (int i = 0; i < c->n_kt; i++) {
             const char *n = "?";
             for (int k = 0; k < c->n_kn; k++) if (c->kn[k].fn == c->kt[i].fn) n = c->kn[k].name;
-            fprintf(f, "kernel %-18s %-12s %10zu threads %7.1f per position  mean %8.1f us  least %8.1f us  %8.3f ms per position\n", n,
-                    c->kt[i].tag ? c->kt[i].tag : "", c->kt[i].threads, (double)c->kt[i].n / (double)units,
+            fprintf(f, "kernel %-18s %-12s nb %4d %10zu threads %7.1f per position  mean %8.1f us  least %8.1f us  %8.3f ms per position\n", n,
+                    c->kt[i].tag ? c->kt[i].tag : "", c->kt[i].nb, c->kt[i].threads, (double)c->kt[i].n / (double)units,
                     1e6 * c->kt[i].t / (double)c->kt[i].n, 1e6 * c->kt[i].tmin, 1e3 * c->kt[i].t / (double)units);
         }
     }
