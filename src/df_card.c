@@ -48,22 +48,44 @@ static void *kfn_m(const char *n) { return opt_tensor ? kfn(n) : NULL; }
 static void go(void *fn, size_t threads, unsigned bx, void **p) { df_fwd_emu_launch(fn, (unsigned)((threads + bx - 1) / bx * bx), bx, p); }
 static void wait_all(void) {}
 static int fits(void *fn, int threads) { (void)fn; (void)threads; return 1; }
-/* Recorded launches in emulation: the list, with each launch's parameters copied when it is added,
-   replayed in order (a graph's launches here form a chain, or groups that do not depend on each other). */
+/* Recorded launches in emulation: the list, with each launch's parameters and the launches it waits for
+   copied when it is added, replayed in order. With DF_EMU_REV=1 the last launch whose waits are all
+   done runs first: a group runs back to front, so a launch that reads another's output without
+   waiting for it reads old bytes and the check fails. */
 void **df_fwd_emu_snap(void *fn, void **params);
-typedef struct { void *fn; unsigned threads, bx; void **p; } emu_node;
+typedef struct { void *fn; unsigned threads, bx; void **p; int nd, dep[8]; } emu_node;
 typedef struct { emu_node *n; int len, cap; } emu_graph;
 static const char *graph_open(void) { return NULL; }
 static void *graph_new(void) { emu_graph *g = (emu_graph *)calloc(1, sizeof *g); if (!g) refuse("host memory", 0); return g; }
 static void *graph_add(void *gp, void **deps, int n, void *fn, unsigned gx, unsigned bx, void **params) {
     emu_graph *g = (emu_graph *)gp;
-    (void)deps; (void)n;
     if (g->len == g->cap && !(g->n = (emu_node *)realloc(g->n, sizeof *g->n * (size_t)(g->cap = g->cap ? 2 * g->cap : 1024)))) refuse("host memory", 0);
-    g->n[g->len] = (emu_node){fn, gx * bx, bx, df_fwd_emu_snap(fn, params)};
-    return &g->n[g->len++];
+    emu_node *e = &g->n[g->len++];
+    *e = (emu_node){fn, gx * bx, bx, df_fwd_emu_snap(fn, params), n, {0}};
+    for (int i = 0; i < n; i++) e->dep[i] = (int)(intptr_t)deps[i] - 1;
+    return (void *)(intptr_t)g->len;      /* the node's place + 1: the list moves as it grows */
 }
 static void *graph_exec(void *g) { return g; }
-static void graph_run(void *gp) { emu_graph *g = (emu_graph *)gp; for (int i = 0; i < g->len; i++) df_fwd_emu_launch(g->n[i].fn, g->n[i].threads, g->n[i].bx, g->n[i].p); }
+static void graph_run(void *gp) {
+    emu_graph *g = (emu_graph *)gp;
+    const char *v = getenv("DF_EMU_REV");
+    char *done = (char *)calloc((size_t)g->len + 1, 1);
+    if (!done) refuse("host memory", 0);
+    for (int k = 0; k < g->len; k++) {
+        int i = k;
+        if (v && *v == '1') {
+            for (i = g->len - 1; i >= 0; i--) {
+                int ready = !done[i];
+                for (int d = 0; ready && d < g->n[i].nd; d++) ready = done[g->n[i].dep[d]];
+                if (ready) break;
+            }
+            if (i < 0) refuse("a recorded graph with a cycle", 0);
+        }
+        done[i] = 1;
+        df_fwd_emu_launch(g->n[i].fn, g->n[i].threads, g->n[i].bx, g->n[i].p);
+    }
+    free(done);
+}
 static inline int dev_sm_count(void) { return 0; }
 #else
 static void *fwd_mod, *fwd80_mod;     /* fwd80_mod: the tensor-core kernels (ptx/df_fwd80.ptx), on a card from sm_80 on */
@@ -968,7 +990,9 @@ static void fire(df_card *c, void *fn, size_t threads, unsigned bx, void **p) {
 #endif
     if (c->gmode == 1) {
         void *node = graph_add(c->gr, c->par ? c->gbase : c->gdep, c->par ? c->n_gbase : c->n_gdep, fn, (unsigned)((threads + bx - 1) / bx), bx, p);
-        if (c->par) c->gnew[c->n_gnew++] = node; else { c->gdep[0] = node; c->n_gdep = 1; }
+        if (!c->par) { c->gdep[0] = node; c->n_gdep = 1; }
+        else if (c->n_gnew < 8) c->gnew[c->n_gnew++] = node;
+        else refuse("a group of more than 8 launches", 0);
         return;
     }
 #ifndef DF_EMU

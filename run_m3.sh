@@ -77,6 +77,14 @@ judge() { # label, log
     grep -E "^state digest|^grid root" "$2"
 }
 root=
+# A run with recorded graphs (no per-layer trace): the logits against the CPU and the pin, every step from a graph.
+judge_graph() { # label, log, pinned logits digest
+    grep -q "^check: the card's bytes equal the CPU's" "$2" || { cat "$2"; echo "FAIL: $1 differs from the CPU pass"; exit 1; }
+    d=$(awk '/^logits digest/ {print $3}' "$2")
+    [ -z "$3" ] || [ "$d" = "$3" ] || { echo "FAIL: $1 digest $d, not $3"; exit 1; }
+    awk '/steps ran as one recorded graph/ {for (i = 2; i < NF; i++) if ($i == "of") {a = $(i - 1); b = $(i + 1)}} END {exit !(a != "" && a == b)}' "$2" || { cat "$2"; echo "FAIL: $1 queued some steps launch by launch"; exit 1; }
+    echo "PASS: $1 equals the CPU pass on the logits of every position; logits digest $d"
+}
 
 check_packed() (
     root=; want=
@@ -127,6 +135,14 @@ if command -v "$cxx" >/dev/null 2>&1; then
         n=${b%-*}; tc=${b#*-}
         "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --grid --check ref --prefill --batch $n --tensor $tc --mma-min 1 $(short_of $n) "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-gt-prefill-$b.log" 2>&1 || true
         judge_gt "host emulation, edition 3, prefill with $n positions in a pass, --tensor $tc" "$out/emu-gt-prefill-$b.log"
+    done
+    # recorded graphs replayed in order, then each group back to front (DF_EMU_REV=1): a launch that reads
+    # the output of another launch of its group fails the second
+    for rev in 0 1; do
+        DF_EMU_REV=$rev "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --graph --check ref "$m2/tiny.gguf" > "$out/emu-graph-$rev.log" 2>&1 || true
+        judge_graph "host emulation, recorded graphs, DF_EMU_REV=$rev" "$out/emu-graph-$rev.log" "$want"
+        DF_EMU_REV=$rev "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --graph --check ref "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-gt-graph-$rev.log" 2>&1 || true
+        judge_graph "host emulation, edition 3, recorded graphs, DF_EMU_REV=$rev" "$out/emu-gt-graph-$rev.log" "$(awk '$1 == "tiny_gt_logits" {print $2}' "$here/DIGESTS")"
     done
     # --place 1 (the default; the legs above name no layout): the experts' gate and up tensors place by place on the card; --place 0: block by block
     "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref --place 0 "$m2/tiny.gguf" > "$out/emu-place.log" 2>&1 || true
