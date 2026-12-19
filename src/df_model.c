@@ -66,8 +66,8 @@ static int ends(const char *s, const char *t) { size_t a = strlen(s), b = strlen
    DF_GT4_E128 the n-gram table only. Any such tensor needs datum.gt.law_edition 3 and the other datum.gt keys, data at a
    multiple of 4 bytes, and every block canonical (df_gt_check). Gate and up of a layer are both edition 3
    or neither, since they read one rotated input. */
-static int opt_direct;     /* df_model_direct */
-void df_model_direct(int on) { opt_direct = on != 0; }
+static int opt_direct;     /* df_model_direct: 0, 1 or 2 */
+void df_model_direct(int on) { opt_direct = on == 2 ? 2 : on != 0; }
 /* Blocks [b0, b1) of t: the first that is not canonical (its rule in *rule), else b1 and *rule 0. */
 static size_t gt_scan(const df_tensor *t, int bb, size_t b0, size_t b1, int *rule) {
     for (size_t b = b0; b < b1; b++) {
@@ -103,6 +103,30 @@ static size_t gt_first_bad(const df_tensor *t, int bb, int *rule) {
     return b;
 }
 
+int df_model_gt_check(const df_tensor *t, const uint8_t *d, size_t b0, size_t k, char *msg, int cap) {
+    int el, bb = df_type_block(t->type, &el);
+    const size_t CH = (size_t)1 << 14, nc = (k + CH - 1) / CH;
+    size_t bad = k; int rule = 0;
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(dynamic, 1)
+#endif
+    for (long ci = 0; ci < (long)nc; ci++) {
+        const size_t e = (size_t)ci * CH + CH < k ? (size_t)ci * CH + CH : k;
+        for (size_t b = (size_t)ci * CH; b < e; b++) {
+            const int r = df_gt_check(t->type, d + b * (size_t)bb);
+            if (!r) continue;
+#ifdef _OPENMP
+            #pragma omp critical(df_gt_first)
+#endif
+            if (b < bad) { bad = b; rule = r; }
+            break;
+        }
+    }
+    if (!rule) return 0;
+    snprintf(msg, (size_t)cap, "tensor %s block %zu: %s (L-8b rule %d)", t->name, b0 + bad, df_gt_rule(rule), rule);
+    return 1;
+}
+
 static void gt_load(ld_t *l, df_model *m) {
     char msg[192];
     const df_gguf *g = m->g;
@@ -123,6 +147,7 @@ static void gt_load(ld_t *l, df_model *m) {
         /* the expert banks go to the card: their check reads past the page cache (direct). The n-gram table
            stays in host memory, read a row per position: its check reads the mapping, which leaves the
            table resident for those reads. */
+        if (opt_direct == 2 && xs) { m->gt_card_check = 1; continue; }     /* the card checks them as it reads them */
         const int direct = opt_direct && xs;
         if (!direct) {     /* the mapping, all cores at once (gt_first_bad) */
             int r = 0;

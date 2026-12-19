@@ -335,6 +335,77 @@ static void place_row(int pl, const uint8_t *in, uint8_t *out) {
 }
 static struct { const df_tensor *t; cu_ptr p; int pl; } seen[2048];  /* a tensor is uploaded once */
 static int n_seen;
+
+/* Edition 3 routed banks when the load left their check to the card (df_model_direct(2)): the file
+   read past the page cache a span at a time into two page-locked buffers, each span checked (L-8b) on
+   all cores, then queued to the card while the next span is read. Same bytes on the card as put(). */
+#define UP_SPAN ((size_t)64 << 20)
+static struct { uint8_t *p[2]; size_t cap; int pinned; } bankbuf;
+static void bankbuf_free(void) {
+    for (int k = 0; k < 2; k++) { if (bankbuf.pinned) pin_free(bankbuf.p[k]); else free(bankbuf.p[k]); bankbuf.p[k] = NULL; }
+    bankbuf.cap = 0; bankbuf.pinned = 0;
+}
+static void refuse_bank(const char *msg) { fprintf(stderr, "df_card: refused: %s\n", msg); exit(3); }
+static cu_ptr bank_up(df_card *c, const df_tensor *t) {
+    int el, bb = df_type_block(t->type, &el);
+    const size_t nb = t->bytes / (size_t)bb, step = UP_SPAN / (size_t)bb;
+    char msg[192];
+    if (!bankbuf.cap) {      /* a span plus the 4096-byte rounding df_gguf_read adds at either end */
+        bankbuf.cap = step * (size_t)bb + 8192;
+        bankbuf.pinned = 1;
+        for (int k = 0; k < 2; k++) if (!(bankbuf.p[k] = (uint8_t *)pin_alloc(bankbuf.cap))) bankbuf.pinned = 0;
+        if (!bankbuf.pinned) {
+            for (int k = 0; k < 2; k++) {
+                pin_free(bankbuf.p[k]);
+#ifdef _WIN32
+                bankbuf.p[k] = (uint8_t *)malloc(bankbuf.cap);         /* no direct reads there: the mapping is read */
+#else
+                void *q = NULL;
+                bankbuf.p[k] = posix_memalign(&q, 4096, bankbuf.cap) ? NULL : (uint8_t *)q;
+#endif
+            }
+            if (!bankbuf.p[0] || !bankbuf.p[1]) refuse("host memory", 0);
+        }
+    }
+    cu_ptr d = dev_alloc(t->bytes ? t->bytes : 1);
+    DIAG(c->bytes += t->bytes);
+    int k = 0;
+    for (size_t b0 = 0; b0 < nb; b0 += step, k ^= 1) {
+        const size_t kb = nb - b0 < step ? nb - b0 : step, n = kb * (size_t)bb;
+        size_t cap = bankbuf.cap;
+        const uint8_t *src = t->data + b0 * (size_t)bb;
+        const uint8_t *q = df_gguf_read(c->m->g, src, n, &bankbuf.p[k], &cap);    /* cap holds: no realloc */
+        if (!q) q = src;                                                      /* the mapping: same bytes */
+        if (df_model_gt_check(t, q, b0, kb, msg, (int)sizeof msg)) refuse_bank(msg);
+        wait_all();                     /* the last span's copy (the other buffer) is done: the next read may refill it */
+        htod_queue(d + b0 * (size_t)bb, q, n);
+    }
+    wait_all();
+    drop(c, t->data, t->bytes);
+    return d;
+}
+/* Every routed bank the load left to the card is on it and checked; a bank that went up some other way
+   (decoded rows) is checked here from its file. */
+static void banks_checked(df_card *c) {
+    const df_gguf *g = c->m->g;
+    uint8_t *buf = NULL; size_t cap = 0;
+    char msg[192];
+    for (int i = 0; i < df_gguf_n_tensors(g); i++) {
+        const df_tensor *t = df_gguf_tensor_at(g, i);
+        if (t->type != DF_GT1_XS && t->type != DF_GT2_XS) continue;
+        int done = 0;
+        for (int j = 0; j < n_seen && !done; j++) done = seen[j].t == t && !seen[j].pl;
+        if (done) continue;
+        int el, bb = df_type_block(t->type, &el);
+        const size_t nb = t->bytes / (size_t)bb, step = UP_SPAN / (size_t)bb;
+        for (size_t b0 = 0; b0 < nb; b0 += step) {
+            const size_t kb = nb - b0 < step ? nb - b0 : step;
+            const uint8_t *src = t->data + b0 * (size_t)bb, *q = df_gguf_read(g, src, kb * (size_t)bb, &buf, &cap);
+            if (df_model_gt_check(t, q ? q : src, b0, kb, msg, (int)sizeof msg)) refuse_bank(msg);
+        }
+    }
+    free(buf);
+}
 /* pl: the count of blocks in a row when the tensor goes up place by place (IQ4_XS), else 0 */
 static cu_ptr tensor(df_card *c, const df_tensor *t, int pl) {
     for (int i = 0; i < n_seen; i++) if (seen[i].t == t) {
@@ -343,6 +414,10 @@ static cu_ptr tensor(df_card *c, const df_tensor *t, int pl) {
     }
     if (n_seen == 2048) refuse("tensor table full", 0);
     size_t cb = card_block(t->type);
+    if (c->m->gt_card_check && !pl && (t->type == DF_GT1_XS || t->type == DF_GT2_XS)) {
+        seen[n_seen].t = t; seen[n_seen].pl = 0; seen[n_seen].p = bank_up(c, t);
+        return seen[n_seen++].p;
+    }
     const uint8_t *data = file_bytes(c, t->data, t->bytes);
     seen[n_seen].t = t; seen[n_seen].pl = pl;
     if (pl) {       /* IQ4_XS only (job) */
@@ -887,6 +962,8 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     wait_all();
     c->k_up_mix.bar = fits(c->k_up_mix.f, BX32W) | fits(c->k_up_mix.b, BX32W) << 1;
     c->k_up_mix_q6.bar = fits(c->k_up_mix_q6.f, BX32W) | fits(c->k_up_mix_q6.b, BX32W) << 1;
+    if (m->gt_card_check) banks_checked(c);
+    bankbuf_free();
     hbuf_free();
     return c;
 }
