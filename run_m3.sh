@@ -132,6 +132,28 @@ if command -v "$cxx" >/dev/null 2>&1; then
         "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --grid --check ref --fuse $f "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-gt-fuse-$f.log" 2>&1 || true
         judge_gt "host emulation, edition 3, --fuse $f" "$out/emu-gt-fuse-$f.log"
     done
+    # edition 3 with the expert banks checked as they go up (datum's load, --host-release 2): the pinned
+    # logits, and every L-8b refusal of fixtures/tiny_gt.refuse with its reason; DF_EMU_SPAN=1000 cuts each
+    # bank into spans of a few blocks, so the next span is read while the last is checked
+    echo 1 > "$out/one.ids"
+    for span in "" 1000; do
+        DF_EMU_SPAN=$span "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --host-release 2 "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-gt-hrel2.log" 2>&1 || true
+        want=$(awk '$1 == "tiny_gt_logits" {print $2}' "$here/DIGESTS")
+        [ "$(awk '/^logits digest/ {print $3}' "$out/emu-gt-hrel2.log")" = "$want" ] || { cat "$out/emu-gt-hrel2.log"; echo "FAIL: host emulation, edition 3, banks checked on upload, DF_EMU_SPAN=$span"; exit 1; }
+        n_ref=0
+        while read -r name off bytes reason; do
+            cp "$here/fixtures/tiny_gt.gguf" "$out/refuse.gguf"; i=0
+            for v in $(echo "$bytes" | tr ',' ' '); do
+                printf "\\$(printf '%03o' "$v")" | dd of="$out/refuse.gguf" bs=1 seek=$((off + i)) conv=notrunc 2>/dev/null; i=$((i + 1))
+            done
+            if DF_EMU_SPAN=$span "$out/m3-emu" --ptx none --ids "$out/one.ids" --host-release 2 "$out/refuse.gguf" "$here/fixtures/tiny.gguf" > /dev/null 2> "$out/refuse.err" ||
+               ! grep -Fq "$reason" "$out/refuse.err"; then
+                echo "FAIL: host emulation, banks checked on upload, DF_EMU_SPAN=$span: $name not refused with '$reason': $(head -1 "$out/refuse.err")"; exit 1
+            fi
+            n_ref=$((n_ref + 1))
+        done < "$here/fixtures/tiny_gt.refuse"
+        echo "PASS: host emulation, edition 3, banks checked on upload, DF_EMU_SPAN=$span: pinned logits, $n_ref refusals with their reasons"
+    done
     for b in 7-1 33-1 33-0; do
         n=${b%-*}; tc=${b#*-}
         "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --grid --check ref --prefill --batch $n --tensor $tc --mma-min 1 $(short_of $n) "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-gt-prefill-$b.log" 2>&1 || true
