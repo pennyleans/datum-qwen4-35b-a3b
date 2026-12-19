@@ -2873,12 +2873,13 @@ static inline void ffx_t_body(device const df_job *jobs, device const df_dev *g,
         }
     }
 }
-/* Down of the picked experts, a threadgroup per (group, 32 of the E rows): dn[pick][r] = down row . h,
-   the pair's input h = g[pick] (its codes in the pick's job). jobs: the ffn_down stage's table in slot 0. */
+/* Down of the picked experts, a threadgroup per (group, 64 of the E rows, one fold): dn[pick][r] = down
+   row . h, the pair's input h = g[pick] (its codes in the pick's job). jobs: the ffn_down stage's table
+   in slot 0. */
 template<int JM>
 static inline void ffd_t_body(device const df_job *jobs, device const df_dev *g, device const int *perm, device const int *grp,
-                              int gmax, u64 slab, int tg, int t, threadgroup tt_share<JM> &sh, threadgroup u64 *wrow, threadgroup u64 *xcol) {
-    const int U = g->n_used, E = g->E, nrt = (E + TT_ROWS - 1) / TT_ROWS, gi = tg / nrt, rt = tg - gi * nrt;
+                              int gmax, u64 slab, int tg, int t, threadgroup tt_share<JM, 2> &sh, threadgroup u64 *wrow, threadgroup u64 *xcol) {
+    const int U = g->n_used, E = g->E, nrt = (E + 2 * TT_ROWS - 1) / (2 * TT_ROWS), gi = tg / nrt, rt = tg - gi * nrt;
     if (gi >= gmax) return;
     const int ncol = grp[3 * gi + 2];
     if (!ncol) return;
@@ -2886,25 +2887,28 @@ static inline void ffd_t_body(device const df_job *jobs, device const df_dev *g,
     device const int *pr = perm + grp[3 * gi + 1];
     device const df_job *b = jobs;
     const int ty = b->type, n = b->n_in, ncf = (ncol + 7) >> 3;
-    const u64 row0 = (u64)ex * (u64)b->pick_rows + (u64)(TT_ROWS * rt);
+    const u64 row0 = (u64)ex * (u64)b->pick_rows + (u64)(2 * TT_ROWS * rt);
     const tt_place q = tt_at(t & 31);
-    const int r = TT_ROWS * rt + 8 * (t >> 5) + q.fm;
-    float v[8];
-    if (t < 32) wrow[t] = TT_ROWS * rt + t < E ? b->w + (row0 + (u64)t) * (u64)b->rb : 0;
-    else if (t < 64) {
-        const int c = t - 32;
+    const int r = 2 * TT_ROWS * rt + 8 * (t >> 5) + q.fm;
+    float v[16];
+    if (t < 64) wrow[t] = 2 * TT_ROWS * rt + t < E ? b->w + (row0 + (u64)t) * (u64)b->rb : 0;
+    else if (t < 96) {
+        const int c = t - 64;
         u64 xp = 0;
         if (c < ncol) { const int p = pr[c]; xp = jobs[p % U].xq + (u64)(p / U) * slab; }
         xcol[c] = xp;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    tt_fold<JM>(sh, wrow, xcol, ty, n, (int)b->pl, ncf, t, v);
-    if (r >= E) return;
-    UNROLL_ALL for (int cf = 0; cf < 4; cf++) UNROLL_ALL for (int i = 0; i < 2; i++) {
-        const int col = 8 * cf + q.fn + i;
-        if (col < ncol) {
-            const int p = pr[col];
-            AT_I(device float *, g->dn, p / U)[(u64)(p % U) * (u64)E + (u64)r] = v[2 * cf + i];
+    tt_fold<JM, 2>(sh, wrow, xcol, ty, n, (int)b->pl, ncf, t, v);
+    for (int m = 0; m < 2; m++) {
+        const int rm = r + TT_ROWS * m;
+        if (rm >= E) break;
+        UNROLL_ALL for (int cf = 0; cf < 4; cf++) UNROLL_ALL for (int i = 0; i < 2; i++) {
+            const int col = 8 * cf + q.fn + i;
+            if (col < ncol) {
+                const int p = pr[col];
+                AT_I(device float *, g->dn, p / U)[(u64)(p % U) * (u64)E + (u64)rm] = v[8 * m + 2 * cf + i];
+            }
         }
     }
 }
@@ -2917,7 +2921,7 @@ kernel void name(constant u64 &jobs [[buffer(0)]], constant u64 &g [[buffer(1)]]
              gmax, slab, (int)tg, (int)t, sh, wrow, xcol); \
 }
 DEF_K_FFT(k_ffx_t2, ffx_t_body, 2, 2)
-DEF_K_FFT(k_ffd_t1, ffd_t_body, 1, 1)
+DEF_K_FFT(k_ffd_t1, ffd_t_body, 1, 2)
 
 /* The FFN's sum for a pass, a thread per (slot, row i): the picks' down rows from dn in pick order,
    weighted as ffn_out_body, then the shared expert's (dn row U) times its gate, into the streams. */
@@ -2941,51 +2945,66 @@ kernel void k_ffn_mix_t(constant u64 &g_p [[buffer(0)]], constant int &nslot [[b
     res_add(g, i, acc);
 }
 
-/* A stage's products in a pass: a threadgroup per (32 rows of one job, 32 slots). Jobs with picks,
-   binary32 rows or no codes are left to other launches. y as mv_put writes it (post, step). */
-template<int JM>
+/* A stage's products in a pass: a threadgroup per (rows of one job, 32 slots). Jobs with picks,
+   binary32 rows or no codes are left to other launches. y as mv_put writes it (post, step). NM == 2:
+   one fold takes a SWIGLU job's gate and up rows (32 of each) or 64 rows of any other job, the codes
+   staged once for both; NM == 1: 32 rows, a SWIGLU job's up rows in a second fold. */
+template<int JM, int NM>
 static inline void mvt_body(device const df_job *jobs, int njobs, device const int *pp, int nslot, u64 slab, int tg, int t,
-                            threadgroup tt_share<JM> &sh, threadgroup u64 *wrow, threadgroup u64 *xcol) {
+                            threadgroup tt_share<JM, NM> &sh, threadgroup u64 *wrow, threadgroup u64 *xcol) {
     const int nct = (nslot + TT_COLS - 1) / TT_COLS, ct = tg % nct;
-    int w = tg / nct, j = 0;
-    while (j < njobs) { const int nrt = (jobs[j].n_out + TT_ROWS - 1) / TT_ROWS; if (w < nrt) break; w -= nrt; j++; }
+    int w = tg / nct, j = 0, sw = 0;
+    while (j < njobs) {
+        sw = jobs[j].post == DF_POST_SWIGLU;
+        const int rows = NM == 2 && !sw ? 2 * TT_ROWS : TT_ROWS, nrt = (jobs[j].n_out + rows - 1) / rows;
+        if (w < nrt) break;
+        w -= nrt; j++;
+    }
     if (j == njobs) return;
     device const df_job *b = jobs + j;
     if (!CODED(b->type) || b->pick || !b->xq) return;
     const int slot0 = TT_COLS * ct, ncol = nslot - slot0 < TT_COLS ? nslot - slot0 : TT_COLS, ncf = (ncol + 7) >> 3;
     const tt_place q = tt_at(t & 31);
-    const int r = TT_ROWS * w + 8 * (t >> 5) + q.fm, nh = b->post == DF_POST_SWIGLU ? 2 : 1;
-    float v[2][8];
-    if (t < 32) wrow[t] = TT_ROWS * w + t < b->n_out ? b->w + (u64)(TT_ROWS * w + t) * (u64)b->rb : 0;
-    else if (t < 64) xcol[t - 32] = t - 32 < ncol ? b->xq + (u64)(slot0 + t - 32) * slab : 0;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    tt_fold<JM>(sh, wrow, xcol, b->type, b->n_in, (int)b->pl, ncf, t, v[0]);
-    if (nh == 2) {
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (t < 32) wrow[t] = TT_ROWS * w + t < b->n_out ? b->w2 + (u64)(TT_ROWS * w + t) * (u64)b->rb : 0;
-        tt_fold<JM>(sh, wrow, xcol, b->type, b->n_in, (int)b->pl, ncf, t, v[1]);
+    const int both = NM == 2 && sw, r0 = (both || NM == 1 ? TT_ROWS : 2 * TT_ROWS) * w, n_out = b->n_out;
+    float v[2 * 8];
+    if (t < 32) wrow[t] = r0 + t < n_out ? b->w + (u64)(r0 + t) * (u64)b->rb : 0;
+    else if (NM == 2 && t < 64) {
+        const int rr = both ? r0 + t - 32 : r0 + t;
+        wrow[t] = rr < n_out ? (both ? b->w2 : b->w) + (u64)rr * (u64)b->rb : 0;
     }
-    if (r >= b->n_out) return;
-    UNROLL_ALL for (int cf = 0; cf < 4; cf++) UNROLL_ALL for (int i = 0; i < 2; i++) {
-        const int col = 8 * cf + q.fn + i;
-        if (col < ncol) {
-            const int slot = slot0 + col, e = 2 * cf + i;
-            mv_put(AT_I(device const df_job *, (u64)b, slot), r, *AT_I(device const int *, (u64)pp, slot),
-                   nh == 2 ? silu1(v[0][e]) * v[1][e] : v[0][e]);
+    else if (t >= 64 && t < 96) xcol[t - 64] = t - 64 < ncol ? b->xq + (u64)(slot0 + t - 64) * slab : 0;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    tt_fold<JM, NM>(sh, wrow, xcol, b->type, b->n_in, (int)b->pl, ncf, t, v);
+    if (NM == 1 && sw) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (t < 32) wrow[t] = r0 + t < n_out ? b->w2 + (u64)(r0 + t) * (u64)b->rb : 0;
+        tt_fold<JM, NM>(sh, wrow, xcol, b->type, b->n_in, (int)b->pl, ncf, t, v + 8);
+    }
+    const int nm = NM == 2 && !sw ? 2 : 1;
+    for (int m = 0; m < nm; m++) {
+        const int r = r0 + TT_ROWS * m + 8 * (t >> 5) + q.fm;
+        if (r >= n_out) break;
+        UNROLL_ALL for (int cf = 0; cf < 4; cf++) UNROLL_ALL for (int i = 0; i < 2; i++) {
+            const int col = 8 * cf + q.fn + i;
+            if (col < ncol) {
+                const int slot = slot0 + col, e = 2 * cf + i;
+                mv_put(AT_I(device const df_job *, (u64)b, slot), r, *AT_I(device const int *, (u64)pp, slot),
+                       sw ? silu1(v[e]) * v[8 + e] : v[8 * m + e]);
+            }
         }
     }
 }
-#define DEF_K_MVT(name, JM) \
+#define DEF_K_MVT(name, JM, NM) \
 kernel void name(constant u64 &jobs [[buffer(0)]], constant int &njobs [[buffer(1)]], constant u64 &pp [[buffer(2)]], \
                  constant int &nslot [[buffer(3)]], constant u64 &slab [[buffer(4)]], \
                  uint tg [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]]) { \
-    threadgroup tt_share<JM> sh; threadgroup u64 wrow[TT_ROWS], xcol[TT_COLS]; \
-    mvt_body<JM>(reinterpret_cast<device const df_job *>(jobs), njobs, CI(pp), nslot, slab, (int)tg, (int)t, sh, wrow, xcol); \
+    threadgroup tt_share<JM, NM> sh; threadgroup u64 wrow[NM * TT_ROWS], xcol[TT_COLS]; \
+    mvt_body<JM, NM>(reinterpret_cast<device const df_job *>(jobs), njobs, CI(pp), nslot, slab, (int)tg, (int)t, sh, wrow, xcol); \
 }
-DEF_K_MVT(k_mvt1, 1)
-DEF_K_MVT(k_mvt2, 2)
-DEF_K_MVT(k_mvt4, 4)
-DEF_K_MVT(k_mvt8, 8)
+DEF_K_MVT(k_mvt1, 1, 2)
+DEF_K_MVT(k_mvt2, 2, 2)
+DEF_K_MVT(k_mvt4, 4, 2)
+DEF_K_MVT(k_mvt8, 8, 1)
 
 /* A pass's hyper-connection mix after the tiled up product: pr[st E + i] holds aux * sigmoid(row . lo)
    (mv_put's DF_POST_GATE, the tv of up_mix_body); a thread per (slot, i) sums the streams in order. */
