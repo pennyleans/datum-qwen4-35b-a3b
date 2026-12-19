@@ -3,7 +3,7 @@
  * IMAGE is a PNG, a JPEG or a binary PPM (P6, maxval 255), decoded by df_img. The picture is resized
  * as stock does (smart_resize, bicubic), then encoded. OUT gets a text line "n_tokens n_embd" then the rows as binary32 (the layout of
  * tools/stock_vis.cpp). Prints the size, the rows and their SHA-256. --check runs a second kernel set
- * and compares bytes. --card FILE (a build with DF_CUDA: ptx/df_vis.ptx) runs the tower on the card too and compares
+ * and compares bytes. --card FILE (a build with DF_CUDA: ptx/df_vis.ptx; with DF_METAL: src/df_vis.metal) runs the tower on the card too and compares
  * its rows with the CPU's; --card-only skips the CPU. Times are wall seconds. vis --pixels [--min-tokens N] [--max-tokens N] IMAGE stops after the resize (no tower). */
 #include "df_vis.h"
 #include "df_img.h"
@@ -60,12 +60,12 @@ int main(int argc, char **argv) {
         else if (np < 2) pos[np++] = argv[i];
         else np = 3;
     }
-#ifndef DF_CUDA
-    if (card) { fprintf(stderr, "vis: --card needs a build with DF_CUDA\n"); return 2; }
+#if !defined(DF_CUDA) && !defined(DF_METAL)
+    if (card) { fprintf(stderr, "vis: --card needs a build with DF_CUDA or DF_METAL\n"); return 2; }
 #endif
     if ((card_only && !card) || (card_only && check)) np = 3;
     if (np != 2 - pixels || threads < 1 || min_tok < 1 || max_tok < min_tok || max_tok > 16384) {
-        fprintf(stderr, "usage: vis [--threads N] [--check ref|avx2|neon] [--card PTX [--card-only]] [--min-tokens N] [--max-tokens N] [--out FILE] MMPROJ.gguf IMAGE\n"
+        fprintf(stderr, "usage: vis [--threads N] [--check ref|avx2|neon] [--card PTX|METAL [--card-only]] [--min-tokens N] [--max-tokens N] [--out FILE] MMPROJ.gguf IMAGE\n"
                         "       vis --pixels [--min-tokens N] [--max-tokens N] IMAGE\n");
         return 2;
     }
@@ -99,7 +99,7 @@ int main(int argc, char **argv) {
         df_sha256(out, (size_t)n * v.n_out * sizeof *out, sh); df_hex(sh, 32, hx);
         printf("rows %d of %d, %s digest %s (%.2f s)\n", n, v.n_out, K->name, hx, now() - t0);
     }
-#ifdef DF_CUDA
+#if defined(DF_CUDA) || defined(DF_METAL)
     if (card) {
         float *oc = malloc((size_t)n * v.n_out * sizeof *oc);
         t0 = now();

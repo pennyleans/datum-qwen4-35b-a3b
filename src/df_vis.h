@@ -43,10 +43,11 @@ void df_vis_layout(int pw, int ph, int *py, int *px, float *cs);
 void df_vis_positions(const df_vis *v, int pw, int ph, float *out);
 void df_vis_patches(const df_vis *v, const uint8_t *rgb, int W, const int *py, const int *px, int n, float *pv);
 
-/* The tower on the card (df_vis_card.c with ptx/df_vis.ptx; with DF_EMU on the host): the same rows as
- * df_vis_encode. new: uploads the weights (BF16 or F32 matrices), NULL with a message in err when it cannot. */
+/* The tower on the card (df_vis_card.c with ptx/df_vis.ptx, with DF_EMU on the host; on Apple's GPU
+ * df_vis_metal.m with src/df_vis.metal): the same rows as df_vis_encode. new: uploads the weights (BF16 or
+ * F32 matrices), NULL with a message in err when it cannot. */
 typedef struct df_vis_card df_vis_card;
-df_vis_card *df_vis_card_new(const df_vis *v, const char *ptx_path, char *err, int cap);
+df_vis_card *df_vis_card_new(const df_vis *v, const char *module_path, char *err, int cap);
 int df_vis_card_encode(df_vis_card *c, const uint8_t *rgb, int W, int H, float *out);
 void df_vis_card_free(df_vis_card *c);
 
