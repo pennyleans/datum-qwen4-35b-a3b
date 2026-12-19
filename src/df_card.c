@@ -38,6 +38,7 @@ static int opt_slots = 1;   /* positions a prefill pass can hold */
 static int opt_tensor = 1;  /* a prefill pass runs its coded products on the integer tensor cores (_m kernels) where the card has them */
 static int opt_mma_min = DF_CARD_MMA_MIN; /* ... when it holds at least this many positions (fewer: each position's step bodies, the _b twins) */
 static int opt_short = DF_CARD_SHORT;     /* a pass of at most this many positions reads each row with no pick once for all of them (the _t kernels; 0: never) */
+static int opt_short_kinds = DF_CARD_SHORT_KINDS;     /* which of the _t forms (bits in KT order) such a pass takes */
 static int opt_attn = 3;    /* a step's attention: 1 the softmax a block a head (else a warp), 2 the value sums a block per (two heads, 32 elements)
                                (else a warp per 4 elements), 4 the logits as a pass takes them, a warp per (KV head, 32 cells) (else per (head, cell)) */
 #ifdef DF_EMU
@@ -103,7 +104,7 @@ static int fits(void *fn, int threads) {
 }
 #endif
 
-typedef struct { void *f, *b, *m; const unsigned *bx; int bar; void *t; } kern;   /* a kernel, its prefill twin, its tensor-core form if it has one, its threads per block; bar: the driver takes it in blocks of 32 warps; t: its short-pass form (name_t) if it has one */
+typedef struct { void *f, *b, *m; const unsigned *bx; int bar; void *t; int tk; } kern;   /* a kernel, its prefill twin, its tensor-core form if it has one, its threads per block; bar: the driver takes it in blocks of 32 warps; t: its short-pass form (name_t) if it has one, tk its bit in --short-kinds */
 static const unsigned BX32W = 1024;
 typedef struct {
     cu_ptr jobs;
@@ -550,7 +551,7 @@ static void *lookup(df_card *c, const char *name, int variant) {
     return fn;
 }
 static kern kget(df_card *c, const char *name, const unsigned *bx, int twin) {
-    kern k = {NULL, NULL, NULL, bx, 0, NULL};
+    kern k = {NULL, NULL, NULL, bx, 0, NULL, 0};
     k.f = lookup(c, name, 0);
     if (twin >= 1) k.b = lookup(c, name, 1);
     if (twin >= 2) k.m = lookup(c, name, 2);
@@ -841,8 +842,8 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 #endif
     K(k_ple_gate, BXW);
     if (m->gt) { K(k_fwht64, BXW); K(k_act64r, BXW); K(k_mv_gt, BXF); K(k_ffn_out_gt8, BXF); }
-#define KT(name) c->name.t = lookup(c, #name, 3)
-    KT(k_mv); KT(k_mv_q8); KT(k_mv_qk); KT(k_mv_q6); KT(k_mv_iq4); KT(k_out_res); KT(k_out_res_q8);
+#define KT(name, bit) c->name.t = lookup(c, #name, 3), c->name.tk = bit
+    KT(k_mv, 1); KT(k_mv_q8, 2); KT(k_mv_qk, 4); KT(k_mv_q6, 8); KT(k_mv_iq4, 16); KT(k_out_res, 32); KT(k_out_res_q8, 64);
 #undef K
 #undef KM
 #undef KT
@@ -931,6 +932,7 @@ int df_card_tensor(int on) {
 }
 int df_card_mma_min(int n) { if (n < 1 || n > 4096) return 1; opt_mma_min = n; return 0; }
 int df_card_short(int n) { if (n < 0 || n > 8) return 1; opt_short = n; return 0; }
+int df_card_short_kinds(int bits) { if (bits < 0 || bits > 127) return 1; opt_short_kinds = bits; return 0; }
 int df_card_attn(int bits) { if (bits < 0 || bits > 7) return 1; opt_attn = bits; return 0; }
 #ifndef DF_INFERENCE
 int df_card_tensor_on(const df_card *c, uint8_t sha[32]) {
@@ -1029,7 +1031,7 @@ static void kick(df_card *c, kern k, size_t threads, void **p, int np) {
 }
 /* A short pass over rows with no pick: the _t form of k, `threads` threads for all of the pass's
    positions (it reads each row once for them all), then their count and the slab. */
-static int short_pass(const df_card *c, stage_t s, kern k) { return c->nb && c->nb <= opt_short && !s.deep && !s.picks && k.t; }
+static int short_pass(const df_card *c, stage_t s, kern k) { return c->nb && c->nb <= opt_short && !s.deep && !s.picks && k.t && (opt_short_kinds & k.tk); }
 static void kick_t(df_card *c, kern k, size_t threads, void **p, int np) {
     void *a[12];
     memcpy(a, p, sizeof(void *) * (size_t)np);

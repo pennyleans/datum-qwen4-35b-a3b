@@ -32,6 +32,9 @@
  * --short N  a pass of at most N positions off the tensor cores reads each row of a product with no
  *            pick once for all of them (0 unless given: never; on the 3090 Ti MTP 3 on p1 ran 151.8
  *            tok/s without them against 145.2 with 8). The same bytes.
+ * --short-kinds N which products such a pass reads that way, bits (127 unless given: all): rows of
+ *            1 other types, 2 Q8_0, 4 Q4_K, 8 Q6_K (the head), 16 IQ4_XS; output products with the
+ *            residual add, 32 of other types, 64 of Q8_0. The same bytes.
  * --attn N   a step's attention kernels, bits (3 unless given): 1 the softmax a block a head,
  *            2 the value sums a block per (two heads, 32 elements), 4 the logits in a pass's form;
  *            a bit not set keeps the earlier warp-per-item form. The same bytes.
@@ -231,6 +234,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--short") && i + 1 < argc) {
 #ifndef DF_METAL
             if (df_card_short(atoi(argv[++i]))) { fprintf(stderr, "refused: --short takes 0 to 8\n"); return 2; }
+#else
+            ++i;
+#endif
+        }
+        else if (!strcmp(argv[i], "--short-kinds") && i + 1 < argc) {
+#ifndef DF_METAL
+            if (df_card_short_kinds(atoi(argv[++i]))) { fprintf(stderr, "refused: --short-kinds takes 0 to 127\n"); return 2; }
 #else
             ++i;
 #endif
