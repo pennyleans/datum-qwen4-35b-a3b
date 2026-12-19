@@ -846,7 +846,7 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
     s.loopback = !strcmp(cfg->host, "127.0.0.1") || !strcmp(cfg->host, "localhost") || !strcmp(cfg->host, "::1");
     pthread_mutex_init(&s.mu, NULL); pthread_cond_init(&s.cv, NULL);
     if (cfg->receipts) mkdir(cfg->receipts, 0755);
-    if (cfg->store) {                           /* every thread made from here on leaves these signals to the parker */
+    if (cfg->store) {                           /* blocked from main on (datum.c), before the card's threads: the parker takes them */
         sigset_t set;
         sigemptyset(&set); sigaddset(&set, SIGTERM); sigaddset(&set, SIGINT); sigaddset(&set, SIGHUP);
         pthread_t th;

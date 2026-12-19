@@ -29,6 +29,7 @@
 #define isatty _isatty
 #define fileno _fileno
 #else
+#include <pthread.h>
 #include <unistd.h>
 #endif
 
@@ -278,6 +279,14 @@ int main(int argc, char **argv) {
     if (c && !strcmp(cmd, "feed")) { stop1 = df_chat_id(c, DF_IM_END); stop2 = df_chat_id(c, DF_EOT); }
     if (!strcmp(cmd, "feed") && cfg.max == 0) cfg.max = 256;
 
+#ifndef _WIN32
+    if (!strcmp(cmd, "serve") && cfg.store) {  /* before any thread starts (the card's, the loader's): every thread then
+                                                   leaves the stop signals to the server's parker, which stores the start */
+        sigset_t set;
+        sigemptyset(&set); sigaddset(&set, SIGTERM); sigaddset(&set, SIGINT); sigaddset(&set, SIGHUP);
+        pthread_sigmask(SIG_BLOCK, &set, NULL);
+    }
+#endif
     df_run *run = df_run_open(cfg.target, cfg.paths, cfg.n_paths, cfg.ctx, cfg.keep, err, sizeof err);
     if (!run) { fprintf(stderr, "refused: %s\n", err); df_chat_close(c); return 3; }
     if (cfg.vis) {
