@@ -103,7 +103,12 @@ static inline float bits_f32(u32 u) { return as_type<float>(u); }
 static inline u32 f32_bits(float f) { return as_type<u32>(f); }
 
 static inline u32 rd16(device const u8 *p) { return (u32)p[0] | ((u32)p[1] << 8); }
-static inline u32 rd32(device const u8 *p) { return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24); }
+/* Every rd32 reads a Q8_0 or Q6_K block field at an even offset of an even-sized row (34 or 210 bytes a
+   block; tensors start on GGUF's 32-byte alignment), so two 16-bit loads serve. */
+static inline u32 rd32(device const u8 *p) {
+    device const ushort *h = reinterpret_cast<device const ushort *>(p);
+    return (u32)h[0] | ((u32)h[1] << 16);
+}
 
 static inline float half_to_f32(u32 h) {
     u32 s = (h >> 15) << 31, e = (h >> 10) & 31, m = h & 1023;
@@ -830,15 +835,15 @@ static inline float run_term(int type, thread const run_t *R, device const u8 *x
    S = sum (d0 x0 + d1 x1) comes back as (sum + 2^15) >> 16 (arithmetic) whenever |S| < 2^15 and the low
    sum |L| = |sum d0 x1| < 2^15, which every use below keeps (codes |x| <= 127):
      GT1_XS, GT2_XS digit planes d in 0..2, 8 pairs a half: |S| <= 4,064, |L| <= 2,032;
-     Q4_K nibbles 0..15, 8 pairs a half: |S| <= 30,480, |L| <= 15,240.
+     Q6_K values -32..31, 4 pairs a quarter: |S| <= 32,512, |L| <= 16,256.
    So ta and tb are the same integers run_term forms, and every float operation after them is unchanged.
    Pairing: GT elements (e, e + 8) of a half (digits e and e + 8 of a 32-bit plane word sit 16 bits apart);
-   Q4_K elements (4c + i, 4c + i + 2) of a half (bytes i and i + 2 of word c). */
+   Q6_K elements (4c + i, 4c + i + 2) of a half (bytes i and i + 2 of word c). Q4_K by pairs measured no gain. */
 struct xp_t { u32 b[16]; int sa, sb; };
 static inline xp_t x_pairs(int type, thread const xs_t &X) {
     xp_t P;
     P.sa = 0; P.sb = 0;
-    if (type == 12) {
+    if (type == 14) {
         UNROLL_ALL for (int c = 0; c < 4; c++) {
             const char4 va = as_type<char4>(X.qa[c]), vb = as_type<char4>(X.qb[c]);
             P.b[2 * c]         = (u32)((int)va.z + (int)va.x * 65536); P.b[2 * c + 1]     = (u32)((int)va.w + (int)va.y * 65536);
@@ -867,23 +872,28 @@ static inline int gt_half(u32 w, thread const u32 *b) {
 /* run_load + run_term for GT1_XS, GT2_XS and Q4_K by pair words; the same acc. */
 static inline float pair_term(int type, device const u8 *row, int k, int j, thread const xs_t &X, thread const xp_t &P, float acc) {
     const int b = k >> 3;
-    if (type == 12) {
-        device const u8 *blk = row + 144 * b;
-        const uint4 hd = *reinterpret_cast<device const uint4 *>(blk);
-        const u32 h = hd.x, pa = hd.y, pb = hd.z, pc = hd.w;
-        device const u8 *ql = blk + 16 + 32 * (j >> 1);
-        const u32 sh = (u32)(4 * (j & 1));
-        const uint4 qla = *reinterpret_cast<device const uint4 *>(ql);
-        const uint4 qlb = *reinterpret_cast<device const uint4 *>(ql + 16);
-        const u32 wa[4] = {qla.x, qla.y, qla.z, qla.w}, wb[4] = {qlb.x, qlb.y, qlb.z, qlb.w};
-        u32 aa = 0u, ab = 0u;
-        UNROLL_ALL for (int c = 0; c < 4; c++) {
-            aa += ((wa[c] >> sh) & 0x000F000Fu) * P.b[2 * c] + ((wa[c] >> (sh + 8u)) & 0x000F000Fu) * P.b[2 * c + 1];
-            ab += ((wb[c] >> sh) & 0x000F000Fu) * P.b[8 + 2 * c] + ((wb[c] >> (sh + 8u)) & 0x000F000Fu) * P.b[8 + 2 * c + 1];
+    if (type == 14) {
+        device const u8 *blk = row + 210 * b;
+        device const u8 *ql = blk + 64 * (j >> 2) + 32 * (j & 1);
+        device const u8 *qh = blk + 128 + 32 * (j >> 2);
+        const u32 sh = (u32)(4 * ((j >> 1) & 1)), qsh = (u32)(2 * (j & 3));
+        int t[2];
+        UNROLL_ALL for (int h = 0; h < 2; h++) {
+            int sum = 0;
+            UNROLL_ALL for (int q = 0; q < 2; q++) {
+                u32 acc2 = 0u;
+                UNROLL_ALL for (int c = 2 * q; c < 2 * q + 2; c++) {
+                    const u32 wl = rd32(ql + 16 * h + 4 * c), wh = rd32(qh + 16 * h + 4 * c);
+                    UNROLL_ALL for (int i = 0; i < 2; i++) {
+                        const u32 d = (((wl >> (sh + 8u * (u32)i)) & 0x000F000Fu) | (((wh >> (qsh + 8u * (u32)i)) & 0x00030003u) << 4)) - 0x00200020u;
+                        acc2 += d * P.b[8 * h + 2 * c + i];
+                    }
+                }
+                sum += pair_mid(acc2);
+            }
+            t[h] = sum;
         }
-        const int ta = pair_mid(aa), tb = pair_mid(ab), sc = q4k_sc(pa, pc, j), mn = q4k_mn(pb, pc, j);
-        acc = FMA((float)(sc * ta + sc * tb), half_f(h & 65535u) * X.fx, acc);
-        return FMA(-(float)(mn * X.mx), half_f(h >> 16) * X.fx, acc);
+        return FMA((float)((int)(i8)blk[192 + 2 * j] * t[0] + (int)(i8)blk[192 + 2 * j + 1] * t[1]), half_f(rd16(blk + 208)) * X.fx, acc);
     }
     device const u8 *blk = row + (type == 1002 ? 116 : 64) * b;
     const u64 lo = gt_run(blk + 12, j);
@@ -895,7 +905,7 @@ static inline float pair_term(int type, device const u8 *row, int k, int j, thre
     const int sc = (int)(i8)blk[4 + j];
     return FMA((float)(sc * ta + sc * tb), half_f(rd16(blk)) * X.fx, acc);
 }
-static inline bool pair_type(int type) { return type == 12 || type == 1001 || type == 1002; }
+static inline bool pair_type(int type) { return type == 14 || type == 1001 || type == 1002; }
 
 constant i8 k_iq4_lut[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
 
