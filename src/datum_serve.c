@@ -41,6 +41,8 @@ typedef struct {
     unsigned long count;                     /* answers given, for ids */
     long long started;
     int loopback, live;                      /* bound to this machine only; connections open */
+    int ctx; char device[64];                /* the run's, kept for answers given while it is let go */
+    double last;                             /* when the last answer ended (or the server started) */
 } server;
 
 #define BODY_MAX (8L << 20)                 /* bytes a request body may take */
@@ -440,6 +442,41 @@ static void write_receipt(server *s, const job *j, const request *q, const db *r
     fclose(f);
 }
 
+static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + t.tv_nsec * 1e-9; }
+
+/* The model in memory again, by the request whose turn it is (the turn keeps everyone else off s->r). */
+static int reload(server *s, char *err) {
+    const datum_cfg *cfg = s->cfg;
+    double t0 = now_s();
+    df_run *r = df_run_open(cfg->target, cfg->paths, cfg->n_paths, cfg->ctx, cfg->keep, err, 256);
+    if (!r) { fprintf(stderr, "datum: the model would not load again: %s\n", err); return 1; }
+    df_run_stash(r, (size_t)cfg->stash_mb << 20);
+    pthread_mutex_lock(&s->mu); s->r = r; pthread_mutex_unlock(&s->mu);
+    fprintf(stderr, "datum: the model loaded again in %.1f s\n", now_s() - t0);
+    return 0;
+}
+
+/* Lets the model go after keep_alive seconds with no request: it takes a turn of its own, so no answer is running
+   or waiting when the run closes, and the next request loads it again in its turn. */
+static void *keeper(void *arg) {
+    server *s = (server *)arg;
+    for (;;) {
+        struct timespec w = {2, 0}; nanosleep(&w, NULL);
+        pthread_mutex_lock(&s->mu);
+        if (!s->r || s->serving != s->next_ticket || now_s() - s->last < s->cfg->keep_alive) { pthread_mutex_unlock(&s->mu); continue; }
+        unsigned long t = s->next_ticket++;     /* serving == t: the turn is the keeper's at once */
+        df_run *r = s->r; s->r = NULL;
+        pthread_mutex_unlock(&s->mu);
+        df_run_close(r);
+        fprintf(stderr, "datum: the model left memory after %d s with no request; the next request loads it again\n", s->cfg->keep_alive);
+        pthread_mutex_lock(&s->mu);
+        if (s->serving == t) s->serving++;
+        pthread_cond_broadcast(&s->cv);
+        pthread_mutex_unlock(&s->mu);
+    }
+    return NULL;
+}
+
 static void answer(conn *k, const request *q, int api, const dj *body) {
     server *s = k->s;
     params p;
@@ -455,8 +492,8 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     df_pics *pics = datum_pics(s->cfg);
     int n = prompt_of(s->c, api, &p, NULL, pics, s->cfg->image_pad, &ids, marks, &nm, err);
     if (n < 0) { error(k, q, 400, "invalid_request_error", err); df_pics_free(pics); return; }
-    if (n >= df_run_ctx(s->r)) {
-        snprintf(err, sizeof err, "the prompt has %d tokens; the context holds %d (start datum with a larger --ctx)", n, df_run_ctx(s->r));
+    if (n >= s->ctx) {
+        snprintf(err, sizeof err, "the prompt has %d tokens; the context holds %d (start datum with a larger --ctx)", n, s->ctx);
         error(k, q, 400, "context_length_exceeded", err); free(ids); df_pics_free(pics); return;
     }
     /* stop strings */
@@ -483,6 +520,12 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
              (unsigned)getpid() & 0xffffu, ++s->count);
     pthread_mutex_unlock(&s->mu);
     if (gone(k->fd)) j.failed = 1;              /* left while it waited: its turn passes */
+    if (!j.failed && !s->r && reload(s, err)) {    /* let go while idle, and it would not load again */
+        pthread_mutex_lock(&s->mu); s->serving++; pthread_cond_broadcast(&s->cv); pthread_mutex_unlock(&s->mu);
+        error(k, q, 503, "server_error", err);
+        df_stream_free(j.st); df_grammar_free(j.g); free(ids); df_pics_free(pics);
+        return;
+    }
     if (j.stream && !j.failed) {
         head(k, q, 200, api == API_OPENAI_CHAT || api == API_OPENAI_TEXT ? "text/event-stream" : "application/x-ndjson", -1, 0);
         if (api == API_OPENAI_CHAT) {           /* the role first, as OpenAI sends it */
@@ -535,6 +578,7 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
             flags, n_st, st_bytes >> 20);
     pthread_mutex_lock(&s->mu);
     s->serving++;
+    s->last = now_s();
     pthread_cond_broadcast(&s->cv);
     pthread_mutex_unlock(&s->mu);
 
@@ -651,8 +695,8 @@ static void route(conn *k, request *q) {
             if (q->path[10] == '/' && strcmp(q->path + 11, name)) { error(k, q, 404, "invalid_request_error", "no such model"); return; }
             if (q->path[10] != '/') db_s(&b, "{\"object\":\"list\",\"data\":[");
             db_s(&b, "{\"id\":"); db_str(&b, name, strlen(name));
-            db_printf(&b, ",\"object\":\"model\",\"created\":%lld,\"owned_by\":\"datum\",\"meta\":{\"n_ctx\":%d,\"device\":", s->started, df_run_ctx(s->r));
-            db_str(&b, df_run_device(s->r), strlen(df_run_device(s->r))); db_s(&b, "}}");
+            db_printf(&b, ",\"object\":\"model\",\"created\":%lld,\"owned_by\":\"datum\",\"meta\":{\"n_ctx\":%d,\"device\":", s->started, s->ctx);
+            db_str(&b, s->device, strlen(s->device)); db_s(&b, "}}");
             if (q->path[10] != '/') db_s(&b, "]}");
             reply_db(k, q, 200, &b); db_free(&b); return;
         }
@@ -661,7 +705,15 @@ static void route(conn *k, request *q) {
             char ts[40]; time_t t = (time_t)s->started; struct tm tm; gmtime_r(&t, &tm); strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%SZ", &tm);
             db_s(&b, "{\"models\":[{\"name\":"); db_str(&b, name, strlen(name)); db_s(&b, ",\"model\":"); db_str(&b, name, strlen(name));
             db_printf(&b, ",\"modified_at\":\"%s\",\"size\":%lld,\"digest\":\"\",\"details\":{\"format\":\"gguf\",\"family\":\"qwen4\",\"families\":[\"qwen4\"],\"parameter_size\":\"35B\",\"quantization_level\":\"GT1\"}", ts, model_bytes(s->cfg));
-            if (!strcmp(q->path, "/api/ps")) db_printf(&b, ",\"expires_at\":\"2999-01-01T00:00:00Z\",\"size_vram\":%lld,\"context_length\":%d", model_bytes(s->cfg), df_run_ctx(s->r));
+            if (!strcmp(q->path, "/api/ps")) {       /* what is in memory now, and until when */
+                pthread_mutex_lock(&s->mu);
+                int held = s->r != NULL; double last = s->last;
+                pthread_mutex_unlock(&s->mu);
+                char ex[40] = "2999-01-01T00:00:00Z";
+                if (s->cfg->keep_alive > 0) { time_t e = (time_t)(last + s->cfg->keep_alive); struct tm te; gmtime_r(&e, &te); strftime(ex, sizeof ex, "%Y-%m-%dT%H:%M:%SZ", &te); }
+                if (!held) { b.n = 0; db_s(&b, "{\"models\":[]}"); reply_db(k, q, 200, &b); db_free(&b); return; }
+                db_printf(&b, ",\"expires_at\":\"%s\",\"size_vram\":%lld,\"context_length\":%d", ex, model_bytes(s->cfg), s->ctx);
+            }
             db_s(&b, "}]}");
             reply_db(k, q, 200, &b); db_free(&b); return;
         }
@@ -679,7 +731,7 @@ static void route(conn *k, request *q) {
     else if (!strcmp(q->path, "/api/generate")) answer(k, q, API_OLLAMA_GEN, body);
     else if (!strcmp(q->path, "/api/show")) {
         db_printf(&b, "{\"license\":\"Apache-2.0\",\"modelfile\":\"\",\"parameters\":\"\",\"template\":\"\",\"details\":{\"format\":\"gguf\",\"family\":\"qwen4\",\"families\":[\"qwen4\"],\"parameter_size\":\"35B\",\"quantization_level\":\"GT1\"},"
-                      "\"model_info\":{\"general.architecture\":\"qwen4exp\",\"qwen4exp.context_length\":%d},\"capabilities\":[\"completion\",\"tools\",\"thinking\"]}", df_run_ctx(s->r));
+                      "\"model_info\":{\"general.architecture\":\"qwen4exp\",\"qwen4exp.context_length\":%d},\"capabilities\":[\"completion\",\"tools\",\"thinking\"]}", s->ctx);
         reply_db(k, q, 200, &b);
     }
     else if (!strcmp(q->path, "/api/pull") || !strcmp(q->path, "/api/embed") || !strcmp(q->path, "/api/embeddings") || !strcmp(q->path, "/v1/embeddings"))
@@ -821,6 +873,7 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
     df_run_stash(r, (size_t)cfg->stash_mb << 20);
     if (cfg->vis) body_max = BODY_MAX_PICS;
     s.started = (long long)time(NULL);
+    s.ctx = df_run_ctx(r); snprintf(s.device, sizeof s.device, "%s", df_run_device(r)); s.last = now_s();
     s.loopback = !strcmp(cfg->host, "127.0.0.1") || !strcmp(cfg->host, "localhost") || !strcmp(cfg->host, "::1");
     pthread_mutex_init(&s.mu, NULL); pthread_cond_init(&s.cv, NULL);
     if (cfg->receipts) mkdir(cfg->receipts, 0755);
@@ -841,6 +894,11 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
     freeaddrinfo(ai);
     fprintf(stderr, "Datum %s serving %s on %s, %d positions\n", DATUM_VERSION, cfg->name, df_run_device(r), df_run_ctx(r));
     fprintf(stderr, "  OpenAI API  http://%s:%d/v1   (model \"%s\")\n  Ollama API  http://%s:%d\n", cfg->host, cfg->port, cfg->name, cfg->host, cfg->port);
+    if (cfg->keep_alive > 0) {
+        pthread_t kt;
+        if (!pthread_create(&kt, NULL, keeper, &s)) pthread_detach(kt);
+        fprintf(stderr, "  the model leaves memory after %d s with no request (--keep-alive; 0 keeps it)\n", cfg->keep_alive);
+    }
     for (;;) {
         struct sockaddr_storage a;
         socklen_t al = sizeof a;
@@ -877,5 +935,9 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
         pthread_attr_destroy(&at);
     }
     close(fd);
+    pthread_mutex_lock(&s.mu);
+    df_run *r_now = s.r; s.r = NULL;
+    pthread_mutex_unlock(&s.mu);
+    df_run_close(r_now);
     return 0;
 }

@@ -18,6 +18,8 @@
 #   --receipts DIR serve: one receipt file per answer
 #   --think-inline serve: reasoning inside the text as <think>...</think> for clients without reasoning_content
 #   --cors-all     serve: let any web page call the server (default: this machine's own pages)
+#   --keep-alive S serve: seconds with no request before the model leaves memory (default 300; 0: never);
+#                  the next request loads it again
 #   --stash-mb N   serve: host memory for conversations set aside, for switching between them
 #                  (default 2048; 512 on a Mac, whose GPU shares that memory)
 #   --name NAME    serve: the model's name in the API (default: the file name)

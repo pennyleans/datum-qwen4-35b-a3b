@@ -213,6 +213,33 @@ try:
     t0 = time.time()
     st, a4 = call("POST", "/v1/chat/completions", A)
     note(st == 200 and sha(a4) == sha(a1), f"a client that leaves mid-answer frees the model ({time.time() - t0:.1f} s to the next answer, which is unchanged)")
+
+    # --keep-alive: the model leaves memory when idle, and the next request loads it again with the same answer
+    import tempfile
+    lf = tempfile.TemporaryFile("w+")
+    kp = subprocess.Popen([datum, "serve", "--port", str(port + 1), "--ctx", "4096", "--keep-alive", "2", target] + models, stderr=lf, text=True)
+    try:
+        port0, port = port, port + 1
+        for _ in range(600):
+            try: socket.create_connection(("127.0.0.1", port), 0.2).close(); break
+            except OSError: time.sleep(0.5)
+        st, ps1 = call("GET", "/api/ps")
+        st, k1 = call("POST", "/v1/chat/completions", A)
+        gone_at = None
+        for _ in range(40):
+            time.sleep(0.5)
+            if call("GET", "/api/ps")[1]["models"] == []: gone_at = True; break
+        st2, k2 = call("POST", "/v1/chat/completions", A)
+        st, ps2 = call("GET", "/api/ps")
+        lf.seek(0); log = lf.read()
+        note(len(ps1["models"]) == 1 and ps1["models"][0]["expires_at"] != "2999-01-01T00:00:00Z" and gone_at and st2 == 200
+             and sha(k1) == sha(k2) == sha(a1) and len(ps2["models"]) == 1 and "left memory" in log and "loaded again" in log,
+             "--keep-alive: the model leaves memory when idle, /api/ps says so, and the next request loads it again with the same answer")
+    finally:
+        port = port0
+        kp.terminate()
+        try: kp.wait(10)
+        except subprocess.TimeoutExpired: kp.kill()
 finally:
     proc.terminate()
     try: proc.wait(10)
