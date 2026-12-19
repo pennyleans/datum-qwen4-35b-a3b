@@ -916,46 +916,6 @@ static inline float pair_term(int type, device const u8 *row, int k, int j, thre
     return FMA((float)(sc * ta + sc * tb), half_f(rd16(blk)) * X.fx, acc);
 }
 static inline bool pair_type(int type) { return type == 14 || type == 1001 || type == 1002; }
-/* pair_term for up to NC slots of a small pass: the row's run decoded once, each slot's pairs against it;
-   acc[n] for n < nc gets the same value pair_term gives. */
-template<int NC>
-static inline void pair_term_n(int type, device const u8 *row, int k, int j, thread const xs_t *X, thread const xp_t *P, int nc, thread float *acc) {
-    const int b = k >> 3;
-    if (type == 14) {
-        device const u8 *blk = row + 210 * b;
-        device const u8 *ql = blk + 64 * (j >> 2) + 32 * (j & 1);
-        device const u8 *qh = blk + 128 + 32 * (j >> 2);
-        const u32 sh = (u32)(4 * ((j >> 1) & 1)), qsh = (u32)(2 * (j & 3));
-        int t[NC][2];
-        UNROLL_ALL for (int n = 0; n < NC; n++) t[n][0] = t[n][1] = 0;
-        UNROLL_ALL for (int h = 0; h < 2; h++) UNROLL_ALL for (int q = 0; q < 2; q++) {
-            u32 acc2[NC];
-            UNROLL_ALL for (int n = 0; n < NC; n++) acc2[n] = 0u;
-            UNROLL_ALL for (int c = 2 * q; c < 2 * q + 2; c++) {
-                const u32 wl = rd32(ql + 16 * h + 4 * c), wh = rd32(qh + 16 * h + 4 * c);
-                UNROLL_ALL for (int i = 0; i < 2; i++) {
-                    const u32 d = (((wl >> (sh + 8u * (u32)i)) & 0x000F000Fu) | (((wh >> (qsh + 8u * (u32)i)) & 0x00030003u) << 4)) - 0x00200020u;
-                    UNROLL_ALL for (int n = 0; n < NC; n++) if (n < nc) acc2[n] += d * P[n].b[8 * h + 2 * c + i];
-                }
-            }
-            UNROLL_ALL for (int n = 0; n < NC; n++) if (n < nc) t[n][h] += pair_mid(acc2[n]);
-        }
-        const int sa = (int)(i8)blk[192 + 2 * j], sb = (int)(i8)blk[192 + 2 * j + 1];
-        const float dw = half_f(rd16(blk + 208));
-        UNROLL_ALL for (int n = 0; n < NC; n++) if (n < nc) acc[n] = FMA((float)(sa * t[n][0] + sb * t[n][1]), dw * X[n].fx, acc[n]);
-        return;
-    }
-    device const u8 *blk = row + (type == 1002 ? 116 : 64) * b;
-    const u64 lo = gt_run(blk + 12, j), hi = type == 1002 ? gt_run(blk + 64, j) : (u64)0;
-    const int sc = (int)(i8)blk[4 + j];
-    const float dw = half_f(rd16(blk));
-    UNROLL_ALL for (int n = 0; n < NC; n++) if (n < nc) {
-        int ta = gt_half((u32)lo, P[n].b), tb = gt_half((u32)(lo >> 32), P[n].b + 8);
-        if (type == 1002) { ta = ta + 3 * gt_half((u32)hi, P[n].b) - 4 * P[n].sa; tb = tb + 3 * gt_half((u32)(hi >> 32), P[n].b + 8) - 4 * P[n].sb; }
-        else { ta -= P[n].sa; tb -= P[n].sb; }
-        acc[n] = FMA((float)(sc * ta + sc * tb), dw * X[n].fx, acc[n]);
-    }
-}
 
 constant i8 k_iq4_lut[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
 
@@ -3087,24 +3047,14 @@ static inline void mvc_body(device const df_job *jobs, int njobs, device const i
     device const u8 *wa = CU8(b->w) + (u64)ra * (u64)b->rb, *va = sw ? CU8(b->w2) + (u64)ra * (u64)b->rb : wa;
     float acc[2][NC];
     UNROLL_ALL for (int c = 0; c < NC; c++) acc[0][c] = acc[1][c] = 0.0f;
-    const bool pt = pair_type(ty);
     for (int k = s; k < nt; k += 32) {
-        xs_t X[NC]; xp_t P[NC];
-        UNROLL_ALL for (int c = 0; c < NC; c++) if (c < nslot) {
-            X[c] = x_load(ty, CU8(b->xq + (u64)c * slab), b->n_in, k);
-            if (pt) P[c] = x_pairs(ty, X[c]);
-        }
-        if (pt) {
-            pair_term_n<NC>(ty, wa, k, jl, X, P, nslot, acc[0]);
-            if (sw) pair_term_n<NC>(ty, va, k, jl, X, P, nslot, acc[1]);
-            continue;
-        }
         run_t Q, Q2;
         run_load(ty, wa, (int)b->pl, k, jl, &Q);
         if (sw) run_load(ty, va, (int)b->pl, k, jl, &Q2);
         UNROLL_ALL for (int c = 0; c < NC; c++) if (c < nslot) {
-            acc[0][c] = x_term(ty, &Q, X[c], acc[0][c]);
-            if (sw) acc[1][c] = x_term(ty, &Q2, X[c], acc[1][c]);
+            const xs_t X = x_load(ty, CU8(b->xq + (u64)c * slab), b->n_in, k);
+            acc[0][c] = x_term(ty, &Q, X, acc[0][c]);
+            if (sw) acc[1][c] = x_term(ty, &Q2, X, acc[1][c]);
         }
     }
     UNROLL_ALL for (int c = 0; c < NC; c++) if (c < nslot) {
@@ -3143,24 +3093,14 @@ static inline void ffc_body(device const df_job *jobs, device const df_dev *g, d
         acc[0][c] = acc[1][c] = 0.0f; xp[c] = 0;
         if (c < ncol) { const int p = pr[c]; xp[c] = (DOWN ? jobs[p % U].xq : b->xq) + (u64)(p / U) * slab; }
     }
-    const bool pt = pair_type(ty);
     for (int k = s; k < nt; k += 32) {
-        xs_t X[4]; xp_t P[4];
-        UNROLL_ALL for (int c = 0; c < 4; c++) if (c < ncol) {
-            X[c] = x_load(ty, CU8(xp[c]), b->n_in, k);
-            if (pt) P[c] = x_pairs(ty, X[c]);
-        }
-        if (pt) {
-            pair_term_n<4>(ty, wa, k, jl, X, P, ncol, acc[0]);
-            if (!DOWN) pair_term_n<4>(ty, va, k, jl, X, P, ncol, acc[1]);
-            continue;
-        }
         run_t Q, Q2;
         run_load(ty, wa, (int)b->pl, k, jl, &Q);
         if (!DOWN) run_load(ty, va, (int)b->pl, k, jl, &Q2);
         UNROLL_ALL for (int c = 0; c < 4; c++) if (c < ncol) {
-            acc[0][c] = x_term(ty, &Q, X[c], acc[0][c]);
-            if (!DOWN) acc[1][c] = x_term(ty, &Q2, X[c], acc[1][c]);
+            const xs_t X = x_load(ty, CU8(xp[c]), b->n_in, k);
+            acc[0][c] = x_term(ty, &Q, X, acc[0][c]);
+            if (!DOWN) acc[1][c] = x_term(ty, &Q2, X, acc[1][c]);
         }
     }
     UNROLL_ALL for (int c = 0; c < 4; c++) if (c < ncol) {
