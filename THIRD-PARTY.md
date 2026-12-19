@@ -37,3 +37,37 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## mlxfast-qwen4-35b-a3b-engine
+
+https://github.com/Layr-Labs/mlxfast-qwen4-35b-a3b-engine, MIT license (text below).
+
+- The short verify passes of the CUDA runtime follow its idea of reading each weight row once for every
+  position of a small multi-position pass (its multi-row verify, commit a662e40): in `src/df_fwd.cu` the
+  `_t` and `_t4` products, and the `_b` twins that interleave the positions' slots by warp so one row's
+  reads serve them all. The code is written for this tree from that description; each sum keeps the order
+  `LAW.md` gives it, so the bytes are the single-position bytes.
+
+```
+MIT License
+
+Copyright (c) 2026 Layr Labs, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
