@@ -37,7 +37,8 @@
  *            with 12 against 182.8 with no short passes (W3s); with all of them 145.2 against 151.8
  *            (W3g). The same bytes.
  * --attn N   a step's attention kernels, bits (3 unless given): 1 the softmax a block a head,
- *            2 the value sums a block per (two heads, 32 elements), 4 the logits in a pass's form;
+ *            2 the value sums a block per (two heads, 32 elements), 4 the logits in a pass's form,
+ *            8 a pass of up to 8 positions takes bit 2's value sums (else the prefill form);
  *            a bit not set keeps the earlier warp-per-item form. The same bytes.
  * --grid     one SHA-256 per (position, layer) of the residual streams (a cell), chained into
  *            "state digest"; "grid root" is the RFC 6962 Merkle tree hash over the cell digests,
@@ -249,7 +250,7 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--attn") && i + 1 < argc) {
 #ifndef DF_METAL
-            if (df_card_attn(atoi(argv[++i]))) { fprintf(stderr, "refused: --attn takes 0 to 7\n"); return 2; }
+            if (df_card_attn(atoi(argv[++i]))) { fprintf(stderr, "refused: --attn takes 0 to 15\n"); return 2; }
 #else
             ++i;
 #endif

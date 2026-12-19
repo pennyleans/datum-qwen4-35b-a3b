@@ -2017,27 +2017,42 @@ KERNEL k_qsa_logit_b(const df_dev *g, const df_dlayer *l, SLOT_ARGS) { SLOT_OPEN
 KERNEL k_qsa_logit_s(const df_dev *g, const df_dlayer *l) { qsa_logit_body(tid(), g, l); }
 #endif
 
-/* The value sums of a step (k_qsa_val4's, k_qsa_val's), laid out for the cache's rows: a block of 32 warps per (DF_VH query heads of
-   one KV head, 32 elements). Warp q holds lane q's chains (cells a = q, q + 32, .., in order) and
-   thread s one element, so a warp reads 128 consecutive bytes of a cell; then warp r < DF_VH adds head
-   r's 32 chains of each element in the L-4 tree, the sum wsum gives. Same bytes. */
-KERNEL k_qsa_valc(const df_dev *g, const df_dlayer *l) {
-    const int t = tid(), q = (t >> 5) & 31, s = t & 31, hd = g->head_dim, ng = hd >> 5;
-    const int h0 = DF_VH * ((t >> 10) / ng), e = 32 * ((t >> 10) % ng) + s;
+/* The value sums of a step (k_qsa_val4's, k_qsa_val's), laid out for the cache's rows: a block per
+   (DF_VH query heads of one KV head, 32 elements), its warps holding the 32 chains of lane order.
+   Chain j takes cells a = j, j + 32, .., in order; warp q of W = 32 / C holds chains q, q + W, ..,
+   and thread s one element, so a warp reads 128 consecutive bytes of a cell for each chain. Then
+   warp r < DF_VH adds head r's 32 chains of each element in the L-4 tree, the sum wsum gives. Same
+   bytes for every C: more chains a warp only overlaps more reads. */
+#ifdef DF_EMU
+#define VALC_SM(q) (SM_WARP() - 1024 * (q))
+#else
+DEV float *valc_sm(void) { static __attribute__((shared)) float sm[DF_VH * 1024]; return sm; }
+#define VALC_SM(q) valc_sm()
+#endif
+template <int C> DEV void qsa_valc_body(int t, const df_dev *g, const df_dlayer *l) {
+    constexpr int W = 32 / C;
+    static_assert(W >= DF_VH, "a block has a warp for each head's tree");
+    const int q = (t >> 5) % W, s = t & 31, b = t / (32 * W), hd = g->head_dim, ng = hd >> 5;
+    const int h0 = DF_VH * (b / ng), e = 32 * (b % ng) + s;
     if (h0 >= g->n_head) return;
     const int n_keep = DF_STEP(g)[DF_ST_KEEP], ident = DF_STEP(g)[DF_ST_IDENT];
     const int gk = h0 / (g->n_head / g->n_head_kv);
     const u64 cell_sz = (u64)g->n_head_kv * hd;
     const float *vc = CF(l->vc) + gk * hd + e, *aw = CF(g->aw) + (u64)h0 * g->max_sel;
     const int *cells = MI(g->cells);
-    float acc[DF_VH];
-    UNROLL_ALL for (int r = 0; r < DF_VH; r++) acc[r] = 0.0f;
-    for (int a = q; a < n_keep; a += 32) {
-        const float v = vc[(u64)(ident ? a : cells[a]) * cell_sz];
-        UNROLL_ALL for (int r = 0; r < DF_VH; r++) acc[r] = FMA(aw[(u64)r * g->max_sel + a], v, acc[r]);
+    float acc[C][DF_VH];
+    UNROLL_ALL for (int c = 0; c < C; c++) UNROLL_ALL for (int r = 0; r < DF_VH; r++) acc[c][r] = 0.0f;
+    for (int a0 = q; a0 < n_keep; a0 += 32) {
+        UNROLL_ALL for (int c = 0; c < C; c++) {
+            const int a = a0 + c * W;
+            if (a < n_keep) {
+                const float v = vc[(u64)(ident ? a : cells[a]) * cell_sz];
+                UNROLL_ALL for (int r = 0; r < DF_VH; r++) acc[c][r] = FMA(aw[(u64)r * g->max_sel + a], v, acc[c][r]);
+            }
+        }
     }
-    float *sm = SM_WARP() - 1024 * q;       /* the block's [head][chain][element] */
-    UNROLL_ALL for (int r = 0; r < DF_VH; r++) sm[(r * 32 + q) * 32 + s] = acc[r];
+    float *sm = VALC_SM(q);     /* the block's [head][chain][element] */
+    UNROLL_ALL for (int c = 0; c < C; c++) UNROLL_ALL for (int r = 0; r < DF_VH; r++) sm[(r * 32 + q + c * W) * 32 + s] = acc[c][r];
     BSYNC();
     if (q < DF_VH) {
         float p[32];
@@ -2046,6 +2061,11 @@ KERNEL k_qsa_valc(const df_dev *g, const df_dlayer *l) {
         MF(g->att)[h * hd + e] = tree32r(p) * sigmoid1(CF(g->qf)[h * 2 * hd + hd + e]);
     }
 }
+KERNEL k_qsa_valc(const df_dev *g, const df_dlayer *l) { qsa_valc_body<1>(tid(), g, l); }
+/* A short pass's value sums in the same form (--attn 8), C chains a warp for passes of up to C
+   positions: as many warps as a step's. Slot k's blocks follow slot k - 1's. */
+#define K_VALC(C) KERNEL k_qsa_valc_b##C(const df_dev *g, const df_dlayer *l, SLOT_ARGS) { SLOT_OPEN; qsa_valc_body<C>(t, AT(const df_dev *, g), l); }
+K_VALC(2) K_VALC(4) K_VALC(8)
 
 #ifdef DF_PACKED_QSA
 static_assert(DF_VR == 4, "the packed value grid counts groups of four heads");

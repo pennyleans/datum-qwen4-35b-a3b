@@ -100,6 +100,12 @@ check_packed() (
     log=$out/$1-top64-last.log
     "$2" --ptx "$3" --ids "$out/top64.ids" --grid --check ref --prefill --batch 33 --last "$out/top64.gguf" > "$log" 2>&1 || { cat "$log"; exit 1; }
     judge "$1, 64 kept cells, last logits" "$log"
+    # Short passes with the step's value sums (--attn 8): 2, 4 and 8 chains a warp.
+    for n in 2 4 8; do
+        log=$out/$1-top64-valc-$n.log
+        "$2" --ptx "$3" --ids "$out/top64.ids" --grid --check ref --prefill --batch $n --attn 11 "$out/top64.gguf" > "$log" 2>&1 || { cat "$log"; exit 1; }
+        judge "$1, 64 kept cells, batch $n, --attn 11" "$log"
+    done
 )
 
 if command -v "$cxx" >/dev/null 2>&1; then
