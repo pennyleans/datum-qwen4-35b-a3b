@@ -965,8 +965,8 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         DIAG(if (ptx_sha) df_sha256(src, sn, ptx_sha));
         open_driver(name, cap);
 #ifndef DF_INFERENCE
-        if (getenv("DF_TTX")) {   /* DF_TTX bits for the tiles (df_metal.metal): 1, 2, 4, 8 measurements only (wrong values);
-                                     16, 32 exact variants on trial. The metal_fwd pin is of the file, not of the text with the define */
+        if (getenv("DF_TTX")) {   /* DF_TTX bits for the tiles (df_metal.metal): 1, 2, 4, 8, measurements only
+                                     (wrong values). The metal_fwd pin is of the file, not of the text with the define */
             char *s2 = (char *)xalloc(sn + 64, 1);
             snprintf(s2, sn + 64, "#define DF_TTX %d\n%s", atoi(getenv("DF_TTX")), src);
             free(src); src = s2;

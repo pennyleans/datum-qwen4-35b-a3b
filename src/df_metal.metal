@@ -2691,7 +2691,6 @@ static inline tt_place tt_at(int s) {
 static inline float tt_byte(threadgroup const uchar4 *v, int e) { return (float)(i8)v[e >> 2][e & 3]; }
 static inline thread float2 &tt_el(thread simdgroup_float8x8 &m) { return reinterpret_cast<thread float2 &>(m.thread_elements()); }
 static inline thread half2 &tt_elh(thread simdgroup_half8x8 &m) { return reinterpret_cast<thread half2 &>(m.thread_elements()); }
-static inline half tt_hbyte(threadgroup const uchar4 *v, int e) { return (half)(i8)v[e >> 2][e & 3]; }
 
 /* The tree roots of the outputs of one tile (out[8 m + 2 cf + i]: row 8 sg + fm of matrix m, column
    8 cf + fn + i). NM matrices share the columns, so each run of codes is staged and read once for all of
@@ -2702,9 +2701,7 @@ static inline half tt_hbyte(threadgroup const uchar4 *v, int e) { return (half)(
    (|sa * d| < 2^24) and so the same float as sa * da + sb * db. */
 #ifndef DF_TTX
 #define DF_TTX 0   /* the host defines it only for a measurement: 1 no products, 2 no device reads in staging,
-                           4 no per-stripe fold (scales, fma), 8 operand loads without the MMA (binary16 staging only);
-                           exact variants on trial (same digests): 16 lean fold (a thread's column scales read once a stripe as
-                           16-byte pairs, no + 0.0f), 32 A operand pairs read as one 16-bit word */
+                           4 no per-stripe fold (scales, fma), 8 operand loads without the MMA (binary16 staging only) */
 #endif
 template<int JM, bool SPLIT, int NM>
 static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
@@ -2771,8 +2768,8 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                     simdgroup_half8x8 A[NM];
                     UNROLL_ALL for (int m = 0; m < NM; m++) {
                         threadgroup const uchar4 *wr = sh.w[TT_ROWS * m + r + q.fm] + 8 * jj;
-                        if (DF_TTX & 32) tt_elh(A[m]) = half2(as_type<char2>(reinterpret_cast<threadgroup const ushort *>(wr)[4 * kk + (q.fn >> 1)]));
-                        else tt_elh(A[m]) = half2(tt_hbyte(wr, 8 * kk + q.fn), tt_hbyte(wr, 8 * kk + q.fn + 1));
+                        /* the two codes (fn even) as one 16-bit word, converted as a pair: -1.3% prefill on the M4 */
+                        tt_elh(A[m]) = half2(as_type<char2>(reinterpret_cast<threadgroup const ushort *>(wr)[4 * kk + (q.fn >> 1)]));
                     }
                     UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
                         simdgroup_half8x8 B;   /* B[k][c] = code k of column 8 cf + c */
@@ -2808,8 +2805,8 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                     UNROLL_ALL for (int m = 0; m < NM; m++) UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf)
                         UNROLL_ALL for (int i = 0; i < 2; i++) p[8 * m + 2 * cf + i] += tt_el(da[m][cf])[i];
                 }
-                else if ((DF_TTX & 16) && !SPLIT) {
-                    /* p is never -0 (it starts at +0, and a sum is -0 only from two -0), so fma(fa * d + 0, w, p)
+                else if (!SPLIT) {
+                    /* The lean fold (-1.6% prefill on the M4). p is never -0 (it starts at +0, and a sum is -0 only from two -0), so fma(fa * d + 0, w, p)
                        == fma(fa * d, w, p): the + 0.0f goes. A column pair's {fx, xs} are one 16-byte read. */
                     float fx[8]; int xs[8];
                     UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
