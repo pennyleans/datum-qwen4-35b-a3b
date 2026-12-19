@@ -223,8 +223,9 @@ try:
         for _ in range(600):
             try: socket.create_connection(("127.0.0.1", port), 0.2).close(); break
             except OSError: time.sleep(0.5)
-        st, ps1 = call("GET", "/api/ps")
+        st, ps0 = call("GET", "/api/ps")
         st, k1 = call("POST", "/v1/chat/completions", A)
+        st, ps1 = call("GET", "/api/ps")
         gone_at = None
         for _ in range(40):
             time.sleep(0.5)
@@ -232,9 +233,9 @@ try:
         st2, k2 = call("POST", "/v1/chat/completions", A)
         st, ps2 = call("GET", "/api/ps")
         lf.seek(0); log = lf.read()
-        note(len(ps1["models"]) == 1 and ps1["models"][0]["expires_at"] != "2999-01-01T00:00:00Z" and gone_at and st2 == 200
-             and sha(k1) == sha(k2) == sha(a1) and len(ps2["models"]) == 1 and "left memory" in log and "loaded again" in log,
-             "--keep-alive: the model leaves memory when idle, /api/ps says so, and the next request loads it again with the same answer")
+        note(ps0["models"] == [] and len(ps1["models"]) == 1 and ps1["models"][0]["expires_at"] != "2999-01-01T00:00:00Z" and gone_at and st2 == 200
+             and sha(k1) == sha(k2) == sha(a1) and len(ps2["models"]) == 1 and log.count("left memory") == 1 and log.count("loading the model") == 2,
+             "--keep-alive: nothing in memory before the first request; the worker leaves when idle, /api/ps says so, and the next request loads it again with the same answer")
     finally:
         port = port0
         kp.terminate()

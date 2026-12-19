@@ -167,6 +167,7 @@ int main(int argc, char **argv) {
     memset(&cfg, 0, sizeof cfg);
     df_sampler s0 = DF_SAMPLER_INIT;
     cfg.keep_alive = 300;       /* serve: the model leaves memory after 5 idle minutes, as Ollama's does */
+    cfg.worker = -1; cfg.argv = argv;
     cfg.s = s0; cfg.ctx = 16384; cfg.keep = 8; cfg.effort = "high"; cfg.think = 1;
     cfg.think_max = 3000;       /* reasoning ids before </think> is forced (chat, serve); 0: no limit */
     cfg.host = "127.0.0.1"; cfg.port = 11434;
@@ -196,6 +197,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(f, "--port")) { if (number(x, 1, 65535, &v)) { fprintf(stderr, "refused: --port %s\n", x); return 2; } cfg.port = (int)v; }
         else if (!strcmp(f, "--think-max")) { if (number(x, 0, 1 << 20, &v)) { fprintf(stderr, "refused: --think-max %s\n", x); return 2; } cfg.think_max = (int)v; }
         else if (!strcmp(f, "--keep-alive")) { if (number(x, 0, 1 << 30, &v)) { fprintf(stderr, "refused: --keep-alive %s\n", x); return 2; } cfg.keep_alive = (int)v; }
+        else if (!strcmp(f, "--worker")) { if (number(x, 0, 1 << 20, &v)) { fprintf(stderr, "refused: --worker %s\n", x); return 2; } cfg.worker = (int)v; }   /* serve starts it */
         else if (!strcmp(f, "--stash-mb")) { if (number(x, 0, 1 << 22, &v)) { fprintf(stderr, "refused: --stash-mb %s\n", x); return 2; } cfg.stash_mb = (int)v; }
         else if (!strcmp(f, "--effort")) {
             if (strcmp(x, "xhigh") && strcmp(x, "high") && strcmp(x, "low") && strcmp(x, "off")) { fprintf(stderr, "refused: --effort is xhigh, high, low or off\n"); return 2; }
@@ -274,6 +276,12 @@ int main(int argc, char **argv) {
     if (c && !strcmp(cmd, "feed")) { stop1 = df_chat_id(c, DF_IM_END); stop2 = df_chat_id(c, DF_EOT); }
     if (!strcmp(cmd, "feed") && cfg.max == 0) cfg.max = 256;
 
+    if (!strcmp(cmd, "serve") && cfg.keep_alive > 0 && cfg.worker < 0) {      /* the front: it never holds the model */
+        int rc = datum_serve(NULL, c, &cfg);
+        df_chat_close(c);
+        if (cfg.vis) df_vis_close(&vis);
+        return rc;
+    }
     df_run *run = df_run_open(cfg.target, cfg.paths, cfg.n_paths, cfg.ctx, cfg.keep, err, sizeof err);
     if (!run) { fprintf(stderr, "refused: %s\n", err); df_chat_close(c); return 3; }
     if (cfg.vis) {
@@ -300,7 +308,7 @@ int main(int argc, char **argv) {
     if (!strcmp(cmd, "feed")) rc = cmd_feed(run, &cfg, stop1, stop2);
     else if (!strcmp(cmd, "chat")) rc = datum_chat(run, c, &cfg);
     else if (!strcmp(cmd, "replay")) rc = datum_replay(run, c, &cfg, rtext, rlen);
-    else { rc = datum_serve(run, c, &cfg); run = NULL; }     /* serve owns the run: it may let it go and load it again */
+    else rc = datum_serve(run, c, &cfg);
     df_run_close(run);
     df_chat_close(c);
 #ifdef DF_CUDA

@@ -20,8 +20,10 @@ typedef struct {
     const char *host; int port;         /* serve */
     const char *receipts;               /* serve: a directory for one receipt per answer, or NULL */
     int stash_mb;                       /* serve: host memory for conversations set aside (multi-chat cache) */
-    int keep_alive;                     /* serve: seconds with no request before the model is let go (0: never);
-                                           the next request loads it again */
+    int keep_alive;                     /* serve: seconds with no request before the model leaves memory (0: never);
+                                           a worker process holds the model and exits, the next request starts one */
+    int worker;                         /* serve: >= 0 in the worker, the socket its connections come on; -1 else */
+    char **argv;                        /* serve: the command line, for starting a worker */
     int think_inline;                   /* serve: reasoning inside the content as <think>...</think> (else reasoning_content) */
     int cors_all;                       /* serve: any web page may call (else this machine's own pages only) */
     const char *api_key;                /* serve: a key every request must carry, or NULL */
@@ -38,7 +40,7 @@ void datum_receipt(db *b, const datum_cfg *cfg, const char *device, const df_sam
 const char *datum_finish(int finish);   /* the OpenAI finish reason: stop, length, ... */
 
 int datum_chat(df_run *r, df_chat *c, datum_cfg *cfg);
-int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg);     /* takes the run: closes it, and may close and open it again on its own */
+int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg);     /* r NULL: the front, which starts a worker to hold the model */
 /* The prompt of a request (an OpenAI chat or text completion body) as the server makes it: its ids on one
  * line, or with segments its segments, one JSON [special, text] a line. */
 /* An answer again from its receipt file (serve --receipts): the same prompt ids, sampler and JSON constraint,

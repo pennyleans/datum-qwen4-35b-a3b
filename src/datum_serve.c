@@ -6,6 +6,7 @@
  *   GET /health
  * At temperature 0 an answer is a function of the request alone: the same request gives the same bytes,
  * whatever the context held before, and every answer carries its receipt. */
+#define _GNU_SOURCE 1
 #define _DEFAULT_SOURCE 1
 #define _DARWIN_C_SOURCE 1
 #include "datum.h"
@@ -26,8 +27,14 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <fcntl.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
@@ -41,8 +48,12 @@ typedef struct {
     unsigned long count;                     /* answers given, for ids */
     long long started;
     int loopback, live;                      /* bound to this machine only; connections open */
-    int ctx; char device[64];                /* the run's, kept for answers given while it is let go */
-    double last;                             /* when the last answer ended (or the server started) */
+    int ctx; char device[64];                /* the run's */
+    double last;                             /* worker: when the last connection came or answer ended */
+    int front;                               /* no model here: a worker process holds it (keep_alive > 0) */
+    pthread_mutex_t hand;                    /* front: one handoff at a time */
+    pid_t worker; int pass;                  /* front: the worker and the socket connections go over */
+    time_t handed;                           /* front: when the worker last took a connection */
 } server;
 
 #define BODY_MAX (8L << 20)                 /* bytes a request body may take */
@@ -444,41 +455,30 @@ static void write_receipt(server *s, const job *j, const request *q, const db *r
 
 static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + t.tv_nsec * 1e-9; }
 
-/* The model in memory again, by the request whose turn it is (the turn keeps everyone else off s->r). */
-static int reload(server *s, char *err) {
-    const datum_cfg *cfg = s->cfg;
-    double t0 = now_s();
-    df_run *r = df_run_open(cfg->target, cfg->paths, cfg->n_paths, cfg->ctx, cfg->keep, err, 256);
-    if (!r) { fprintf(stderr, "datum: the model would not load again: %s\n", err); return 1; }
-    df_run_stash(r, (size_t)cfg->stash_mb << 20);
-    pthread_mutex_lock(&s->mu); s->r = r; pthread_mutex_unlock(&s->mu);
-    fprintf(stderr, "datum: the model loaded again in %.1f s\n", now_s() - t0);
-    return 0;
-}
-
-/* Lets the model go after keep_alive seconds with no request: it takes a turn of its own, so no answer is running
-   or waiting when the run closes, and the next request loads it again in its turn. */
+/* The worker (it holds the model) exits after keep_alive seconds with no connection open and no answer running or
+   waiting: only the process ending gives the card and host memory back. The front starts a new worker at the
+   next request that needs the model. */
 static void *keeper(void *arg) {
     server *s = (server *)arg;
+    pid_t front = getppid();
     for (;;) {
-        struct timespec w = {2, 0}; nanosleep(&w, NULL);
+        struct timespec w = {1, 0}; nanosleep(&w, NULL);
+        if (getppid() != front) _exit(0);       /* the front is gone */
         pthread_mutex_lock(&s->mu);
-        if (!s->r || s->serving != s->next_ticket || now_s() - s->last < s->cfg->keep_alive) { pthread_mutex_unlock(&s->mu); continue; }
-        unsigned long t = s->next_ticket++;     /* serving == t: the turn is the keeper's at once */
-        df_run *r = s->r; s->r = NULL;
+        int idle = s->serving == s->next_ticket && s->live == 0 && now_s() - s->last >= s->cfg->keep_alive;
+        if (idle) s->next_ticket++;             /* no answer starts after this */
         pthread_mutex_unlock(&s->mu);
-        df_run_close(r);
+        if (!idle) continue;
         fprintf(stderr, "datum: the model left memory after %d s with no request; the next request loads it again\n", s->cfg->keep_alive);
-        pthread_mutex_lock(&s->mu);
-        if (s->serving == t) s->serving++;
-        pthread_cond_broadcast(&s->cv);
-        pthread_mutex_unlock(&s->mu);
+        fflush(stderr);
+        _exit(0);
     }
     return NULL;
 }
 
 static void answer(conn *k, const request *q, int api, const dj *body) {
     server *s = k->s;
+    if (!s->r) { error(k, q, 503, "server_error", "the model did not load (the server's log says why)"); return; }
     params p;
     if (read_params(api, body, s->cfg, &p)) { error(k, q, 400, "invalid_request_error", p.err); return; }
     if ((api == API_OPENAI_CHAT || api == API_OLLAMA_CHAT) && (!p.messages || p.messages->t != DJ_ARR)) { error(k, q, 400, "invalid_request_error", "messages: expected an array"); return; }
@@ -520,12 +520,6 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
              (unsigned)getpid() & 0xffffu, ++s->count);
     pthread_mutex_unlock(&s->mu);
     if (gone(k->fd)) j.failed = 1;              /* left while it waited: its turn passes */
-    if (!j.failed && !s->r && reload(s, err)) {    /* let go while idle, and it would not load again */
-        pthread_mutex_lock(&s->mu); s->serving++; pthread_cond_broadcast(&s->cv); pthread_mutex_unlock(&s->mu);
-        error(k, q, 503, "server_error", err);
-        df_stream_free(j.st); df_grammar_free(j.g); free(ids); df_pics_free(pics);
-        return;
-    }
     if (j.stream && !j.failed) {
         head(k, q, 200, api == API_OPENAI_CHAT || api == API_OPENAI_TEXT ? "text/event-stream" : "application/x-ndjson", -1, 0);
         if (api == API_OPENAI_CHAT) {           /* the role first, as OpenAI sends it */
@@ -707,10 +701,11 @@ static void route(conn *k, request *q) {
             db_printf(&b, ",\"modified_at\":\"%s\",\"size\":%lld,\"digest\":\"\",\"details\":{\"format\":\"gguf\",\"family\":\"qwen4\",\"families\":[\"qwen4\"],\"parameter_size\":\"35B\",\"quantization_level\":\"GT1\"}", ts, model_bytes(s->cfg));
             if (!strcmp(q->path, "/api/ps")) {       /* what is in memory now, and until when */
                 pthread_mutex_lock(&s->mu);
-                int held = s->r != NULL; double last = s->last;
+                int held = s->front ? s->worker > 0 : 1;
+                time_t e = s->front ? s->handed + s->cfg->keep_alive : time(NULL) + (time_t)(s->cfg->keep_alive - (now_s() - s->last));
                 pthread_mutex_unlock(&s->mu);
                 char ex[40] = "2999-01-01T00:00:00Z";
-                if (s->cfg->keep_alive > 0) { time_t e = (time_t)(last + s->cfg->keep_alive); struct tm te; gmtime_r(&e, &te); strftime(ex, sizeof ex, "%Y-%m-%dT%H:%M:%SZ", &te); }
+                if (s->cfg->keep_alive > 0) { struct tm te; gmtime_r(&e, &te); strftime(ex, sizeof ex, "%Y-%m-%dT%H:%M:%SZ", &te); }
                 if (!held) { b.n = 0; db_s(&b, "{\"models\":[]}"); reply_db(k, q, 200, &b); db_free(&b); return; }
                 db_printf(&b, ",\"expires_at\":\"%s\",\"size_vram\":%lld,\"context_length\":%d", ex, model_bytes(s->cfg), s->ctx);
             }
@@ -741,18 +736,146 @@ static void route(conn *k, request *q) {
     dj_free(body);
 }
 
+/* ---- the front and its worker (keep_alive > 0) ----
+ * The front listens and never holds the model. A connection whose first request is a POST goes to the worker,
+ * a process started from this same program with --worker FD that loads the model and takes connections over
+ * a socket pair (SCM_RIGHTS), one byte back for each it took. Other requests the front answers itself. Every
+ * connection carries one request (Connection: close), so no idle connection holds the worker, and the worker
+ * exits keep_alive seconds after its last one: the card and host memory go back with the process. */
+
+static char exe_path[4096];
+static void find_exe(const char *argv0) {
+#if defined(__APPLE__)
+    uint32_t n = sizeof exe_path;
+    char r[4096];
+    if (!_NSGetExecutablePath(exe_path, &n)) { if (realpath(exe_path, r)) snprintf(exe_path, sizeof exe_path, "%s", r); return; }
+#else
+    ssize_t k = readlink("/proc/self/exe", exe_path, sizeof exe_path - 1);
+    if (k > 0) { exe_path[k] = 0; return; }
+#endif
+    if (!realpath(argv0, exe_path)) snprintf(exe_path, sizeof exe_path, "%s", argv0);
+}
+
+static int send_fd(int sock, int fd) {
+    char b = 'c';
+    struct iovec io = {&b, 1};
+    union { struct cmsghdr h; char c[CMSG_SPACE(sizeof(int))]; } u;
+    memset(&u, 0, sizeof u);
+    struct msghdr m;
+    memset(&m, 0, sizeof m);
+    m.msg_iov = &io; m.msg_iovlen = 1; m.msg_control = u.c; m.msg_controllen = sizeof u.c;
+    struct cmsghdr *h = CMSG_FIRSTHDR(&m);
+    h->cmsg_level = SOL_SOCKET; h->cmsg_type = SCM_RIGHTS; h->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(h), &fd, sizeof fd);
+    ssize_t k;
+    do k = sendmsg(sock, &m, MSG_NOSIGNAL); while (k < 0 && errno == EINTR);
+    return k != 1;
+}
+
+static int recv_fd(int sock) {             /* -1: the front is gone */
+    char b;
+    struct iovec io = {&b, 1};
+    union { struct cmsghdr h; char c[CMSG_SPACE(sizeof(int))]; } u;
+    struct msghdr m;
+    memset(&m, 0, sizeof m);
+    m.msg_iov = &io; m.msg_iovlen = 1; m.msg_control = u.c; m.msg_controllen = sizeof u.c;
+    ssize_t k;
+    do k = recvmsg(sock, &m, 0); while (k < 0 && errno == EINTR);
+    struct cmsghdr *h = k == 1 ? CMSG_FIRSTHDR(&m) : NULL;
+    if (!h || h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS) return -1;
+    int fd;
+    memcpy(&fd, CMSG_DATA(h), sizeof fd);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    return fd;
+}
+
+/* The worker: this program again with --worker inserted after "serve". Called with s->hand held. */
+static int spawn(server *s) {
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv)) return 1;
+    fcntl(sv[0], F_SETFD, FD_CLOEXEC); fcntl(sv[1], F_SETFD, FD_CLOEXEC);
+    char num[16];
+    snprintf(num, sizeof num, "%d", sv[1]);
+    int n = 0;
+    while (s->cfg->argv[n]) n++;
+    char **av = (char **)calloc((size_t)n + 3, sizeof *av);
+    if (!av) { close(sv[0]); close(sv[1]); return 1; }
+    av[0] = s->cfg->argv[0]; av[1] = s->cfg->argv[1]; av[2] = (char *)"--worker"; av[3] = num;
+    for (int i = 2; i < n; i++) av[i + 2] = s->cfg->argv[i];
+    fflush(stderr);
+    pid_t pid = fork();
+    if (pid == 0) { fcntl(sv[1], F_SETFD, 0); execv(exe_path, av); _exit(127); }
+    free(av); close(sv[1]);
+    if (pid < 0) { close(sv[0]); return 1; }
+    pthread_mutex_lock(&s->mu); s->worker = pid; s->pass = sv[0]; pthread_mutex_unlock(&s->mu);
+    fprintf(stderr, "datum: loading the model for a request (worker %d)\n", (int)pid);
+    return 0;
+}
+
+/* Waits for a worker that has gone (or, with stop, ends it first). Called with s->hand held. */
+static void reap(server *s, int stop) {
+    if (s->worker <= 0) return;
+    if (stop) kill(s->worker, SIGTERM);
+    if (waitpid(s->worker, NULL, stop ? 0 : WNOHANG) == 0) return;
+    pthread_mutex_lock(&s->mu); close(s->pass); s->worker = 0; s->pass = -1; pthread_mutex_unlock(&s->mu);
+}
+
+static void *reaper(void *arg) {
+    server *s = (server *)arg;
+    for (;;) {
+        struct timespec w = {1, 0}; nanosleep(&w, NULL);
+        if (pthread_mutex_trylock(&s->hand)) continue;      /* a handoff is on: the worker is wanted */
+        reap(s, 0);
+        pthread_mutex_unlock(&s->hand);
+    }
+    return NULL;
+}
+
+/* 0: the worker took the connection (the front closes its copy). 1: no worker could; the front answers. */
+static int handoff(server *s, int fd) {
+    int done = 0, spawned = 0;
+    pthread_mutex_lock(&s->hand);
+    for (;;) {
+        if (s->worker <= 0 && (spawned++ || spawn(s))) break;
+        char a;
+        ssize_t k = -1;
+        if (!send_fd(s->pass, fd)) do k = read(s->pass, &a, 1); while (k < 0 && errno == EINTR);
+        if (k == 1) { done = 1; break; }
+        reap(s, 1);                             /* it left as the connection came, or it did not load */
+    }
+    if (done) { pthread_mutex_lock(&s->mu); s->handed = time(NULL); pthread_mutex_unlock(&s->mu); }
+    pthread_mutex_unlock(&s->hand);
+    return !done;
+}
+
+/* The method's first bytes, left in the socket for read_request. */
+static int is_post(int fd) {
+    char m[4];
+    for (int tries = 0; tries < 500; tries++) {
+        ssize_t n = recv(fd, m, sizeof m, MSG_PEEK);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return 0;
+        if (n == 4) return !memcmp(m, "POST", 4);
+        struct timespec w = {0, 10000000}; nanosleep(&w, NULL);
+    }
+    return 0;
+}
+
 static void *serve_conn(void *u) {
     conn *k = (conn *)u;
     db buf = {0};
+    if (k->s->front && is_post(k->fd) && !handoff(k->s, k->fd)) goto done;
     for (;;) {
         request q;
         int r = read_request(k->fd, &buf, &q);
         if (r == 1) break;
         if (r) { q.keep = 0; error(k, &q, r == 3 ? 413 : 400, "invalid_request_error", r == 3 ? "request too large" : "malformed request (chunked bodies are not taken)"); free(q.body); break; }
+        if (k->s->cfg->keep_alive > 0) q.keep = 0;     /* one request a connection: none stays open on the worker */
         route(k, &q);
         free(q.body);
         if (!q.keep) break;
     }
+done:
     db_free(&buf);
     close(k->fd);
     pthread_mutex_lock(&k->s->mu); k->s->live--; pthread_mutex_unlock(&k->s->mu);
@@ -864,19 +987,49 @@ out:
     return rcode;
 }
 
+static void start_conn(server *s, int cfd) {    /* s->live already counts it */
+    conn *k = (conn *)calloc(1, sizeof *k);
+    if (!k) { close(cfd); pthread_mutex_lock(&s->mu); s->live--; pthread_mutex_unlock(&s->mu); return; }
+    k->s = s; k->fd = cfd;
+    pthread_t th;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&at, 1 << 20);
+    if (pthread_create(&th, &at, serve_conn, k)) { close(cfd); free(k); pthread_mutex_lock(&s->mu); s->live--; pthread_mutex_unlock(&s->mu); }
+    pthread_attr_destroy(&at);
+}
+
 int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
     signal(SIGPIPE, SIG_IGN);
-    server s;
+    static server s;                           /* the connection threads may outlive a return */
     memset(&s, 0, sizeof s);
-    s.r = r; s.c = c; s.cfg = cfg;
-    if (!(s.gv = df_gvocab_new(c))) { fprintf(stderr, "refused: out of memory\n"); return 3; }
-    df_run_stash(r, (size_t)cfg->stash_mb << 20);
+    s.r = r; s.c = c; s.cfg = cfg; s.front = !r; s.pass = -1;
+    if (r) {
+        if (!(s.gv = df_gvocab_new(c))) { fprintf(stderr, "refused: out of memory\n"); return 3; }
+        df_run_stash(r, (size_t)cfg->stash_mb << 20);
+    }
     if (cfg->vis) body_max = BODY_MAX_PICS;
     s.started = (long long)time(NULL);
-    s.ctx = df_run_ctx(r); snprintf(s.device, sizeof s.device, "%s", df_run_device(r)); s.last = now_s();
+    s.ctx = r ? df_run_ctx(r) : cfg->ctx;
+    snprintf(s.device, sizeof s.device, "%s", r ? df_run_device(r) : "loaded on request");
+    s.last = now_s();
     s.loopback = !strcmp(cfg->host, "127.0.0.1") || !strcmp(cfg->host, "localhost") || !strcmp(cfg->host, "::1");
-    pthread_mutex_init(&s.mu, NULL); pthread_cond_init(&s.cv, NULL);
+    pthread_mutex_init(&s.mu, NULL); pthread_mutex_init(&s.hand, NULL); pthread_cond_init(&s.cv, NULL);
     if (cfg->receipts) mkdir(cfg->receipts, 0755);
+    pthread_t th;
+    if (r && cfg->worker >= 0) {                /* the worker: connections come from the front */
+        fprintf(stderr, "datum: the model is in memory on %s, %d positions (worker %d)\n", s.device, s.ctx, (int)getpid());
+        if (!pthread_create(&th, NULL, keeper, &s)) pthread_detach(th);
+        for (;;) {
+            int cfd = recv_fd(cfg->worker);
+            if (cfd < 0) { fflush(stderr); _exit(0); }     /* the front is gone */
+            pthread_mutex_lock(&s.mu); s.live++; s.last = now_s(); pthread_mutex_unlock(&s.mu);
+            char a = 'k';
+            if (write(cfg->worker, &a, 1) != 1) { fflush(stderr); _exit(0); }
+            start_conn(&s, cfd);
+        }
+    }
     struct addrinfo hints, *ai = NULL;
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM; hints.ai_flags = AI_PASSIVE;
@@ -885,6 +1038,7 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
     if (getaddrinfo(cfg->host, port, &hints, &ai) || !ai) { fprintf(stderr, "refused: cannot resolve %s\n", cfg->host); return 3; }
     int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol), one = 1;
     if (fd < 0) { perror("socket"); freeaddrinfo(ai); return 3; }
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     if (bind(fd, ai->ai_addr, ai->ai_addrlen) || listen(fd, 64)) {
         fprintf(stderr, "refused: cannot listen on %s:%d (%s)%s\n", cfg->host, cfg->port, strerror(errno),
@@ -892,17 +1046,22 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
         freeaddrinfo(ai); close(fd); return 3;
     }
     freeaddrinfo(ai);
-    fprintf(stderr, "Datum %s serving %s on %s, %d positions\n", DATUM_VERSION, cfg->name, df_run_device(r), df_run_ctx(r));
+    if (s.front) {
+        find_exe(cfg->argv[0]);
+        if (!pthread_create(&th, NULL, reaper, &s)) pthread_detach(th);
+        fprintf(stderr, "Datum %s serving %s, %d positions: the model loads at the first request and leaves memory after %d s with none (--keep-alive; 0 keeps it)\n",
+                DATUM_VERSION, cfg->name, s.ctx, cfg->keep_alive);
+    } else fprintf(stderr, "Datum %s serving %s on %s, %d positions\n", DATUM_VERSION, cfg->name, s.device, s.ctx);
     fprintf(stderr, "  OpenAI API  http://%s:%d/v1   (model \"%s\")\n  Ollama API  http://%s:%d\n", cfg->host, cfg->port, cfg->name, cfg->host, cfg->port);
-    if (cfg->keep_alive > 0) {
-        pthread_t kt;
-        if (!pthread_create(&kt, NULL, keeper, &s)) pthread_detach(kt);
-        fprintf(stderr, "  the model leaves memory after %d s with no request (--keep-alive; 0 keeps it)\n", cfg->keep_alive);
-    }
     for (;;) {
         struct sockaddr_storage a;
         socklen_t al = sizeof a;
+#if defined(__linux__)
+        int cfd = accept4(fd, (struct sockaddr *)&a, &al, SOCK_CLOEXEC);     /* no connection leaks into a worker */
+#else
         int cfd = accept(fd, (struct sockaddr *)&a, &al);
+        if (cfd >= 0) fcntl(cfd, F_SETFD, FD_CLOEXEC);
+#endif
         if (cfd < 0) {
             if (errno == EMFILE || errno == ENFILE) { struct timespec w = {0, 100000000}; nanosleep(&w, NULL); continue; }     /* out of files: wait */
             if (errno == EINTR || errno == ECONNABORTED) continue;
@@ -912,6 +1071,9 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
         struct timeval idle = {IDLE_S, 0}, stall = {STALL_S, 0};
         setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &idle, sizeof idle);
         setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &stall, sizeof stall);
+#ifdef SO_NOSIGPIPE
+        setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
         pthread_mutex_lock(&s.mu);
         int full = s.live >= LIVE_MAX;
         if (!full) s.live++;
@@ -920,24 +1082,9 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
             static const char busy[] = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 22\r\nConnection: close\r\n\r\ntoo many connections\r\n";
             send_all(cfd, busy, sizeof busy - 1); close(cfd); continue;
         }
-#ifdef SO_NOSIGPIPE
-        setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
-#endif
-        conn *k = (conn *)calloc(1, sizeof *k);
-        if (!k) { close(cfd); pthread_mutex_lock(&s.mu); s.live--; pthread_mutex_unlock(&s.mu); continue; }
-        k->s = &s; k->fd = cfd;
-        pthread_t th;
-        pthread_attr_t at;
-        pthread_attr_init(&at);
-        pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-        pthread_attr_setstacksize(&at, 1 << 20);
-        if (pthread_create(&th, &at, serve_conn, k)) { close(cfd); free(k); pthread_mutex_lock(&s.mu); s.live--; pthread_mutex_unlock(&s.mu); }
-        pthread_attr_destroy(&at);
+        start_conn(&s, cfd);
     }
     close(fd);
-    pthread_mutex_lock(&s.mu);
-    df_run *r_now = s.r; s.r = NULL;
-    pthread_mutex_unlock(&s.mu);
-    df_run_close(r_now);
+    if (s.front) { pthread_mutex_lock(&s.hand); reap(&s, 1); pthread_mutex_unlock(&s.hand); }
     return 0;
 }
