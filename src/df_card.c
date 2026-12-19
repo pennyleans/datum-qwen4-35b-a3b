@@ -235,6 +235,20 @@ static cu_ptr put(df_card *c, const void *host, size_t bytes) {
 static cu_ptr fvec(df_card *c, const float *v, size_t n) { return v ? put(c, v, 4 * n) : 0; }
 /* The bytes [p, p + n) of the model's files are on the card now: their whole pages can go. */
 static void drop(const df_card *c, const uint8_t *p, size_t n) { if (opt_host_release) host_released += df_model_release_span(c->m, p, n); }
+/* Host buffers of the upload, reused tensor by tensor (slot 0 the file's bytes, 1 and 2 what goes up)
+   so the load touches the same host pages again rather than new ones; freed once the card holds the weights. */
+static struct { uint8_t *p; size_t cap; } scr[3];
+static void *hbuf(int k, size_t n) {
+    if (n > scr[k].cap) { free(scr[k].p); scr[k].p = (uint8_t *)malloc(n); scr[k].cap = n; if (!scr[k].p) refuse("host memory", 0); }
+    return scr[k].p;
+}
+static void hbuf_free(void) { for (int k = 0; k < 3; k++) { free(scr[k].p); scr[k].p = NULL; scr[k].cap = 0; } }
+/* The bytes [p, p + n) of the model's files to copy to the card: with the host release on, read past
+   the page cache into slot 0 (df_gguf_read), else (or if that read fails) the mapping. Same bytes. */
+static const uint8_t *file_bytes(const df_card *c, const uint8_t *p, size_t n) {
+    const uint8_t *q = opt_host_release ? df_gguf_read(c->m->g, p, n, &scr[0].p, &scr[0].cap) : NULL;
+    return q ? q : p;
+}
 /* The next n floats of the recurrent state's region (c->rec), rounded up to 256 bytes as room gives them. */
 static cu_ptr carve(df_card *c, size_t *off, size_t n) { cu_ptr p = c->rec + *off; *off += (4 * n + 255) & ~(size_t)255; return p; }
 
@@ -294,31 +308,29 @@ static cu_ptr tensor(df_card *c, const df_tensor *t, int pl) {
     }
     if (n_seen == 2048) refuse("tensor table full", 0);
     size_t cb = card_block(t->type);
-    const uint8_t *data = t->data;
+    const uint8_t *data = file_bytes(c, t->data, t->bytes);
     seen[n_seen].t = t; seen[n_seen].pl = pl;
     if (pl) {       /* IQ4_XS only (job) */
         size_t rb = 136 * (size_t)pl;
         long long rows = (long long)(t->bytes / rb), r;
-        uint8_t *h = (uint8_t *)xalloc((size_t)rows, rb);
+        uint8_t *h = (uint8_t *)hbuf(1, (size_t)rows * rb);
 #ifdef _OPENMP
         #pragma omp parallel for schedule(static)
 #endif
         for (r = 0; r < rows; r++) place_row(pl, data + (size_t)r * rb, h + (size_t)r * rb);
         seen[n_seen].p = put(c, h, (size_t)rows * rb);
-        free(h);
     } else if (!cb) seen[n_seen].p = put(c, data, t->bytes);
     else {
         size_t fb = t->type == 14 ? 210 : cb;
         long long nb = (long long)(t->bytes / fb), b;
-        uint8_t *h = (uint8_t *)xalloc((size_t)nb, cb);
+        uint8_t *h = (uint8_t *)hbuf(1, (size_t)nb * cb);
 #ifdef _OPENMP
         #pragma omp parallel for schedule(static)
 #endif
         for (b = 0; b < nb; b++) relay_block(t->type, data + (size_t)b * fb, h + (size_t)b * cb);
         seen[n_seen].p = put(c, h, (size_t)nb * cb);
-        free(h);
     }
-    drop(c, data, t->bytes);
+    drop(c, t->data, t->bytes);
     return seen[n_seen++].p;
 }
 
@@ -330,15 +342,15 @@ static int q8_card(df_card *c, const df_tensor *t, int n_in) {
     for (int i = 0; i < n_q8; i++) if (q8[i].t == t) return i;
     if (n_q8 == 2048) refuse("Q8_0 table full", 0);
     size_t nb = (size_t)n_in / 32, rows = t->bytes / (34 * nb);
-    uint8_t *q = (uint8_t *)xalloc(rows * nb * 32, 1);
-    float *sc = (float *)xalloc(rows * nb, sizeof(float));
+    const uint8_t *d = file_bytes(c, t->data, rows * nb * 34);
+    uint8_t *q = (uint8_t *)hbuf(1, rows * nb * 32);
+    float *sc = (float *)hbuf(2, rows * nb * sizeof(float));
     for (size_t b = 0; b < rows * nb; b++) {
-        const uint8_t *blk = t->data + b * 34;
+        const uint8_t *blk = d + b * 34;
         sc[b] = df_half_to_f32((uint16_t)(blk[0] | (blk[1] << 8)));
         memcpy(q + 32 * b, blk + 2, 32);
     }
     q8[n_q8].t = t; q8[n_q8].q = put(c, q, rows * nb * 32); q8[n_q8].sc = put(c, sc, 4 * rows * nb);
-    free(q); free(sc);
     drop(c, t->data, rows * nb * 34);
     return n_q8++;
 }
@@ -377,10 +389,10 @@ static df_job *job(df_card *c, const df_tensor *t, size_t first_row, int n_in, i
        a length the exact form does not cover (the CPU pass takes those through the decoder too) */
     if (DF_IS_GT(t->type) && !df_int_covers(t->type, n_in) && !decode_next) refuse("an edition 3 product the card has no kernel for (GT1_XS and GT2_XS rows of whole blocks only)", 0);   /* L-8 */
     if (t->type != 0 && !df_int_covers(t->type, n_in) && (decode_next || fam(t->type) >= 0)) {
-        float *h = (float *)xalloc((size_t)n_out * (size_t)n_in, sizeof(float));
-        for (int r = 0; r < n_out; r++) df_row_decode(t->type, t->data + (first_row + (size_t)r) * rb, n_in, h + (size_t)r * (size_t)n_in);
+        const uint8_t *d = file_bytes(c, t->data + first_row * rb, (size_t)n_out * rb);
+        float *h = (float *)hbuf(1, sizeof(float) * (size_t)n_out * (size_t)n_in);
+        for (int r = 0; r < n_out; r++) df_row_decode(t->type, d + (size_t)r * rb, n_in, h + (size_t)r * (size_t)n_in);
         j->w = put(c, h, 4 * (size_t)n_out * (size_t)n_in);
-        free(h);
         drop(c, t->data + first_row * rb, (size_t)n_out * rb);
         j->type = 0; j->rb = 4 * n_in;
     } else if (t->type == 8) {
@@ -590,6 +602,10 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     if (na < (size_t)m->n_expert) na = (size_t)m->n_expert;
     c->last_only = opt_last;
     c->m = m; c->n_ctx = n_ctx; c->rope_pos = -1;
+    if (opt_host_release) {     /* the tables the host reads a row of per position stay mapped: no read-around */
+        df_gguf_random(m->tok_embd->data, m->tok_embd->bytes);
+        if (m->ple_table) df_gguf_random(m->ple_table->data, m->ple_table->bytes);
+    }
     c->tok = (int32_t *)xalloc((size_t)n_ctx, sizeof(int32_t));
     c->host = (float *)host_alloc(sizeof(float) * ((size_t)hcd + (size_t)E + 128 + DF_ST_N));
     c->logits = (float *)host_alloc(sizeof(float) * (size_t)m->n_vocab);
@@ -836,6 +852,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     c->k_mv_q8_deep.bar = fits(c->k_mv_q8_deep.f, BX32W);
     c->k_up_mix.bar = fits(c->k_up_mix.f, BX32W);
     c->k_up_mix_q6.bar = fits(c->k_up_mix_q6.f, BX32W);
+    hbuf_free();
     return c;
 }
 

@@ -34,6 +34,15 @@ size_t df_gguf_release(const df_gguf *g, const uint8_t *const *keep, const size_
 /* The same for the whole pages inside [p, p + n) only (a pointer into the mappings, such as the bytes
  * of one tensor just copied to a card). */
 size_t df_gguf_release_span(const df_gguf *g, const uint8_t *p, size_t n, const uint8_t *const *keep, const size_t *keep_n, int nk);
+/* The bytes [p, p + n) of one of the set's mappings, read from its file past the system's page cache
+ * (O_DIRECT where the file system takes it, else a plain read whose cached pages are dropped after it)
+ * into *buf, a page-aligned buffer of *cap bytes grown here as needed (free() it). Returns their address
+ * in *buf, or NULL (p not inside one mapping, a failed read, or Windows): the caller reads the mapping.
+ * The same bytes either way; a load that copies the weights to a card leaves no file pages behind. */
+const uint8_t *df_gguf_read(const df_gguf *g, const uint8_t *p, size_t n, uint8_t **buf, size_t *cap);
+/* Advises the system that [p, p + n) of a mapping is read at random (a row per token): a page fault
+ * reads that page, not the pages around it. A hint only. */
+void df_gguf_random(const uint8_t *p, size_t n);
 
 const df_tensor *df_gguf_tensor(const df_gguf *g, const char *name);
 int df_gguf_n_tensors(const df_gguf *g);

@@ -59,10 +59,11 @@ int df_card_last_slots(int n);
  * keeps a warp per (output, position). The bytes are the same. */
 /* 1: the expert tensors are stored place by place on the card (same bytes out). Before df_card_new. */
 int df_card_place(int on);
-/* CUDA: 1, each weight's host pages go back to the system right after its upload (df_model_release_span),
-   not only at the end (df_model_release_host): the load never holds the whole of the files in host
-   memory. For a run with no CPU pass over the weights. Before df_card_new. A page read later comes
-   back from its file. */
+/* CUDA: 1, the load reads each weight from its file past the page cache (df_gguf_read) into host
+   buffers it reuses, and hands back any mapped pages of it right after its upload (df_model_release_span),
+   not only at the end (df_model_release_host); the token and n-gram tables, read a row per position,
+   get no read-around (df_gguf_random). The load leaves no file pages behind in host memory. For a run
+   with no CPU pass over the weights. Before df_card_new. Same bytes either way. */
 int df_card_host_release(int on);
 /* The bytes so released. */
 size_t df_card_host_released(void);
