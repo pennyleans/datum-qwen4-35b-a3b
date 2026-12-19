@@ -2265,8 +2265,8 @@ void df_card_report(const df_card *c, FILE *f) {
         for (int i = 0; i < c->n_kt; i++) {
             const char *n = "?";
             for (int k = 0; k < c->n_kn; k++) if (c->kn[k].fn == c->kt[i].fn) n = c->kn[k].name;
-            fprintf(f, "kernel %-18s %-12s nb %4d %10zu threads %7.1f per position  mean %8.1f us  least %8.1f us  %8.3f ms per position\n", n,
-                    c->kt[i].tag ? c->kt[i].tag : "", c->kt[i].nb, c->kt[i].threads, (double)c->kt[i].n / (double)units,
+            fprintf(f, "kernel %-18s %-12s nb %4d %10zu threads n %6ld %7.1f per position  mean %8.1f us  least %8.1f us  %8.3f ms per position\n", n,
+                    c->kt[i].tag ? c->kt[i].tag : "", c->kt[i].nb, c->kt[i].threads, c->kt[i].n, (double)c->kt[i].n / (double)units,
                     1e6 * c->kt[i].t / (double)c->kt[i].n, 1e6 * c->kt[i].tmin, 1e3 * c->kt[i].t / (double)units);
         }
     }
