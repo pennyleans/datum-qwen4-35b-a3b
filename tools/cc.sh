@@ -5,6 +5,14 @@ cc=${CC:-}
 done
 [ -n "$cc" ] || { echo "FAIL: no C compiler (set CC)" >&2; exit 1; }
 
+# The CUDA driver: libcuda.so.1 on Linux and WSL, nvcuda.dll on Windows (Git Bash and MinGW gcc), where the
+# loader takes LoadLibrary instead of dlopen, so dl (the link flag for dlopen) is empty there.
+cuda_lib=""
+for l in /usr/lib/wsl/lib/libcuda.so.1 /usr/lib/x86_64-linux-gnu/libcuda.so.1 /usr/lib64/libcuda.so.1 /c/Windows/System32/nvcuda.dll; do
+    [ -e "$l" ] && cuda_lib=$l
+done
+case $(uname -s) in MINGW*|MSYS*|CYGWIN*) dl="" ;; *) dl=-ldl ;; esac
+
 build_tok() {
     $cc -std=c17 -O2 -Wall -Wextra -I"$here/src" "$here/src/df_tok.c" "$here/src/df_gguf.c" "$here/src/tok.c" -o "$out/tok"
 }
@@ -33,7 +41,7 @@ pick_backend() {
     [ -n "$omp" ] || threads=1
     card_be=""
     [ "${CPU:-0}" = 1 ] && return 0
-    for l in /usr/lib/wsl/lib/libcuda.so.1 /usr/lib/x86_64-linux-gnu/libcuda.so.1 /usr/lib64/libcuda.so.1; do [ -e "$l" ] && card_be=cuda; done
+    [ -n "$cuda_lib" ] && card_be=cuda
     if [ -z "$card_be" ] && [ "$(uname -s)" = Darwin ]; then
         printf '#import <Metal/Metal.h>\nint main(void){return MTLCreateSystemDefaultDevice()==nil;}\n' > "$out/mtl.m"
         if $cc -fobjc-arc "$out/mtl.m" -framework Foundation -framework Metal -o "$out/mtl" 2>/dev/null && "$out/mtl" 2>/dev/null; then
@@ -51,7 +59,7 @@ build_datum() {
     base="-std=c17 -ffp-contract=off -O2 -I$s"
     case $card_be in
         cuda) tag=cuda; target=$here/ptx/df_fwd.ptx
-              set -- -DDF_CUDA "$s/df_card.c" -ldl ;;
+              set -- -DDF_CUDA "$s/df_card.c" $dl ;;
         metal) tag=metal; target=$here/src/df_metal.metal
                set -- -DDF_METAL "$s/df_metal.m" -fobjc-arc -framework Foundation -framework Metal ;;
         *) tag=$be; target=$threads

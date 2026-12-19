@@ -40,8 +40,7 @@ base="-std=c17 -ffp-contract=off -O2 -I$here/src"
 core="$here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
 fwd="$here/src/df_model.c $here/src/df_mod.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $core"
 ccv=$($cc --version 2>/dev/null | head -1 | tr -d '"\\')
-card=${CARD:-auto}; lib=""; card_be=""
-for l in /usr/lib/wsl/lib/libcuda.so.1 /usr/lib/x86_64-linux-gnu/libcuda.so.1 /usr/lib64/libcuda.so.1; do [ -e "$l" ] && lib=$l; done
+card=${CARD:-auto}; lib=$cuda_lib; card_be=""
 if [ -n "$lib" ]; then
     card_be=cuda
 elif [ "$os" = Darwin ]; then
@@ -486,8 +485,8 @@ elif [ "$card" = 1 ]; then
         [ -n "$tiny_logits" ] && build_ask -DDF_METAL "$here/src/df_metal.m" -fobjc-arc -framework Foundation -framework Metal
     else
         kern_arg="--ptx"; kern_file=$ptx; kern_sha=$ptx_sha
-        $cc $base $fl $omp -DDF_CUDA "$here/src/m3.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/m3"
-        [ -n "$tiny_logits" ] && build_ask -DDF_CUDA "$here/src/df_card.c" -ldl
+        $cc $base $fl $omp -DDF_CUDA "$here/src/m3.c" "$here/src/df_card.c" $fwd $extra $dl -lm -o "$out/m3"
+        [ -n "$tiny_logits" ] && build_ask -DDF_CUDA "$here/src/df_card.c" $dl
     fi
     if [ -n "$tiny_logits" ]; then
         check_ask "$kern_file" card
@@ -551,7 +550,7 @@ elif [ "$card" = 1 ]; then
             fi
         fi
         if [ "$card_be" = cuda ]; then
-            $cc $base $fl $omp -DDF_CUDA "$here/src/gtcal.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/gtcal"
+            $cc $base $fl $omp -DDF_CUDA "$here/src/gtcal.c" "$here/src/df_card.c" $fwd $extra $dl -lm -o "$out/gtcal"
             if check_card_taps "$out/card-taps.log" 0,3,5 7 "$tiny" &&
                check_card_taps "$out/card-taps-gt.log" 1,2,7 32 "$gtf" "$tiny" &&
                { [ -z "$mtp_logits" ] || check_card_taps "$out/card-taps-mtp.log" 8 7 "$mtpf" "$tiny"; }; then
