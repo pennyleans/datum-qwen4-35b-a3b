@@ -8,6 +8,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <dispatch/dispatch.h>
+#endif
 
 /* ---------- load ---------- */
 
@@ -63,25 +66,61 @@ static int ends(const char *s, const char *t) { size_t a = strlen(s), b = strlen
    DF_GT4_E128 the n-gram table only. Any such tensor needs datum.gt.law_edition 3 and the other datum.gt keys, data at a
    multiple of 4 bytes, and every block canonical (df_gt_check). Gate and up of a layer are both edition 3
    or neither, since they read one rotated input. */
+/* Blocks [b0, b1) of t: the first that is not canonical (its rule in *rule), else b1 and *rule 0. */
+static size_t gt_scan(const df_tensor *t, int bb, size_t b0, size_t b1, int *rule) {
+    for (size_t b = b0; b < b1; b++) {
+        int r = df_gt_check(t->type, t->data + b * (size_t)bb);
+        if (r) { *rule = r; return b; }
+    }
+    *rule = 0;
+    return b1;
+}
+/* The first block of t that is not canonical and its rule (*rule 0: none). Chunks of the tensor go on
+   all cores at once where the build has a way (libdispatch on Apple, OpenMP); the lowest failing block
+   wins, so the answer does not depend on the schedule. */
+static size_t gt_first_bad(const df_tensor *t, int bb, int *rule) {
+    const size_t nb = t->bytes / (size_t)bb, CH = (size_t)1 << 16, nc = (nb + CH - 1) / CH;
+    size_t *fb = nc > 1 ? (size_t *)malloc(nc * sizeof(size_t)) : NULL;
+    int *fr = fb ? (int *)malloc(nc * sizeof(int)) : NULL;
+    if (!fr) { free(fb); return gt_scan(t, bb, 0, nb, rule); }
+#if defined(__APPLE__)
+    dispatch_apply(nc, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t ci) {
+        fb[ci] = gt_scan(t, bb, ci * CH, ci * CH + CH < nb ? ci * CH + CH : nb, &fr[ci]);
+    });
+#else
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(dynamic, 1)
+#endif
+    for (long ci = 0; ci < (long)nc; ci++)
+        fb[ci] = gt_scan(t, bb, (size_t)ci * CH, (size_t)ci * CH + CH < nb ? (size_t)ci * CH + CH : nb, &fr[ci]);
+#endif
+    size_t b = nb;
+    *rule = 0;
+    for (size_t ci = 0; ci < nc; ci++) if (fr[ci]) { b = fb[ci]; *rule = fr[ci]; break; }
+    free(fb); free(fr);
+    return b;
+}
+
 static void gt_load(ld_t *l, df_model *m) {
     char msg[192];
     const df_gguf *g = m->g;
+    /* The n-gram table first, then the rest: the check reads every block once, and the routed experts,
+       read last, are then still in the page cache when the card maps them (a file set larger than RAM). */
+    for (int pass = 0; pass < 2; pass++)
     for (int i = 0; i < df_gguf_n_tensors(g) && !l->bad; i++) {
         const df_tensor *t = df_gguf_tensor_at(g, i);
-        if (!DF_IS_GT(t->type)) continue;
+        if (!DF_IS_GT(t->type) || (strcmp(t->name, "per_layer_token_embd.weight") == 0) == pass) continue;
         m->gt = 1;
         int xs = t->type == DF_GT1_XS || t->type == DF_GT2_XS;
         int routed = !strncmp(t->name, "blk.", 4) && (ends(t->name, ".ffn_gate_exps.weight") || ends(t->name, ".ffn_up_exps.weight")
                      || ends(t->name, ".ffn_gate_up_exps.weight") || ends(t->name, ".ffn_down_exps.weight"));
         if (xs ? !routed : strcmp(t->name, "per_layer_token_embd.weight")) { fail(l, "tensor %s: an edition 3 type outside the routed experts and the n-gram table", t->name); return; }
         if ((uintptr_t)t->data % 4) { fail(l, "tensor %s: edition 3 data does not start at a multiple of 4 bytes", t->name); return; }
-        int el, bb = df_type_block(t->type, &el);
-        for (size_t b = 0; b < t->bytes / (size_t)bb; b++) {
-            int r = df_gt_check(t->type, t->data + b * (size_t)bb);
-            if (r) {
-                snprintf(msg, sizeof msg, "tensor %s block %zu: %s (L-8b rule %d)", t->name, b, df_gt_rule(r), r);
-                fail(l, "%s", msg); return;
-            }
+        int el, bb = df_type_block(t->type, &el), r = 0;
+        size_t b = gt_first_bad(t, bb, &r);
+        if (r) {
+            snprintf(msg, sizeof msg, "tensor %s block %zu: %s (L-8b rule %d)", t->name, b, df_gt_rule(r), r);
+            fail(l, "%s", msg); return;
         }
     }
     if (!m->gt) return;
