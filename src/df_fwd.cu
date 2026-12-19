@@ -777,6 +777,21 @@ DEV float grp_sum(float v, int L, int s) {
     return v;
 }
 #endif
+/* Run k of coded row `row` of job b, the whole of stripe k when the row has at most 32 runs: what
+   row_lane gives (lane_runs folds the one run into +0), without the loop or a scale row for the
+   types that keep their scales in the blocks. */
+DEV float lane_one_t(int type, const df_job *b, u64 row, int k, int tab) {
+    const int n = b->n_in;
+    if (k >= n / 32) return 0.0f;
+    run_t R;
+    run_load(type, (const u8 *)b->w + row * (u64)b->rb, type == 8 ? scale_row(b, b->ws, row) : (const float *)0, (int)b->pl, k, k & 7, &R, tab);
+    return run_term(type, &R, (const u8 *)b->xq, n, k, 0.0f);
+}
+DEV float lane_one(const df_job *b, u64 row, int ty, int k, int tab) {
+    if (ty == 1001) return lane_one_t(1001, b, row, k, tab);
+    if (ty == 1002) return lane_one_t(1002, b, row, k, tab);
+    return lane_one_t(ty, b, row, k, 0);
+}
 /* Output r of a job at position p of the caches: the job's closing function, then the store. */
 DEV float mv_put(const df_job *b, int r, int p, float v) {
     if (b->post == DF_POST_SCALE) v = v * b->c;
@@ -1624,18 +1639,21 @@ KERNEL k_route_b(const df_dev *g, const float *x, const int *np, SLOT_ARGS) { SL
    shared expert (jobs: n_used picked, then the shared one), the picked ones weighted and summed
    left to right, plus the shared one; the result joins the residual streams. */
 DEV void ffn_out_body(int t, const df_dev *g, const df_job *jobs, int TE, int TS) {
-    int i = t >> 5, s = t & 31, U = g->n_used;
+    int i = t >> 5, s = t & 31, U = g->n_used;          /* U <= 32 (df_card_new) */
     if (i >= g->E) return;
-    const float *pw = CF(g->pw);
-    float ws = PW2(0) + PW2(1), acc = 0.0f;
+    /* lane a < U holds picked expert a's probability, then its weight: the sum is PW2(0) + PW2(1) in
+       every lane (wsum's tree is pw_sum's), and each weight is divided once instead of once a row */
+    const float *pw = CF(g->pw), sg = CF(g->sg)[0];
+    float wl = s < U ? 0.0f + pw[s] : 0.0f, ws = wsum(wl, s), acc = 0.0f;
     if (ws < 6.103515625e-5f) ws = 6.103515625e-5f;
+    if (s < U) {
+        wl = pw[s] / ws;
+        if (g->expert_scale != 0.0f && g->expert_scale != 1.0f) wl = wl * g->expert_scale;
+    }
+    WALL(wv, wl);
 #define FFN_ADD(a, y) do { \
-        if ((a) == U) acc = acc + (y) * CF(g->sg)[0]; \
-        else { \
-            float w = pw[a] / ws; \
-            if (g->expert_scale != 0.0f && g->expert_scale != 1.0f) w = w * g->expert_scale; \
-            acc = (a) == 0 ? (y) * w : acc + (y) * w; \
-        } } while (0)
+        if ((a) == U) acc = acc + (y) * sg; \
+        else { const float w = WAT(wv, wl, a); acc = (a) == 0 ? (y) * w : acc + (y) * w; } } while (0)
     const int nt = (jobs[0].n_in > jobs[U].n_in ? jobs[0].n_in : jobs[U].n_in) / 32;
     if (TE >= 0 || (CODED(TYPE_OF(jobs, TE)) && CODED(TYPE_OF(jobs + U, TS)) && nt <= 16)) {    /* the jobs' rows side by side; a kernel of fixed types is launched for such rows only */
         const int L = GRP_L(nt), G = 32 / L;
@@ -1646,7 +1664,7 @@ DEV void ffn_out_body(int t, const df_dev *g, const df_job *jobs, int TE, int TS
                 const df_job *b = jobs + a;
                 u64 row = (u64)i;
                 if (b->pick) row += (u64)((const int *)b->pick)[b->pick_i] * (u64)b->pick_rows;
-                y = row_lane(b, b->w, b->ws, row, 0, a == U ? TYPE_OF(b, TS) : TYPE_OF(b, TE), s & (L - 1), TE == 1001);
+                y = lane_one(b, row, a == U ? TYPE_OF(b, TS) : TYPE_OF(b, TE), s & (L - 1), TE == 1001);
             }
             y = grp_sum(y, L, s);
             WALL(yy, y);
