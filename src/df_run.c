@@ -43,13 +43,8 @@ struct df_run {
 #define B_STASH_OUT(r, s, h) df_card_stash_out((r)->c, s, h)
 #define B_STASH_IN(r, h, i, f, p) df_card_stash_in((r)->c, h, i, f, p)
 #define B_BIND(r) df_card_bind((r)->c)
-#ifdef DF_METAL
-#define B_PICTURE(r, rows, nx, ny) ((void)(rows), (void)(nx), (void)(ny), 1)
-#define B_HAS_PICTURES 0
-#else
 #define B_PICTURE(r, rows, nx, ny) df_card_feed_picture((r)->c, rows, nx, ny, NULL, NULL)
 #define B_HAS_PICTURES 1
-#endif
 #else
 #define B_PREFILL(r, t, n, from, fn, u) df_prefill((r)->c, t, n, from, fn, u)
 #define B_STEP(r, id) df_step((r)->c, id, (r)->lg)

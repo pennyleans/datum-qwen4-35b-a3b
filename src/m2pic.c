@@ -9,12 +9,12 @@
  * --mtp: the MTP block follows the trunk (a picture cell's row stands for its token's embedding); same digest.
  * --gen N D: then N tokens by df_generate with D drafts a pass (needs --mtp for D > 0); the next token and the
  * digest do not depend on D.
- * --card PTX: the card's pass (df_card.h; a build with DF_CUDA, PTX none under DF_EMU) in place of the CPU's; same digests.
+ * --card PTX: the card's pass (df_card.h; a build with DF_CUDA, PTX none under DF_EMU; DF_METAL: the Metal source) in place of the CPU's; same digests.
  * --dump NAME FILE: every intermediate vector NAME (df_ctx_tap) to FILE, a line "cell NAME-layer n" then n binary32.
  * Prints one SHA-256 over the logits of every cell, the cells and the next text position. */
 #define _CRT_SECURE_NO_WARNINGS 1
 #include "df_model.h"
-#ifdef DF_CUDA
+#if defined(DF_CUDA) || defined(DF_METAL)
 #include "df_card.h"
 #endif
 #include <stdio.h>
@@ -25,7 +25,7 @@ typedef struct { char kind; int a, b; } item;
 
 /* the CPU context, or with --card (a build with DF_CUDA) the card's: the same calls */
 static df_ctx *cx;
-#ifdef DF_CUDA
+#if defined(DF_CUDA) || defined(DF_METAL)
 static df_card *cd;
 #define E_(cpu, card) (cd ? (card) : (cpu))
 #else
@@ -42,7 +42,7 @@ static size_t e_stash_bytes(int p) { return E_(df_ctx_stash_bytes(cx, p), df_car
 static int e_stash_out(int k, void *h) { return E_(df_ctx_stash_out(cx, k, h), df_card_stash_out(cd, k, h)); }
 static int e_stash_in(const void *h, const int32_t *ids, int p) { return E_(df_ctx_stash_in(cx, h, ids, 0, p), df_card_stash_in(cd, h, ids, 0, p)); }
 static void e_reset(void) {
-#ifdef DF_CUDA
+#if defined(DF_CUDA) || defined(DF_METAL)
     if (cd) { df_card_reset(cd); return; }
 #endif
     df_ctx_reset(cx);
@@ -146,7 +146,7 @@ int main(int argc, char **argv) {
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 1; }
     float *lg = NULL;
     if (card) {
-#ifdef DF_CUDA
+#if defined(DF_CUDA) || defined(DF_METAL)
         char name[128]; uint8_t sha[32];
         if (dumpf) { fprintf(stderr, "refused: --dump is CPU only\n"); return 2; }
         df_card_slots(prefill ? 64 : drafts + 1);
@@ -155,7 +155,7 @@ int main(int argc, char **argv) {
         lg = df_card_logits(cd);
         K = NULL;
 #else
-        fprintf(stderr, "refused: --card needs a build with DF_CUDA\n");
+        fprintf(stderr, "refused: --card needs a build with DF_CUDA or DF_METAL\n");
         return 3;
 #endif
     } else {

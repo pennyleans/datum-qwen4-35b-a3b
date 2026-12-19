@@ -398,6 +398,15 @@ check_card_taps() {
         "$out/gtcal" tap-card "$layers" 32 "$batch" "$here/fixtures/tiny.ids" "$ptx" "$@" > "$out/taps-card.bin" 2>> "$log" &&
         cmp "$out/taps-cpu.bin" "$out/taps-card.bin" >> "$log" 2>&1
 }
+# a test driver on this machine's card: card_bin OUT SOURCES...
+card_bin() {
+    o=$1; shift
+    if [ "$card_be" = metal ]; then
+        $cc $base $fl $omp -DDF_METAL "$@" "$here/src/df_metal.m" $fwd $extra -fobjc-arc -framework Foundation -framework Metal -lm -o "$o"
+    else
+        $cc $base $fl $omp -DDF_CUDA "$@" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$o"
+    fi
+}
 if [ "$card" = 1 ] && [ -z "$card_be" ]; then
     note FAIL "CARD=1 and no supported GPU (NVIDIA CUDA or Apple Metal) on this machine"
 elif [ "$card" = 1 ]; then
@@ -454,8 +463,8 @@ elif [ "$card" = 1 ]; then
                 note FAIL "card: MTP synthetic model differs (logs: $out/card-mtp.log, $out/card-mtp-oracle.log)"
             fi
         fi
-        if [ -n "$pic_logits" ] && [ "$card_be" = cuda ]; then
-            $cc $base $fl $omp -DDF_CUDA "$here/src/m2pic.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/m2pic-card"
+        if [ -n "$pic_logits" ]; then
+            card_bin "$out/m2pic-card" "$here/src/m2pic.c"
             ok=1; ps="$here/fixtures/pic.script"
             for run in "" "--prefill" "--mtp" "--stash 3" "--stash 7 --prefill --mtp" "--gen 12 0" "--mtp --gen 12 3" "--mtp --prefill --gen 12 7"; do
                 case "$run" in *--gen*) want=$(pin tiny_pic_gen) ;; *) want=$pic_logits ;; esac
@@ -464,11 +473,9 @@ elif [ "$card" = 1 ]; then
                 d=$(awk '/logits digest/ {print $NF}' "$out/card-pic.log")
                 [ "$d" = "$want" ] && ! grep -q DIFFER "$out/card-pic.log" || { tail -3 "$out/card-pic.log"; note FAIL "card: picture cells, $run, gave $d"; ok=0; }
             done
-            $cc $base $fl $omp -DDF_CUDA "$here/src/runpic.c" "$here/src/df_run.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/runpic-card"
+            card_bin "$out/runpic-card" "$here/src/runpic.c" "$here/src/df_run.c"
             "$out/runpic-card" --target "$mod_file" "$tiny" > "$out/card-runpic.log" 2>&1 || { grep '^FAIL' "$out/card-runpic.log"; ok=0; }
             [ $ok = 1 ] && note PASS "card: picture cells equal the CPU's (steps, layer by layer, MTP, stash, greedy with D 0, 3, 7; the run layer's reuse and stash)"
-        elif [ -n "$pic_logits" ]; then
-            note SKIP "card: picture cells on Metal not built yet (VISION.md)"
         fi
         if [ "$card_be" = cuda ]; then
             $cc $base $fl $omp -DDF_CUDA "$here/src/gtcal.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/gtcal"

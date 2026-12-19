@@ -33,7 +33,7 @@ typedef struct { int at, nx, ny; uint8_t key[32]; } df_run_pic;
 typedef const float *(*df_rows_fn)(void *user, int i);
 int df_run_feed_pics(df_run *r, const int32_t *ids, int n, const df_run_pic *pics, int n_pics, df_rows_fn rows, void *user,
                      const int *marks, int n_marks, int *fed);
-/* 1 when this build feeds pictures (df_run_feed_pics); 0 on Metal until its host side has them. */
+/* 1 when this build feeds pictures (df_run_feed_pics); every build does now. */
 int df_run_has_pictures(const df_run *r);
 /* One more id at df_run_pos; its logits in df_run_logits. Nonzero on refusal (full context, bad id). */
 int df_run_step(df_run *r, int32_t id);
