@@ -60,7 +60,6 @@ static int df_emu_wib;
    returned (the emulation parks a warp there until the block's other warps have come). */
 static float df_emu_sb[32];
 #define SM_BLOCK() df_emu_sb
-#define SM_SPLIT() (&df_emu_sm[0][0])
 #define BSYNC() ((void)df_emu_sync(0.0f, s, 6))
 #define WALL(name, v) float name##_all[32]; df_emu_all(v, s, name##_all)
 #define WAT(name, v, src) (name##_all[(src) & 31])
@@ -73,9 +72,6 @@ DEV float *sm_warp(void) { static __attribute__((shared)) float sm[8 * 1024]; re
 #define WSYNC() __nvvm_bar_warp_sync(0xffffffffu)
 DEV float *sm_block(void) { static __attribute__((shared)) float sb[32]; return sb; }
 #define SM_BLOCK() sm_block()
-/* 512 bytes for each warp of a block of 8 (k_mv_q8_split) */
-DEV float *sm_split(void) { static __attribute__((shared)) float sp[8 * 128]; return sp; }
-#define SM_SPLIT() sm_split()
 #define BSYNC() __nvvm_barrier_sync(0)
 /* The value v of lane src (a move between lanes, no arithmetic). */
 DEV float wget(float v, int s, int src) { (void)s; return __nvvm_shfl_sync_idx_f32(0xffffffffu, v, src, 31); }
@@ -796,41 +792,6 @@ KERNEL k_mv_gt_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { gt_t
     KERNEL name(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, int *cnt) { mv_body(tid(), jobs, njobs, pp, 1, T, xq, n, cnt); } \
     KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, int *cnt, SLOT_ARGS) { SLOT_OPEN_W; (void)xq; (void)n; (void)cnt; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 1, T, 0, 0); }
 K_MVD(k_mv_deep, -1) K_MVD(k_mv_q8_deep, 8)
-/* A step's deep Q8_0 rows (k_mv_q8_deep's; no pick, no SWIGLU, 1024 to 16384 inputs in multiples of
-   1024) in blocks of 256 threads, a row a block: warp w reads its lanes' runs i = w, w + 8, ... (lane s:
-   run s + 32 i) and leaves each run's integer dot and scale product, run_term's two operands, in its
-   shared memory. Behind the barrier warp 0 folds them for i = 0, 1, ... as lane_runs does and closes the
-   row as mv_row and mv_body do, so the bytes are k_mv_q8_deep's. 260 rows of 8192 inputs put 2,080 warps
-   on the card, a run each, where k_mv_q8_deep put 260 with eight runs read one after the other. */
-KERNEL k_mv_q8_split(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, int *cnt) {
-    const int t = tid(), s = t & 31, w = (t >> 5) & 7, rg = t >> 8;
-    int j = 0;
-    while (j < njobs && rg >= jobs[j].row0 + jobs[j].n_out) j++;
-    if (j == njobs) return;                             /* the whole block: a row a block */
-    const df_job *b = jobs + j;
-    const int r = rg - b->row0, I = b->n_in / 1024;
-    const u8 *rw = (const u8 *)b->w + (u64)r * (u64)b->rb, *x = (const u8 *)b->xq;
-    const float *ws = scale_row(b, b->ws, (u64)r), *fx = (const float *)(x + b->n_in);
-    float *sp = SM_SPLIT(), *mine = sp + 128 * w;
-    for (int i = w, m = 0; i < I; i += 8, m++) {
-        const int k = s + 32 * i;
-        const v4u wa = ld16(rw + 32 * k), wb = ld16(rw + 32 * k + 16), qa = ld16(x + 32 * k), qb = ld16(x + 32 * k + 16);
-        int ta = 0, tb = 0;
-        UNROLL_ALL for (int c = 0; c < 4; c++) { ta = dp4(wa[c], qa[c], ta); tb = dp4(wb[c], qb[c], tb); }
-        mine[64 * m + s] = (float)(ta + tb);            /* run_term with sa = sb = 1 */
-        mine[64 * m + 32 + s] = ws[k] * fx[k];          /* dw * fx */
-    }
-    BSYNC();
-    if (w) return;
-    float acc = 0.0f;
-    for (int i = 0; i < I; i++) {                       /* warp i & 7's place, its run i >> 3 */
-        const float *o = sp + 128 * (i & 7) + 64 * (i >> 3);
-        acc = FMA(o[s], o[32 + s], acc);
-    }
-    const float v = wsum(acc, s);
-    if (s == 0) (void)mv_put(b, r, *pp, v);
-    if (xq) last_code(CF(jobs[0].y), xq, n, cnt, rg, s);
-}
 /* A short pass (at most DF_TS positions) over rows with no pick: warp r on row r for every position
    of the launch, `per` = 32 threads a row. A lane decodes each of its runs once and folds it into
    every position's sum, each in the order lane_int folds it, so a position's bytes are the step's.

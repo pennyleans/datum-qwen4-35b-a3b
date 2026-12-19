@@ -186,12 +186,12 @@ template <class... A> static void **snap(void (*f)(A...), void **p) { return sna
 /* The short-pass kernels (name_t). */
 #define SHORT(X) X(k_mv) X(k_mv_q8) X(k_mv_qk) X(k_mv_q6) X(k_mv_iq4) X(k_out_res) X(k_out_res_q8)
 #define TT(name) T(name##_t)
-TWINNED(T2) TENSOR(TM) SHORT(TT) T(k_mv_q8_split) T(k_qsa_valc) T(k_softmax1) T(k_qsa_logit_s) T(k_gdn_hist_b) T(k_ple_hist_b) T(k_mvf_b) T(k_in_b) T(k_copy) T(k_mtp_pair_b) T(k_am_part) T(k_am_pick)
+TWINNED(T2) TENSOR(TM) SHORT(TT) T(k_qsa_valc) T(k_softmax1) T(k_qsa_logit_s) T(k_gdn_hist_b) T(k_ple_hist_b) T(k_mvf_b) T(k_in_b) T(k_copy) T(k_mtp_pair_b) T(k_am_part) T(k_am_pick)
 #define E(name) {#name, t_##name, s_##name},
 #define E2(name) E(name) E(name##_b)
 #define EM(name) E(name##_m)
 #define ET(name) E(name##_t)
-static const struct { const char *name; void (*fn)(void **); void **(*snap)(void **); } table[] = {TWINNED(E2) TENSOR(EM) SHORT(ET) E(k_mv_q8_split) E(k_qsa_valc) E(k_softmax1) E(k_qsa_logit_s) E(k_gdn_hist_b) E(k_ple_hist_b) E(k_mvf_b) E(k_in_b) E(k_copy) E(k_mtp_pair_b) E(k_am_part) E(k_am_pick)};
+static const struct { const char *name; void (*fn)(void **); void **(*snap)(void **); } table[] = {TWINNED(E2) TENSOR(EM) SHORT(ET) E(k_qsa_valc) E(k_softmax1) E(k_qsa_logit_s) E(k_gdn_hist_b) E(k_ple_hist_b) E(k_mvf_b) E(k_in_b) E(k_copy) E(k_mtp_pair_b) E(k_am_part) E(k_am_pick)};
 
 extern "C" void *df_fwd_emu_lookup(const char *name) {
     for (unsigned i = 0; i < sizeof table / sizeof table[0]; i++)
