@@ -53,7 +53,7 @@ build_datum() {
     vis_k=""; [ "$extra" != "$s/df_ref.c" ] && vis_k=$extra    # the tower's CPU kernels (df_ref.c is in common)
     case $card_be in
         cuda) tag=cuda; target=$here/ptx/df_fwd.ptx
-              set -- -DDF_CUDA "$s/df_card.c" $fl $vis_k -ldl ;;
+              set -- -DDF_CUDA "$s/df_card.c" "$s/df_vis_card.c" $fl $vis_k -ldl ;;
         metal) tag=metal; target=$here/src/df_metal.metal
                set -- -DDF_METAL "$s/df_metal.m" $fl $vis_k -fobjc-arc -framework Foundation -framework Metal ;;
         *) tag=$be; target=$threads

@@ -37,6 +37,19 @@ void df_vis_resize(const uint8_t *src, int w, int h, uint8_t *dst, int W, int H)
  * 0 on success; 1 on a refused size or an allocation failure. The bytes do not depend on threads. */
 int df_vis_encode(const df_vis *v, const df_kernels *K, int threads, const uint8_t *rgb, int W, int H, float *out);
 
+/* The steps df_vis_encode and the card share: patch order and rotation table (cs: max(pw, ph) x 36),
+ * learned positions resized to pw x ph ([ph][pw][n_embd]), normalized patch pixels ([n][3 patch^2]). */
+void df_vis_layout(int pw, int ph, int *py, int *px, float *cs);
+void df_vis_positions(const df_vis *v, int pw, int ph, float *out);
+void df_vis_patches(const df_vis *v, const uint8_t *rgb, int W, const int *py, const int *px, int n, float *pv);
+
+/* The tower on the card (df_vis_card.c with ptx/df_vis.ptx; with DF_EMU on the host): the same rows as
+ * df_vis_encode. new: uploads the weights (BF16 or F32 matrices), NULL with a message in err when it cannot. */
+typedef struct df_vis_card df_vis_card;
+df_vis_card *df_vis_card_new(const df_vis *v, const char *ptx_path, char *err, int cap);
+int df_vis_card_encode(df_vis_card *c, const uint8_t *rgb, int W, int H, float *out);
+void df_vis_card_free(df_vis_card *c);
+
 /* L-6 drafts used by the tower (VISION.md): GELU in the tanh form as x * sigmoid(u) (VISION.md), LayerNorm. */
 float df_gelu1(float x);
 void df_layernorm(const df_kernels *K, const float *x, const float *w, const float *b, int n, float eps, float *y);

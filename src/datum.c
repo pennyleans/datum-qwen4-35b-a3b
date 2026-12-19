@@ -84,8 +84,15 @@ static char *slurp(FILE *f, size_t *n) {
     return b;
 }
 
+#ifdef DF_CUDA
+static int card_rows(void *c, const uint8_t *rgb, int W, int H, float *out) { return df_vis_card_encode((df_vis_card *)c, rgb, W, H, out); }
+#endif
 df_pics *datum_pics(const datum_cfg *cfg) {
-    return cfg->vis ? df_pics_new(cfg->vis, cfg->vis_k, cfg->vis_threads, 8, cfg->image_max) : NULL;
+    df_pics *p = cfg->vis ? df_pics_new(cfg->vis, cfg->vis_k, cfg->vis_threads, 8, cfg->image_max) : NULL;
+#ifdef DF_CUDA
+    if (p && cfg->vis_card) df_pics_encoder(p, card_rows, cfg->vis_card);
+#endif
+    return p;
 }
 
 static int cmd_ids(df_chat *c, const datum_cfg *cfg, int segments) {
@@ -272,6 +279,18 @@ int main(int argc, char **argv) {
                           cfg.vis->n_out != m->n_embd ? "the tower's rows are not the model's width" :
                           cfg.image_pad != (int32_t)m->ple_img ? "the model's image id is not the tokenizer's <|image_pad|>" : NULL;
         if (why) { fprintf(stderr, "refused: --mmproj: %s\n", why); df_run_close(run); df_chat_close(c); return 3; }
+#ifdef DF_CUDA
+        {   /* the tower on the card when ptx/df_vis.ptx sits beside the target's PTX; else on the CPU */
+            char vp[4096];
+            const char *sl = strrchr(cfg.target, '/');
+            snprintf(vp, sizeof vp, "%.*sdf_vis.ptx", sl ? (int)(sl - cfg.target + 1) : 0, cfg.target);
+            FILE *vf = fopen(vp, "rb");
+            if (vf) {
+                fclose(vf);
+                if (!(cfg.vis_card = df_vis_card_new(&vis, vp, err, sizeof err))) fprintf(stderr, "vision tower on the CPU: %s\n", err);
+            }
+        }
+#endif
     }
     if (!strcmp(cmd, "feed")) df_run_stash(run, (size_t)cfg.stash_mb << 20);
     int rc;
@@ -281,6 +300,9 @@ int main(int argc, char **argv) {
     else rc = datum_serve(run, c, &cfg);
     df_run_close(run);
     df_chat_close(c);
+#ifdef DF_CUDA
+    df_vis_card_free((df_vis_card *)cfg.vis_card);
+#endif
     if (cfg.vis) df_vis_close(&vis);
     free(rtext);
     return rc;

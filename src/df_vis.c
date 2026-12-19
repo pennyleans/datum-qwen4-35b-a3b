@@ -230,7 +230,7 @@ static int mm(const df_kernels *K, int threads, df_vis_w w, int n_in, int n_out,
 }
 
 /* Learned positions resized bilinearly with the corners aligned to pw x ph, as ggml_interpolate. */
-static void positions(const df_vis *v, int pw, int ph, float *out) {
+void df_vis_positions(const df_vis *v, int pw, int ph, float *out) {
     const int G = v->grid, E = v->n_embd;
     if (pw == G && ph == G) { memcpy(out, v->pos, (size_t)G * G * E * sizeof *out); return; }
     float sf0 = pw > 1 ? (float)(pw - 1) / (float)(G - 1) : (float)pw / (float)G;
@@ -267,6 +267,35 @@ static void rope72(float *q, const float *cy, const float *cx) {
     }
 }
 
+/* Patch order (2 x 2 groups row by row, each group row by row: py, px of each of the pw ph patches) and
+ * the rotation table cs[p][18] of (cos, sin) pairs for p < max(pw, ph). */
+void df_vis_layout(int pw, int ph, int *py, int *px, float *cs) {
+    for (int i = 0, ty = 0; ty < ph / 2; ty++)
+        for (int tx = 0; tx < pw / 2; tx++)
+            for (int dy = 0; dy < 2; dy++)
+                for (int dx = 0; dx < 2; dx++, i++) { py[i] = 2 * ty + dy; px[i] = 2 * tx + dx; }
+    const int pmax = pw > ph ? pw : ph;
+    for (int p = 0; p < pmax; p++) {
+        float th = (float)p;
+        for (int k = 0; k < 18; k++) {
+            (void)df_sincos(th, &cs[p * 36 + 2 * k + 1], &cs[p * 36 + 2 * k]);   /* |th| < 4096: never refused */
+            th = th * 0x1.32ef9ap-1f;
+        }
+    }
+}
+
+/* The normalized pixels of each patch, channel by channel, row by row: pv[i][3 patch^2]. */
+void df_vis_patches(const df_vis *v, const uint8_t *rgb, int W, const int *py, const int *px, int n, float *pv) {
+    const int PS = v->patch, P = 3 * PS * PS;
+    for (int i = 0; i < n; i++)
+        for (int c = 0; c < 3; c++)
+            for (int ky = 0; ky < PS; ky++)
+                for (int kx = 0; kx < PS; kx++) {
+                    float q = (float)rgb[((size_t)(py[i] * PS + ky) * W + px[i] * PS + kx) * 3 + c] / 255.0f;
+                    pv[(size_t)i * P + c * PS * PS + ky * PS + kx] = (q - v->mean[c]) / v->std[c];
+                }
+}
+
 int df_vis_encode(const df_vis *v, const df_kernels *K, int threads, const uint8_t *rgb, int W, int H, float *out) {
     const int E = v->n_embd, F = v->n_ff, NH = v->n_head, D = v->d_head, PS = v->patch, P = 3 * PS * PS;
     if (W <= 0 || H <= 0 || W % 32 || H % 32 || W > 65536 || H > 65536 || threads < 1) return 1;
@@ -281,26 +310,9 @@ int df_vis_encode(const df_vis *v, const df_kernels *K, int threads, const uint8
     if (!x || !t || !a || !u || !vt || !pos || !cs || !pv || !py || !px) bad = 1;
 
     if (!bad) {
-        /* patch order: 2 x 2 groups row by row, each group row by row */
-        for (int i = 0, ty = 0; ty < ph / 2; ty++)
-            for (int tx = 0; tx < pw / 2; tx++)
-                for (int dy = 0; dy < 2; dy++)
-                    for (int dx = 0; dx < 2; dx++, i++) { py[i] = 2 * ty + dy; px[i] = 2 * tx + dx; }
-        for (int p = 0; p < pmax; p++) {
-            float th = (float)p;
-            for (int k = 0; k < 18; k++) {
-                (void)df_sincos(th, &cs[p * 36 + 2 * k + 1], &cs[p * 36 + 2 * k]);   /* |th| < 4096: never refused */
-                th = th * 0x1.32ef9ap-1f;
-            }
-        }
-        positions(v, pw, ph, pos);
-        for (int i = 0; i < n; i++)
-            for (int c = 0; c < 3; c++)
-                for (int ky = 0; ky < PS; ky++)
-                    for (int kx = 0; kx < PS; kx++) {
-                        float q = (float)rgb[((size_t)(py[i] * PS + ky) * W + px[i] * PS + kx) * 3 + c] / 255.0f;
-                        pv[(size_t)i * P + c * PS * PS + ky * PS + kx] = (q - v->mean[c]) / v->std[c];
-                    }
+        df_vis_layout(pw, ph, py, px, cs);
+        df_vis_positions(v, pw, ph, pos);
+        df_vis_patches(v, rgb, W, py, px, n, pv);
         bad = mm(K, threads, k0, P, E, pv, n, t) | mm(K, threads, k1, P, E, pv, n, a);
     }
     if (!bad)

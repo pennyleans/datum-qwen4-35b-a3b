@@ -369,6 +369,7 @@ ptx_sha=$(sum "$ptx"); ptx80_sha=$(sum "$here/ptx/df_fwd80.ptx"); metal_sha=$(su
 device=""; card_logits=""; card_root=""; tensor=""; prefill_root=""; mod_arg=""; mod_sha=""; mod_file=""; card_gt=""; card_mtp=""
 [ "$ptx_sha" = "$(pin ptx_fwd)" ] || note FAIL "ptx/df_fwd.ptx is $ptx_sha, pinned $(pin ptx_fwd)"
 [ "$ptx80_sha" = "$(pin ptx_fwd80)" ] || note FAIL "ptx/df_fwd80.ptx is $ptx80_sha, pinned $(pin ptx_fwd80)"
+[ "$(sum "$here/ptx/df_vis.ptx")" = "$(pin ptx_vis)" ] || note FAIL "ptx/df_vis.ptx is $(sum "$here/ptx/df_vis.ptx"), pinned $(pin ptx_vis)"
 [ "$metal_sha" = "$(pin metal_fwd)" ] || note FAIL "src/df_metal.metal is $metal_sha, pinned $(pin metal_fwd)"
 check_card() {
     log=$1; shift
@@ -494,6 +495,15 @@ elif [ "$card" = 1 ]; then
         fi
     else
         note SKIP "card: synthetic model not run (no tiny.gguf)"
+    fi
+    if [ -n "${VISION:-}" ] && [ "$card_be" = cuda ] && [ "$vis_sha" = "$(pin vis_file)" ]; then
+        $cc $base $fl $omp -DDF_CUDA "$here/src/vis.c" "$here/src/df_vis.c" "$here/src/df_vis_card.c" "$here/src/df_img.c" \
+            "$here/src/df_gguf.c" "$here/src/df_math.c" "$here/src/df_trig.c" $core $extra -ldl -lm -o "$out/vis-card"
+        "$out/vis-card" --threads "$threads" --card "$here/ptx/df_vis.ptx" "$VISION" "$here/fixtures/vis.png" > "$out/vis-card.txt" 2>&1 || true
+        d=$(awk '/card digest/ {print $7}' "$out/vis-card.txt")
+        if [ "$d" = "$(pin vis_rows)" ] && grep -q "^card against .*: same bytes" "$out/vis-card.txt"; then
+            note PASS "card: vision tower ($device): 30 rows of fixtures/vis.png equal the CPU's and the pin"
+        else cat "$out/vis-card.txt"; note FAIL "card: vision tower gave $d, pinned $(pin vis_rows)"; fi
     fi
 else
     note SKIP "card: no supported GPU on this machine (or CARD=0)"

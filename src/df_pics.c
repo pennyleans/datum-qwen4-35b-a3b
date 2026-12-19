@@ -12,6 +12,7 @@ struct df_pics {
     const df_vis *v; const df_kernels *K; int threads, min_tok, max_tok;
     pic *p; df_run_pic *at; int n, cap;
     float *rows; int made; double secs;
+    int (*enc)(void *, const uint8_t *, int, int, float *); void *enc_user;     /* the tower elsewhere (the card), else df_vis_encode */
 };
 
 df_pics *df_pics_new(const df_vis *v, const df_kernels *K, int threads, int min_tok, int max_tok) {
@@ -20,6 +21,7 @@ df_pics *df_pics_new(const df_vis *v, const df_kernels *K, int threads, int min_
     p->v = v; p->K = K; p->threads = threads; p->min_tok = min_tok; p->max_tok = max_tok;
     return p;
 }
+void df_pics_encoder(df_pics *p, int (*enc)(void *, const uint8_t *, int, int, float *), void *user) { p->enc = enc; p->enc_user = user; }
 void df_pics_free(df_pics *p) {
     if (!p) return;
     for (int i = 0; i < p->n; i++) free(p->p[i].rgb);
@@ -122,7 +124,8 @@ const float *df_pics_rows(void *user, int i) {
     free(p->rows);
     p->rows = (float *)malloc(n * sizeof(float));
     double t = df_now();
-    if (!p->rows || df_vis_encode(p->v, p->K, p->threads, p->p[i].rgb, p->p[i].W, p->p[i].H, p->rows)) return NULL;
+    if (!p->rows || (p->enc ? p->enc(p->enc_user, p->p[i].rgb, p->p[i].W, p->p[i].H, p->rows)
+                            : df_vis_encode(p->v, p->K, p->threads, p->p[i].rgb, p->p[i].W, p->p[i].H, p->rows))) return NULL;
     p->secs += df_now() - t;
     p->made += p->at[i].nx * p->at[i].ny;
     return p->rows;

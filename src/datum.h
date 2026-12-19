@@ -26,6 +26,7 @@ typedef struct {
     const char *mmproj;                 /* the vision tower file, or NULL: pictures refused */
     int image_max;                      /* rows a picture may take (8 .. 4096) */
     const df_vis *vis; const df_kernels *vis_k; int vis_threads; int32_t image_pad;     /* set when mmproj opens */
+    void *vis_card;                     /* the tower on the card (df_vis_card), when the build has one and its module is found */
 } datum_cfg;
 /* The pictures of one request when the tower is open, else NULL. */
 df_pics *datum_pics(const datum_cfg *cfg);

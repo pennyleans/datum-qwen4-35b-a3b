@@ -268,7 +268,7 @@ static inline int dev_sm_count(void) { int v = 0, r = cg.dev_attr(&v, 16, cu_dev
 #endif
 #endif
 
-#ifndef DF_INFERENCE
+#if !defined(DF_INFERENCE) && !defined(DF_GLUE_ONLY)     /* DF_GLUE_ONLY: the driver glue alone (df_vis_card.c) */
 /* ---- M1 kernel wrappers ---- */
 
 enum { BX = 128, NSCRATCH = 6, NWEIGHTS = 16 };
