@@ -965,7 +965,10 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     X(g, (size_t)U * F + Fs) X(pick, U) X(pw, U) X(sg, 1) X(qf, (size_t)2 * hd * nh) X(kv, (size_t)hd * nkv) X(qh, (size_t)hd * nh) \
     X(qi, (size_t)ih * id) X(att, (size_t)hd * nh) X(cells, max_sel) X(lg, (size_t)nh * max_sel) X(aw, 0) \
     X(sd, (size_t)ih * n_pool) X(score, n_pool) X(beta, m->ssm_v_heads) X(eg, m->ssm_v_heads) X(gated, hcd) X(nrm, hcd) \
-    X(logits, c->last_only ? 0 : m->n_vocab) X(injw, hc) X(sel, n_pool) X(qa, qa_floats) X(dn, opt_slots > 1 ? (size_t)(U + 1) * E : 1)
+    X(logits, c->last_only ? 0 : m->n_vocab) X(injw, hc) X(sel, n_pool) X(qa, qa_floats) X(dn, dn_alias ? 0 : opt_slots > 1 ? (size_t)(U + 1) * E : 1)
+        /* dn (a pass's expert down rows) lives only inside the FFN and lg only inside sparse attention, so
+           a slot's dn can take lg's bytes when they fit */
+        const int dn_alias = opt_slots > 1 && (size_t)(U + 1) * E <= (size_t)nh * max_sel;
         size_t qa_floats = ((size_t)hcd + (size_t)lr + (m->gt ? 3 : 2) * (size_t)E + (size_t)hd * nh + (size_t)cd + (size_t)vd + (size_t)U * F + (size_t)Fs
                             + (m->mtp ? 2 * (size_t)hcd : 0)) / 2 + 64 * ((size_t)U + 24 + (m->mtp ? (size_t)hc : 0));
         n_qreg = 0; qa_used = 0; qa_cap = 4 * qa_floats;
@@ -996,6 +999,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             SLOT_BUFS(X)
 #undef X
             g->aw = g->lg;   /* the softmax reads each logit before it writes that weight, lane by lane: in place */
+            if (dn_alias) g->dn = g->lg;
             if (m->gt) c->xr += c->slab0;
             if (m->mtp) c->mp += c->slab0;
             if (opt_slots > 1) c->pr += c->slab0;
