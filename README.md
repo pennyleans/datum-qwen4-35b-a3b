@@ -64,16 +64,16 @@ sh datum.sh chat $gt     # a conversation in this terminal
 sh datum.sh serve $gt    # OpenAI and Ollama APIs on http://127.0.0.1:11434
 ```
 
-`datum.sh` builds Datum for this machine on first use (CUDA on an NVIDIA GPU, Metal on Apple silicon, the CPU otherwise) and keeps the model loaded. In `chat`, answers stream as they are generated, the reasoning shows dimmed (`--hide-think` or `/think hide` keeps only a count), and each turn reuses the context of the one before. `/help` lists the commands: `/effort`, `/system`, `/temp`, `/retry`, `/save`, `/load` and `/receipt`.
+`datum.sh` builds Datum for this machine on first use (CUDA on an NVIDIA GPU, Metal on Apple silicon, the CPU otherwise) and keeps the model loaded. In `chat`, answers stream as they are generated, the reasoning shows dimmed (`--hide-think` or `/think hide` keeps only a count), and each turn reuses the context of the one before. `/help` lists the commands: `/effort`, `/system`, `/temp`, `/retry`, `/save`, `/load` and `/receipt`. In both `chat` and `serve` the reasoning ends at 3,000 tokens (the 3,000th is `</think>`) and the answer follows; `--think-max N` sets another cap and `--think-max 0` removes it.
 
-`serve` answers the OpenAI API (`/v1/chat/completions`, `/v1/completions`, `/v1/models`) and the Ollama API (`/api/chat`, `/api/generate`, `/api/tags`), so apps and scripts built for either one connect by its address. When Ollama already holds port 11434, add `--port 11435`. The server streams, takes tool definitions and returns tool calls, holds answers to a JSON schema (`response_format`, or Ollama's `format`), reuses the longest shared start of each prompt, and sets other conversations aside in host memory so that switching between chats does not process them again. At temperature 0 its answer equals the answer of `ask.sh`, token for token. Every answer carries a receipt: SHA-256 digests of the prompt and answer tokens, with the sampler settings and seed. `--receipts DIR` writes one file per answer, and `sh datum.sh replay RECEIPT.json MODEL TABLE` generates the answer again and reports `MATCH` or `DIFFERS`. `sh datum.sh` alone lists every option.
+`serve` answers the OpenAI API (`/v1/chat/completions`, `/v1/completions`, `/v1/models`) and the Ollama API (`/api/chat`, `/api/generate`, `/api/tags`), so apps and scripts built for either one connect by its address. When Ollama already holds port 11434, add `--port 11435`. The server streams, takes tool definitions and returns tool calls, holds answers to a JSON schema (`response_format`, or Ollama's `format`), reuses the longest shared start of each prompt, and sets other conversations aside in host memory so that switching between chats does not process them again. With `--think-max 0` and temperature 0, its answer equals the answer of `ask.sh`, token for token. Every answer carries a receipt: SHA-256 digests of the prompt and answer tokens, with the sampler settings and seed. `--receipts DIR` writes one file per answer, and `sh datum.sh replay RECEIPT.json MODEL TABLE` generates the answer again and reports `MATCH` or `DIFFERS`. `sh datum.sh` alone lists every option.
 
 #### Coding agents: opencode
 
 [opencode](https://opencode.ai) uses `Qwen4-35B-A3B-GT1` through `datum serve` as an OpenAI-compatible provider, with its own tools (read, edit, shell and the rest) as tool calls. Start the server:
 
 ```sh
-sh datum.sh serve --port 11435 --ctx 32768 --think-max 4096 $gt
+sh datum.sh serve --port 11435 --ctx 32768 $gt
 ```
 
 Put this `opencode.json` in the project folder, then run `opencode` there:
@@ -99,7 +99,7 @@ Put this `opencode.json` in the project folder, then run `opencode` there:
 }
 ```
 
-`limit.context` must match `--ctx`. On an RTX 3090 Ti under WSL, opencode 2.4.3 answered a question about a file (read, glob, read: 8 s) and fixed a failing test (read, edit, then `python3 test_calc.py` in the shell: 10 s). Each step after the first reused about 6,800 of 7,000 prompt tokens. At 32,768 positions the server holds 21.4 GB of the card's memory; 65,536 positions did not fit beside the Windows desktop. `--think-max 4096` bounds the reasoning of each step so a long agent loop keeps moving.
+`limit.context` must match `--ctx`. On an RTX 3090 Ti under WSL, opencode 2.4.3 answered a question about a file (read, glob, read: 8 s) and fixed a failing test (read, edit, then `python3 test_calc.py` in the shell: 10 s). Each step after the first reused about 6,800 of 7,000 prompt tokens. At 32,768 positions the server holds 21.4 GB of the card's memory; 65,536 positions did not fit beside the Windows desktop. The default cap of 3,000 reasoning tokens bounds each step of a long agent loop.
 
 ## Performance
 
