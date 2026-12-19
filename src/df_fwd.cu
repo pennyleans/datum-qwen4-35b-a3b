@@ -421,7 +421,9 @@ DEV void gt_four(u32 w, int oa, int ob, u32 *a, u32 *b) {
 }
 typedef float w_t;
 #define W_HALF(h) half_f(h)
-typedef struct { u32 A[4], B[4]; int sa, sb, mn; w_t dw, dmin; } run_t;
+/* hd: a GT block's binary16 scale as stored; run_term widens it, so a GT run_load has no branch and
+   the reads of several runs can be issued together */
+typedef struct { u32 A[4], B[4]; int sa, sb, mn; w_t dw, dmin; u32 hd; } run_t;
 DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j, run_t *R, int tab = 0) {
     const int b = k >> 3;
     R->mn = 0; R->dmin = 0;
@@ -458,7 +460,7 @@ DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j
         const u8 *blk = row + (type == 1002 ? 116 : 64) * b;
         gt_digits(type, blk, j, R->A, R->B, tab);
         R->sa = R->sb = (int)(i8)blk[4 + j];
-        R->dw = W_HALF(ld32(blk) & 65535);
+        R->hd = ld32(blk) & 65535;
     } else {                                            /* 14 */
         const u8 *blk = row + 224 * b;                  /* blocks start at multiples of 16 bytes */
         const v4u cw = ld16(blk + 16 * j);
@@ -482,7 +484,8 @@ DEV float run_term(int type, const run_t *R, const u8 *xq, int n, int k, float a
     /* GT digits (gt_digits): sa = sb, so sa ta + sb tb is sa (ta + tb), and the weights' sum is the digits'
        less 1 or 4 times the sum of the codes */
     if (type == 1001 || type == 1002) { ta += tb - (type == 1002 ? 4 : 1) * ((const int *)(xq + n + 4 * (n / 32)))[k]; tb = 0; }
-    acc = FMA((float)(R->sa * ta + R->sb * tb), R->dw * fx, acc);
+    const w_t dw = type == 1001 || type == 1002 ? W_HALF(R->hd) : R->dw;
+    acc = FMA((float)(R->sa * ta + R->sb * tb), dw * fx, acc);
     if (type == 12 || type == 13) acc = FMA(-(float)(R->mn * ((const int *)(xq + n + 4 * (n / 32)))[k]), R->dmin * fx, acc);
     return acc;
 }
@@ -490,12 +493,43 @@ DEV float run_term(int type, const run_t *R, const u8 *xq, int n, int k, float a
 DEV float lane_runs(int type, const u8 *row, const float *ws, int pl, const u8 *xq, int n, int s, int tab) {
     const int nt = n / 32, j = s & 7;                      /* a lane's runs all have the same place j in their 256 block */
     float acc = 0.0f;
-    for (int k = s; k < nt; k += 32) {
+    int k = s;
+    for (; k + 32 < nt; k += 64) {                         /* two runs read before either folds; folded in order */
+        run_t R0, R1;
+        run_load(type, row, ws, pl, k, j, &R0, tab);
+        run_load(type, row, ws, pl, k + 32, j, &R1, tab);
+        acc = run_term(type, &R0, xq, n, k, acc);
+        acc = run_term(type, &R1, xq, n, k + 32, acc);
+    }
+    if (k < nt) {
         run_t R;
         run_load(type, row, ws, pl, k, j, &R, tab);
         acc = run_term(type, &R, xq, n, k, acc);
     }
     return acc;
+}
+/* The stripes of a gate row and its up row (SWIGLU) against one input: each the chain of lane_runs,
+   with every run of both rows read before the first fold (rows of at most 64 runs). */
+DEV void lane_runs_sw(int type, const u8 *r1, const float *ws1, const u8 *r2, const float *ws2, int pl, const u8 *xq, int n, int s, int tab, float *o1, float *o2) {
+    const int nt = n / 32, j = s & 7, k = s;
+    float a1 = 0.0f, a2 = 0.0f;
+    if (k + 32 < nt) {
+        run_t P0, P1, Q0, Q1;
+        run_load(type, r1, ws1, pl, k, j, &P0, tab); run_load(type, r1, ws1, pl, k + 32, j, &P1, tab);
+        run_load(type, r2, ws2, pl, k, j, &Q0, tab); run_load(type, r2, ws2, pl, k + 32, j, &Q1, tab);
+        a1 = run_term(type, &P0, xq, n, k, a1); a1 = run_term(type, &P1, xq, n, k + 32, a1);
+        a2 = run_term(type, &Q0, xq, n, k, a2); a2 = run_term(type, &Q1, xq, n, k + 32, a2);
+    } else if (k < nt) {
+        run_t P, Q;
+        run_load(type, r1, ws1, pl, k, j, &P, tab); run_load(type, r2, ws2, pl, k, j, &Q, tab);
+        a1 = run_term(type, &P, xq, n, k, a1); a2 = run_term(type, &Q, xq, n, k, a2);
+    }
+    *o1 = a1; *o2 = a2;
+}
+DEV void lane_int_sw(int type, const u8 *r1, const float *ws1, const u8 *r2, const float *ws2, int pl, const u8 *xq, int n, int s, int tab, float *o1, float *o2) {
+    if (type == 1001) lane_runs_sw(1001, r1, ws1, r2, ws2, pl, xq, n, s, tab, o1, o2);
+    else if (type == 1002) lane_runs_sw(1002, r1, ws1, r2, ws2, pl, xq, n, s, tab, o1, o2);
+    else lane_runs_sw(type, r1, ws1, r2, ws2, pl, xq, n, s, 0, o1, o2);
 }
 /* GT1_XS and GT2_XS each get a loop of their own: a kernel of the family 1001 takes both (TYPE_OF), and
    one loop for both tests the type in every run. */
@@ -767,8 +801,18 @@ DEV float mv_row(int t, const df_job *jobs, int njobs, const int *pp, int deep, 
     float v;
     /* tab: the GT kernels (family 1001) decode the planes' bytes from the block's table (gt_tab_fill) */
     const int tab = T == 1001;
-#define MV_DOT(TY) do { v = ROW_DOT_T(b, b->w, b->ws, row, deep, TY, tab); \
-                        if (b->post == DF_POST_SWIGLU) v = silu1(v) * ROW_DOT_T(b, b->w2, b->ws2, row, deep, TY, tab); } while (0)
+    /* a coded SWIGLU row of at most 64 runs reads its gate and up runs together (lane_int_sw): the same
+       two chains and sums */
+#define MV_DOT(TY) do { \
+        if (b->post == DF_POST_SWIGLU && CODED(TY) && b->n_in <= 2048) { \
+            float l1, l2; \
+            lane_int_sw(TY, (const u8 *)b->w + row * (u64)b->rb, scale_row(b, b->ws, row), (const u8 *)b->w2 + row * (u64)b->rb, scale_row(b, b->ws2, row), \
+                        (int)b->pl, (const u8 *)b->xq, b->n_in, s, tab, &l1, &l2); \
+            v = wsum(l1, s); v = silu1(v) * wsum(l2, s); \
+        } else { \
+            v = ROW_DOT_T(b, b->w, b->ws, row, deep, TY, tab); \
+            if (b->post == DF_POST_SWIGLU) v = silu1(v) * ROW_DOT_T(b, b->w2, b->ws2, row, deep, TY, tab); \
+        } } while (0)
     /* a kernel of one family also takes rows held as binary32 (type 0): the small products of a
        stage ride in the launch of its large one */
     if (!deep && T >= 0 && b->type == 0) MV_DOT(0); else MV_DOT(TYPE_OF(b, T));
@@ -1528,6 +1572,27 @@ KERNEL k_route_b(const df_dev *g, const float *x, const int *np, SLOT_ARGS) { SL
 #define PW4(j) (PW8(j) + PW8((j) + 4))
 #define PW2(j) (PW4(j) + PW4((j) + 2))
 
+/* k_ffn_out_gt8 at the real model's shape (U = 8 picks, rows of 16 runs): the lane values of the five
+   rounds of ffn_out_body's side-by-side loop, with every round's runs read before any folds. Round
+   r < 4 holds picks 2r and 2r + 1 (one per half of the warp), round 4 the shared row (Q8_0) in the
+   low half; lane s takes run s & 15. The picks of one layer share their tensor, so one type serves
+   rounds 0 .. 3. */
+template<int TY> DEV void ffn_out_r5(const df_job *jobs, int i, int s, float *y) {
+    const int h = s >> 4, k = s & 15;
+    run_t R[5];
+    UNROLL_ALL for (int r = 0; r < 5; r++) {
+        const df_job *b = jobs + (r < 4 ? 2 * r + h : 8);
+        u64 row = (u64)i;
+        if (b->pick) row += (u64)((const int *)b->pick)[b->pick_i] * (u64)b->pick_rows;
+        const u8 *w = (const u8 *)b->w + row * (u64)b->rb;
+        if (r < 4) run_load(TY, w, (const float *)0, (int)b->pl, k, k & 7, &R[r], 1);
+        else run_load(8, w, scale_row(b, b->ws, row), (int)b->pl, k, k & 7, &R[r], 0);
+    }
+    UNROLL_ALL for (int r = 0; r < 5; r++) {
+        const u8 *xq = (const u8 *)jobs[r < 4 ? 2 * r + h : 8].xq;
+        y[r] = r < 4 ? run_term(TY, &R[r], xq, 512, k, 0.0f) : h ? 0.0f : run_term(8, &R[4], xq, 512, k, 0.0f);
+    }
+}
 /* The FFN's tail, warp per output element i: the down product of each picked expert and of the
    shared expert (jobs: n_used picked, then the shared one), the picked ones weighted and summed
    left to right, plus the shared one; the result joins the residual streams. */
@@ -1548,7 +1613,17 @@ DEV void ffn_out_body(int t, const df_dev *g, const df_job *jobs, int TE, int TS
         if ((a) == U) acc = acc + (y) * sg; \
         else { const float w = WAT(wv, wl, a); acc = (a) == 0 ? (y) * w : acc + (y) * w; } } while (0)
     const int nt = (jobs[0].n_in > jobs[U].n_in ? jobs[0].n_in : jobs[U].n_in) / 32;
-    if (TE >= 0 || (CODED(TYPE_OF(jobs, TE)) && CODED(TYPE_OF(jobs + U, TS)) && nt <= 16)) {    /* the jobs' rows side by side; a kernel of fixed types is launched for such rows only */
+    if (TE == 1001 && U == 8 && jobs[0].n_in == 512 && jobs[U].n_in == 512) {      /* the loop below at the real shape, reads first */
+        float y[5];
+        if (TYPE_OF(jobs, TE) == 1001) ffn_out_r5<1001>(jobs, i, s, y); else ffn_out_r5<1002>(jobs, i, s, y);
+        UNROLL_ALL for (int r = 0; r < 5; r++) {
+            const float v = grp_sum(y[r], 16, s);
+            WALL(yy, v);
+            const float x0 = WAT(yy, v, 0);
+            FFN_ADD(2 * r, x0);
+            if (r < 4) { const float x1 = WAT(yy, v, 16); FFN_ADD(2 * r + 1, x1); }
+        }
+    } else if (TE >= 0 || (CODED(TYPE_OF(jobs, TE)) && CODED(TYPE_OF(jobs + U, TS)) && nt <= 16)) {    /* the jobs' rows side by side; a kernel of fixed types is launched for such rows only */
         const int L = GRP_L(nt), G = 32 / L;
         for (int a0 = 0; a0 <= U; a0 += G) {
             const int a = a0 + (s >> (L == 8 ? 3 : 4));
