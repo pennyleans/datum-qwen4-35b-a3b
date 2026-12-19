@@ -102,6 +102,8 @@ int df_card_step_id(df_card *c, int32_t token, int32_t *next);
  * are those of T calls of df_card_step. fn, if not NULL, receives the logits of each fed position
  * from index `from` on, in ascending order. Nonzero on refusal. */
 int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user);
+/* df_feed_picture on the card: the same cells, positions and bytes as the CPU pass. */
+int df_card_feed_picture(df_card *c, const float *rows, int nx, int ny, df_logits_fn fn, void *user);
 /* MTP (GRAPH.md "MTP block"), as df_ctx_mtp and df_generate (df_model.h), the same bytes. A context
    that drafts D tokens needs at least D + 1 slots (df_card_slots) and every position's logits (not
    --last). Nonzero when the model has no MTP block or the arguments are refused. */
@@ -118,6 +120,9 @@ void df_card_draft(df_card *c, df_draft_fn fn, void *user);    /* a test: fn may
 /* A fresh context on the same weights: position 0, the recurrent state zero (the caches hold nothing a
    later position reads before writing it). */
 void df_card_reset(df_card *c);
+/* The cells fed so far, and the RoPE position the next text token takes (df_ctx_pos, df_ctx_rpos). */
+int df_card_pos(const df_card *c);
+int df_card_rpos(const df_card *c);
 /* Checkpoints, as df_ctx_keep, df_ctx_save and df_ctx_back (df_model.h): the recurrent region and the
    trunk's last residual streams, copied on the card. */
 int df_card_keep(df_card *c, int n);

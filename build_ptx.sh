@@ -8,7 +8,7 @@ out=${1:-$here/ptx}
 # An installed CUDA toolkit changes the .version line clang writes; an empty --cuda-path keeps the
 # bytes the same on every machine.
 nocuda=$(mktemp -d); trap 'rmdir "$nocuda"' EXIT
-for k in df_kern df_fwd; do
+for k in df_kern df_fwd df_vis; do
     # ptx60 gives shfl.sync, the warp shuffle the L-4 tree runs on. The forward kernels use dp4a, the
     # four-way byte dot step of the exact form (L-5), which cards from sm_61 on have.
     arch=sm_52; [ $k = df_fwd ] && arch=sm_61
@@ -25,4 +25,4 @@ clang -x cuda --cuda-device-only --cuda-path="$nocuda" -nocudainc -nocudalib --c
     -O2 -ffp-contract=off -fno-fast-math -S "$here/src/df_fwd.cu" -o "$out/df_fwd80.ptx"
 r=$(python3 "$here/tools/check_ptx.py" "$out/df_fwd80.ptx") || { echo "$r"; echo "FAIL: df_fwd80.ptx breaks the law (tools/check_ptx.py)"; exit 1; }
 echo "$r" | tail -1
-(cd "$out" && sha256sum df_kern.ptx df_fwd.ptx df_fwd80.ptx)
+(cd "$out" && sha256sum df_kern.ptx df_fwd.ptx df_fwd80.ptx df_vis.ptx)

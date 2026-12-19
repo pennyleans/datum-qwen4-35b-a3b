@@ -55,15 +55,17 @@ pick_backend() {
 build_datum() {
     s=$here/src
     common="$s/datum.c $s/datum_chat.c $s/datum_serve.c $s/df_grammar.c $s/df_run.c $s/df_gen.c $s/df_chat.c $s/df_json.c $s/df_tok.c
-        $s/df_model.c $s/df_mod.c $s/df_gguf.c $s/df_math.c $s/df_trig.c $s/df_common.c $s/sha256.c"
+        $s/df_model.c $s/df_mod.c $s/df_gguf.c $s/df_math.c $s/df_trig.c $s/df_common.c $s/sha256.c
+        $s/df_pics.c $s/df_vis.c $s/df_img.c $s/df_ref.c"
     base="-std=c17 -ffp-contract=off -O2 -I$s"
+    vis_k=""; [ "$extra" != "$s/df_ref.c" ] && vis_k=$extra    # the tower's CPU kernels (df_ref.c is in common)
     case $card_be in
         cuda) tag=cuda; target=$here/ptx/df_fwd.ptx
-              set -- -DDF_CUDA "$s/df_card.c" $dl ;;
+              set -- -DDF_CUDA "$s/df_card.c" "$s/df_vis_card.c" $fl $vis_k $dl ;;
         metal) tag=metal; target=$here/src/df_metal.metal
-               set -- -DDF_METAL "$s/df_metal.m" -fobjc-arc -framework Foundation -framework Metal ;;
+               set -- -DDF_METAL "$s/df_metal.m" $fl $vis_k -fobjc-arc -framework Foundation -framework Metal ;;
         *) tag=$be; target=$threads
-           set -- $fl $extra ;;
+           set -- $fl $vis_k ;;
     esac
     bin=$out/datum-$tag
     if [ ! -x "$bin" ] || [ -n "$(find "$s" "$here/tools/cc.sh" -newer "$bin" -name '*.[chm]*' 2>/dev/null | head -1)" ]; then

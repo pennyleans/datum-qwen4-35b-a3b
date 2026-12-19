@@ -13,6 +13,12 @@ Commit 60caf033b86575d49e4f8455c4f793d60fab9217 of https://github.com/ggml-org/l
   outputs. They are not part of the runtime.
 - `tools/check_tok.sh` reads its test texts (`models/ggml-vocab-*.gguf.inp`) and its test vocabulary
   `models/ggml-vocab-qwen2.gguf` from a checkout. Neither is copied into this tree.
+- `src/stb_image.h` is its `vendor/stb/stb_image.h`, stb_image v2.34 by Sean Barrett, unchanged
+  (SHA-256 dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020). It is offered under the MIT
+  license or as public domain; this tree takes the MIT license (text in the file). `src/df_img.c` compiles it
+  for PNG and JPEG only, with `STBI_NO_SIMD`.
+- `tools/stock_vis.cpp` calls its `mtmd` library to produce reference rows of the vision tower, and
+  `tools/stock_mm.cpp` its library to produce reference logits with picture cells. They are not part of the runtime.
 
 ```
 MIT License
