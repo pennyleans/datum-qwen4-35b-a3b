@@ -1122,7 +1122,14 @@ static inline void lane_rows(int type, device const u8 *wa, device const u8 *va,
         }
         return;
     }
-    for (int k = s; k < nt; k += 32) {
+    int k = s;
+    if (!SW) for (; k + 32 < nt; k += 64) {   /* two stripes a round: every load of the round issued before the products; each row still adds stripe k, then k + 32 */
+        const xs_t X0 = x_load(type, xq, n, k), X1 = x_load(type, xq, n, k + 32);
+        run_t Q0[RW], Q1[RW];
+        UNROLL_ALL for (int i = 0; i < RW; i++) { run_load(type, wa + (u64)i * rb, pl, k, j, &Q0[i]); run_load(type, wa + (u64)i * rb, pl, k + 32, j, &Q1[i]); }
+        UNROLL_ALL for (int i = 0; i < RW; i++) { acc[i] = x_term(type, &Q0[i], X0, acc[i]); acc[i] = x_term(type, &Q1[i], X1, acc[i]); }
+    }
+    for (; k < nt; k += 32) {
         const xs_t X = x_load(type, xq, n, k);
         run_t Q;
         UNROLL_ALL for (int i = 0; i < RW; i++) { run_load(type, wa + (u64)i * rb, pl, k, j, &Q); acc[i] = x_term(type, &Q, X, acc[i]); }
