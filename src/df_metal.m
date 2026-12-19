@@ -1708,7 +1708,7 @@ static void ffn(df_card *c, clayer *L, int il) {
         if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), g->E);
         codes(c, L->ffn_exp);
         DIAG(c->tag = L->ffn_exp.tag);
-        const int small = c->nb <= 4 && (mvc_on() & 2), gs = c->nb * g->n_used;   /* small: at most gs groups, a pair each at worst */
+        const int small = c->nb <= 4 && (mvc_on() & 2), gs = c->nb * g->n_used < gmax ? c->nb * g->n_used : gmax;   /* small: at most nb U groups (a pair each at worst), within the gmax records k_ffn_grp_t writes */
         void *xs[] = {&xj, &G, &c->perm, &c->grp, (void *)&gs, &c->slab}, *ds[] = {&jobs, &G, &c->perm, &c->grp, (void *)&gs, &c->slab};
         if (small) fire(c, c->f_ffx_c, (size_t)gs * (size_t)g->F * 32, 64, xs);
         else fire(c, c->f_ffx_t, (size_t)gmax * (size_t)((g->F + 31) / 32) * 128, 128, x);

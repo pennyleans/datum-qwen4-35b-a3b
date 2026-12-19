@@ -1982,7 +1982,7 @@ static inline void ffn_out_body2(int t, device const df_dev *g, device const df_
     const int L = GRP_L(nt), G = 32 / L;
     for (int a0 = 0; a0 <= U; a0 += G) {
         const int a = a0 + (s >> (L == 8 ? 3 : 4));
-        float y[2] = {0.0f, 0.0f};
+        float y[4] = {0.0f, 0.0f, 0.0f, 0.0f};   /* lane_rows<2, false> sets 2 RW entries */
         if (a <= U) {
             device const df_job *b = jobs + a;
             u64 row = (u64)i;
