@@ -995,6 +995,8 @@ DEF_K_MV(k_mv_q8, 0, 8)
 DEF_K_MV(k_mv_qk, 0, 12)
 DEF_K_MV(k_mv_q6, 0, 14)
 DEF_K_MV(k_mv_iq4, 0, 23)
+DEF_K_MV(k_mv_gt1, 0, 1001)
+DEF_K_MV(k_mv_gt2, 0, 1002)
 
 #define DEF_K_MVD(name, T) \
 kernel void name(constant u64 &jobs [[buffer(0)]], constant int &njobs [[buffer(1)]], constant u64 &pp [[buffer(2)]], \
@@ -1015,6 +1017,43 @@ kernel void name##_b(constant u64 &jobs [[buffer(0)]], constant int &njobs [[buf
 
 DEF_K_MVD(k_mv_deep, -1)
 DEF_K_MVD(k_mv_q8_deep, 8)
+
+/* A step's deep Q8_0 stage, one row a threadgroup of 256: thread k takes stripe k's integer sum and
+   scale (the same two numbers q8_stripe and run_term form), then lane s of simdgroup 0 folds its chain
+   k = s, s + 32, ... in that order and wsum sums the lanes. The bytes and the order of every float
+   operation are those of k_mv_q8_deep; only who computes each integer changes (the stage held 32 threads
+   a row, too few to keep the GPU's loads in flight). Jobs: Q8_0, no pick, codes in xq, n_in / 32 <= 256. */
+kernel void k_mv_q8_split(constant u64 &jobs [[buffer(0)]], constant int &njobs [[buffer(1)]], constant u64 &pp [[buffer(2)]],
+                          uint tg [[threadgroup_position_in_grid]], uint ti [[thread_position_in_threadgroup]]) {
+    threadgroup float sd[256], sc[256];
+    device const df_job *J = reinterpret_cast<device const df_job *>(jobs);
+    int r = (int)tg, j = 0;
+    while (j < njobs && r >= J[j].row0 + J[j].n_out) j++;
+    if (j == njobs) return;
+    device const df_job *b = J + j;
+    r -= b->row0;
+    const int n = b->n_in, nt = n / 32, k = (int)ti;
+    device const u8 *xq = CU8(b->xq);
+    if (k < nt) {
+        device const u8 *blk = CU8(b->w) + (u64)r * (u64)b->rb + 34 * k;
+        device const uint4 *x = reinterpret_cast<device const uint4 *>(xq);
+        const uint4 xa = x[2 * k], xb = x[2 * k + 1];
+        const uint4 wa = uint4(rd32(blk + 2), rd32(blk + 6), rd32(blk + 10), rd32(blk + 14));
+        const uint4 wb = uint4(rd32(blk + 18), rd32(blk + 22), rd32(blk + 26), rd32(blk + 30));
+        int a = 0, c = 0;
+        a = dp4(wa.x, xa.x, a); a = dp4(wa.y, xa.y, a); a = dp4(wa.z, xa.z, a); a = dp4(wa.w, xa.w, a);
+        c = dp4(wb.x, xb.x, 0); c = dp4(wb.y, xb.y, c); c = dp4(wb.z, xb.z, c); c = dp4(wb.w, xb.w, c);
+        sd[k] = (float)(a + c);
+        sc[k] = half_f(rd16(blk)) * reinterpret_cast<device const float *>(xq + n)[k];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (ti >= 32) return;
+    const int s = (int)ti;
+    float acc = 0.0f;
+    for (int q = s; q < nt; q += 32) acc = FMA(sd[q], sc[q], acc);
+    const float v = wsum(acc, s);
+    if (s == 0) (void)mv_put(b, r, *CI(pp), v);
+}
 
 template<bool BF>
 static inline void mv_float_tile(device const df_job *b, device const int *pp, int slot0, int row0, int s, u64 slab) {
@@ -1713,6 +1752,8 @@ kernel void name##_b(constant u64 &g [[buffer(0)]], constant u64 &jobs [[buffer(
 
 DEF_K_FFN_OUT(k_ffn_out, -1, -1)
 DEF_K_FFN_OUT(k_ffn_out_qk8, 12, 8)
+DEF_K_FFN_OUT(k_ffn_out_g1, 1001, -1)
+DEF_K_FFN_OUT(k_ffn_out_g2, 1002, -1)
 
 /* ---- Sparse Attention (QSA) ---- */
 
