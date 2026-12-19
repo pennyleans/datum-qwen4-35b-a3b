@@ -803,48 +803,82 @@ K_MVD(k_mv_deep, -1) K_MVD(k_mv_q8_deep, 8)
    The jobs, codes, outputs and step integers of position i are those of the first moved by i * slab
    (AT_I); the weights are shared. Rows held as binary32 or BF16 take each position's ROW_DOT in turn. */
 #define DF_TS 8
+#ifdef DF_EMU
+#define XSHFL(v, d) wget(v, s, s ^ (d))
+#else
+#define XSHFL(v, d) SHFL(v, d)
+#endif
+/* The L-4 sums of NS (4 or DF_TS) values each lane holds, value i of every lane making sum i, in one
+   tree: at distance 16 each pair splits the values, the lower lane keeping the first half and adding
+   its partner's of it, the upper lane the second half; the same at 8 (and 4 for 8 values) on what is
+   left; then wsum's last distances. Each sum is wsum's: the same pairs meet at each distance, and an
+   add gives the same bits whichever side a term is on. Lane s returns sum tpos(s). */
+template <int NS> DEV int tpos(int s) { return NS == 8 ? (s >> 2) & 7 : (s >> 3) & 3; }
+template <int NS> DEV float tsum(float *v, int s) {
+    UNROLL_ALL for (int h = NS / 2, d = 16; h; h >>= 1, d >>= 1) {
+        const int hi = s & d;
+        UNROLL_ALL for (int j = 0; j < h; j++) {
+            const float z = XSHFL(hi ? v[j] : v[j + h], d);
+            v[j] = hi ? z + v[j + h] : v[j] + z;
+        }
+    }
+    float x = v[0];
+    UNROLL_ALL for (int d = 16 / NS; d; d >>= 1) x = x + XSHFL(x, d);
+    return x;
+}
+template <int NS>
 DEV void lane_int_t(int type, const u8 *row, const float *ws, int pl, const u8 *const *xq, int n, int s, int nslot, float *acc) {
     const int nt = n / 32, j = s & 7;
-    UNROLL_ALL for (int i = 0; i < DF_TS; i++) acc[i] = 0.0f;
+    UNROLL_ALL for (int i = 0; i < NS; i++) acc[i] = 0.0f;
     for (int k = s; k < nt; k += 32) {
         run_t R;
         run_load(type, row, ws, pl, k, j, &R);
-        UNROLL_ALL for (int i = 0; i < DF_TS; i++) if (i < nslot) acc[i] = run_term(type, &R, xq[i], n, k, acc[i]);
+        UNROLL_ALL for (int i = 0; i < NS; i++) if (i < nslot) acc[i] = run_term(type, &R, xq[i], n, k, acc[i]);
     }
 }
-/* Row `row` of job b (slot 0's table) at every position: v[i] = ROW_DOT of position i, with the
-   SWIGLU product when the job has it. */
-DEV void row_dot_t(const df_job *b, u64 row, int ty, int s, int nslot, u64 slab, float *v) {
+/* Row `row` of job b (slot 0's table) at every position: lane s returns ROW_DOT of position tpos(s),
+   with the SWIGLU product when the job has it. */
+template <int NS>
+DEV float row_dot_t(const df_job *b, u64 row, int ty, int s, int nslot, u64 slab) {
     if (CODED(ty)) {
-        const u8 *xq[DF_TS];
-        float acc[DF_TS];
-        UNROLL_ALL for (int i = 0; i < DF_TS; i++) xq[i] = i < nslot ? (const u8 *)AT_I(const df_job *, b, i)->xq : (const u8 *)0;
-        lane_int_t(ty, (const u8 *)b->w + row * (u64)b->rb, scale_row(b, b->ws, row), (int)b->pl, xq, b->n_in, s, nslot, acc);
-        UNROLL_ALL for (int i = 0; i < DF_TS; i++) if (i < nslot) v[i] = wsum(acc[i], s);
+        const u8 *xq[NS];
+        float acc[NS];
+        UNROLL_ALL for (int i = 0; i < NS; i++) xq[i] = i < nslot ? (const u8 *)AT_I(const df_job *, b, i)->xq : (const u8 *)0;
+        lane_int_t<NS>(ty, (const u8 *)b->w + row * (u64)b->rb, scale_row(b, b->ws, row), (int)b->pl, xq, b->n_in, s, nslot, acc);
+        float v = tsum<NS>(acc, s);
         if (b->post == DF_POST_SWIGLU) {
-            lane_int_t(ty, (const u8 *)b->w2 + row * (u64)b->rb, scale_row(b, b->ws2, row), (int)b->pl, xq, b->n_in, s, nslot, acc);
-            UNROLL_ALL for (int i = 0; i < DF_TS; i++) if (i < nslot) v[i] = silu1(v[i]) * wsum(acc[i], s);
+            lane_int_t<NS>(ty, (const u8 *)b->w2 + row * (u64)b->rb, scale_row(b, b->ws2, row), (int)b->pl, xq, b->n_in, s, nslot, acc);
+            v = silu1(v) * tsum<NS>(acc, s);
         }
-        return;
+        return v;
     }
-    UNROLL_ALL for (int i = 0; i < DF_TS; i++) if (i < nslot) {
+    const int p = tpos<NS>(s);
+    float v = 0.0f;
+    UNROLL_ALL for (int i = 0; i < NS; i++) if (i < nslot) {
         const df_job *bi = AT_I(const df_job *, b, i);
         float x = ROW_DOT(bi, bi->w, bi->ws, row, 0, ty);
         if (bi->post == DF_POST_SWIGLU) x = silu1(x) * ROW_DOT(bi, bi->w2, bi->ws2, row, 0, ty);
-        v[i] = x;
+        if (i == p) v = x;
     }
+    return v;
 }
+/* The first lane of position p's group stores it. */
+template <int NS> DEV int tput(int s, int nslot) { return !(s & (32 / NS - 1)) && tpos<NS>(s) < nslot; }
+template <int NS>
 DEV void mv_t_body(int t, const df_job *jobs, int njobs, const int *pp, int T, int nslot, u64 slab) {
     int r = t >> 5, s = t & 31, j = 0;
     while (j < njobs && r >= jobs[j].row0 + jobs[j].n_out) j++;
     if (j == njobs) return;
     const df_job *b = jobs + j;
     r -= b->row0;
-    float v[DF_TS];
-    row_dot_t(b, (u64)r, T >= 0 && b->type == 0 ? 0 : TYPE_OF(b, T), s, nslot, slab, v);
-    if (s == 0) { UNROLL_ALL for (int i = 0; i < DF_TS; i++) if (i < nslot) mv_put(AT_I(const df_job *, b, i), r, *AT_I(const int *, pp, i), v[i]); }
+    const float v = row_dot_t<NS>(b, (u64)r, T >= 0 && b->type == 0 ? 0 : TYPE_OF(b, T), s, nslot, slab);
+    const int p = tpos<NS>(s);
+    if (tput<NS>(s, nslot)) mv_put(AT_I(const df_job *, b, p), r, *AT_I(const int *, pp, p), v);
 }
-#define K_MVT(name, T) KERNEL name##_t(const df_job *jobs, int njobs, const int *pp, int nslot, u64 slab) { mv_t_body(tid(), jobs, njobs, pp, T, nslot, slab); }
+/* name_t takes passes of up to DF_TS positions, name_t4 of up to 4 (fewer registers) */
+#define K_MVT(name, T) \
+    KERNEL name##_t(const df_job *jobs, int njobs, const int *pp, int nslot, u64 slab) { mv_t_body<DF_TS>(tid(), jobs, njobs, pp, T, nslot, slab); } \
+    KERNEL name##_t4(const df_job *jobs, int njobs, const int *pp, int nslot, u64 slab) { mv_t_body<4>(tid(), jobs, njobs, pp, T, nslot, slab); }
 K_MVT(k_mv, -1) K_MVT(k_mv_q8, 8) K_MVT(k_mv_qk, 12) K_MVT(k_mv_q6, 14) K_MVT(k_mv_iq4, 23)
 
 /* The jobs of a pass whose rows are held as binary32 or BF16 (no pick): warp per (DF_FR rows, DF_FP
@@ -1046,15 +1080,17 @@ DEV void out_res_body(int t, const df_dev *g, const df_job *b, int T) {
 }
 K_GJ(k_out_res, out_res_body, -1) K_GJ(k_out_res_q8, out_res_body, 8)
 /* The same for a short pass (mv_t_body): element e at every position, each into its own streams. */
+template <int NS>
 DEV void out_res_t_body(int t, const df_dev *g, const df_job *b, int T, int nslot, u64 slab) {
     int e = t >> 5, s = t & 31;
     if (e >= g->E) return;
-    float v[DF_TS];
-    row_dot_t(b, (u64)e, TYPE_OF(b, T), s, nslot, slab, v);
-    if (s == 0) { UNROLL_ALL for (int i = 0; i < DF_TS; i++) if (i < nslot) res_add(AT_I(const df_dev *, g, i), e, v[i]); }
+    const float v = row_dot_t<NS>(b, (u64)e, TYPE_OF(b, T), s, nslot, slab);
+    if (tput<NS>(s, nslot)) res_add(AT_I(const df_dev *, g, tpos<NS>(s)), e, v);
 }
-KERNEL k_out_res_t(const df_dev *g, const df_job *b, int nslot, u64 slab) { out_res_t_body(tid(), g, b, -1, nslot, slab); }
-KERNEL k_out_res_q8_t(const df_dev *g, const df_job *b, int nslot, u64 slab) { out_res_t_body(tid(), g, b, 8, nslot, slab); }
+KERNEL k_out_res_t(const df_dev *g, const df_job *b, int nslot, u64 slab) { out_res_t_body<DF_TS>(tid(), g, b, -1, nslot, slab); }
+KERNEL k_out_res_q8_t(const df_dev *g, const df_job *b, int nslot, u64 slab) { out_res_t_body<DF_TS>(tid(), g, b, 8, nslot, slab); }
+KERNEL k_out_res_t4(const df_dev *g, const df_job *b, int nslot, u64 slab) { out_res_t_body<4>(tid(), g, b, -1, nslot, slab); }
+KERNEL k_out_res_q8_t4(const df_dev *g, const df_job *b, int nslot, u64 slab) { out_res_t_body<4>(tid(), g, b, 8, nslot, slab); }
 
 DEV void finite_body(int i, const df_dev *g) {
     if (i >= g->hc * g->E) return;

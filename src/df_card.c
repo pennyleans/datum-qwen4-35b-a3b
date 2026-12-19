@@ -104,7 +104,7 @@ static int fits(void *fn, int threads) {
 }
 #endif
 
-typedef struct { void *f, *b, *m; const unsigned *bx; int bar; void *t; int tk; } kern;   /* a kernel, its prefill twin, its tensor-core form if it has one, its threads per block; bar: the driver takes it in blocks of 32 warps (1 the step form, 2 the twin); t: its short-pass form (name_t) if it has one, tk its bit in --short-kinds */
+typedef struct { void *f, *b, *m; const unsigned *bx; int bar; void *t; int tk; void *t4; } kern;   /* a kernel, its prefill twin, its tensor-core form if it has one, its threads per block; bar: the driver takes it in blocks of 32 warps (1 the step form, 2 the twin); t: its short-pass form (name_t) if it has one, tk its bit in --short-kinds, t4 the form for at most 4 positions */
 static const unsigned BX32W = 1024;
 typedef struct {
     cu_ptr jobs;
@@ -239,7 +239,7 @@ struct df_card {
     int mma;                    /* the tensor-core kernels are loaded */
     cu_ptr pq, qcap;            /* the codes of a pass side by side (32 qcap bytes per 32 slots); bytes of a slot's code arena */
 #ifndef DF_INFERENCE
-    struct { void *fn; char name[24]; } kn[128];    /* every loaded kernel, for the report */
+    struct { void *fn; char name[24]; } kn[160];    /* every loaded kernel, for the report */
     int n_kn;
 #endif
 };
@@ -541,17 +541,17 @@ static stages_t stages(df_card *c, const char *tag) {
 static void *lookup(df_card *c, const char *name, int variant) {
     if (variant == 2 && !c->mma) return NULL;
     char symbol[24];
-    snprintf(symbol, sizeof symbol, "%s%s", name, variant == 3 ? "_t" : variant == 2 ? "_m" : variant ? "_b" : "");
+    snprintf(symbol, sizeof symbol, "%s%s", name, variant == 4 ? "_t4" : variant == 3 ? "_t" : variant == 2 ? "_m" : variant ? "_b" : "");
     void *fn = variant == 2 ? kfn_m(symbol) : kfn(symbol);
 #ifndef DF_INFERENCE
-    if (c->n_kn == 128) refuse("kernel table full", 0);
+    if (c->n_kn == 160) refuse("kernel table full", 0);
     snprintf(c->kn[c->n_kn].name, sizeof c->kn[0].name, "%s", symbol);
     c->kn[c->n_kn++].fn = fn;
 #endif
     return fn;
 }
 static kern kget(df_card *c, const char *name, const unsigned *bx, int twin) {
-    kern k = {NULL, NULL, NULL, bx, 0, NULL, 0};
+    kern k = {NULL, NULL, NULL, bx, 0, NULL, 0, NULL};
     k.f = lookup(c, name, 0);
     if (twin >= 1) k.b = lookup(c, name, 1);
     if (twin >= 2) k.m = lookup(c, name, 2);
@@ -842,7 +842,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 #endif
     K(k_ple_gate, BXW);
     if (m->gt) { K(k_fwht64, BXW); K(k_act64r, BXW); K(k_mv_gt, BXF); K(k_ffn_out_gt8, BXF); }
-#define KT(name, bit) c->name.t = lookup(c, #name, 3), c->name.tk = bit
+#define KT(name, bit) c->name.t = lookup(c, #name, 3), c->name.t4 = lookup(c, #name, 4), c->name.tk = bit
     KT(k_mv, 1); KT(k_mv_q8, 2); KT(k_mv_qk, 4); KT(k_mv_q6, 8); KT(k_mv_iq4, 16); KT(k_out_res, 32); KT(k_out_res_q8, 64);
 #undef K
 #undef KM
@@ -1029,14 +1029,15 @@ static void kick(df_card *c, kern k, size_t threads, void **p, int np) {
     a[np] = &per; a[np + 1] = &c->nb; a[np + 2] = &c->slab;
     fire(c, k.b, (size_t)per * (size_t)c->nb, *k.bx < BXP ? BXP : *k.bx, a);
 }
-/* A short pass over rows with no pick: the _t form of k, `threads` threads for all of the pass's
-   positions (it reads each row once for them all), then their count and the slab. */
+/* A short pass over rows with no pick: the _t form of k (_t4 for at most 4 positions), `threads`
+   threads for all of the pass's positions (it reads each row once for them all), then their count
+   and the slab. */
 static int short_pass(const df_card *c, stage_t s, kern k) { return c->nb && c->nb <= opt_short && !s.deep && !s.picks && k.t && (opt_short_kinds & k.tk); }
 static void kick_t(df_card *c, kern k, size_t threads, void **p, int np) {
     void *a[12];
     memcpy(a, p, sizeof(void *) * (size_t)np);
     a[np] = &c->nb; a[np + 1] = &c->slab;
-    fire(c, k.t, threads, *k.bx, a);
+    fire(c, c->nb <= 4 && k.t4 ? k.t4 : k.t, threads, *k.bx, a);
 }
 /* The tensor-core form of k in a prefill pass: for each of the `tiles` tiles a warp for every 32
    positions, in blocks of 8 warps that hold one tile (M_OPEN in df_fwd.cu). */
