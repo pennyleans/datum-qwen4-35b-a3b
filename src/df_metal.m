@@ -1944,15 +1944,34 @@ static int pre_ok(const df_card *c) {
 }
 
 #ifndef DF_INFERENCE
-/* DF_STEP_T: the mean host input time of the steps (what 0 adds), printed every 64 steps. */
-static void step_t(int what, double t) {
-    static int on = -1; static double sum; static long n;
+/* DF_STEP_T: a step's mean host times (input, logits out, the caller between steps), printed every 64 steps. */
+static void step_t(int what, double t) {   /* what: 0 host input (counts the step), 1 logits out, 2 the caller's time since the last step returned */
+    static int on = -1; static double sum[3]; static long n;
     if (on < 0) on = getenv("DF_STEP_T") != NULL;
-    if (!on || what) return;
-    sum += t;
-    if (++n % 64 == 0) fprintf(stderr, "steps %ld: host input %.3f ms a step\n", n, 1e3 * sum / (double)n);
+    if (!on) return;
+    sum[what] += t;
+    if (!what && ++n % 64 == 0)
+        fprintf(stderr, "steps %ld: host input %.3f ms, logits out %.3f ms, caller %.3f ms a step\n", n,
+                1e3 * sum[0] / (double)n, 1e3 * sum[1] / (double)n, 1e3 * sum[2] / (double)n);
 }
+static double g_step_ret;   /* when the last step returned */
 #endif
+/* A step's logits to the caller, copied and checked in parts on all cores. Nonzero if any is not finite. */
+static int logits_out(float *dst, cu_ptr src, size_t n) {
+    if (g_enc || g_cb) cu_wait();
+    const float *sp = (const float *)mtl_host_ptr(src, 4 * n);
+    __block int bad = 0;
+    const size_t parts = 8, per = (n + parts - 1) / parts;
+    dispatch_apply(parts, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+        const size_t a = i * per, b = a + per < n ? a + per : n;
+        if (a < b) {
+            memcpy(dst + a, sp + a, sizeof(float) * (b - a));
+            if (df_nonfinite(dst + a, b - a)) __atomic_store_n(&bad, 1, __ATOMIC_RELAXED);
+        }
+    });
+    return bad;
+}
+
 int df_card_step(df_card *c, int32_t token, float *logits) {
     @autoreleasepool {
         const df_model *m = c->m; const df_dev *g = &c->g;
@@ -1970,6 +1989,7 @@ int df_card_step(df_card *c, int32_t token, float *logits) {
         pre_drop();
 #ifndef DF_INFERENCE
         const double th0 = now_s();
+        if (g_step_ret > 0.0) step_t(2, th0 - g_step_ret);
 #endif
         if (host_in(c, p, c->host, 0)) return c->bad = 1;
         DIAG(step_t(0, now_s() - th0));
@@ -2009,11 +2029,15 @@ int df_card_step(df_card *c, int32_t token, float *logits) {
         dtoh(&flag, g->flag, 4);
         if (flag) return c->bad = 1;
         if (logits) {
-            dtoh(logits, g->logits, 4 * (size_t)m->n_vocab);
-            if (df_nonfinite(logits, (size_t)m->n_vocab)) return c->bad = 1;
+#ifndef DF_INFERENCE
+            const double tl0 = now_s();
+#endif
+            if (logits_out(logits, g->logits, (size_t)m->n_vocab)) return c->bad = 1;
+            DIAG(step_t(1, now_s() - tl0));
         }
         mark(c, P_IO);
         c->pos++; DIAG(c->steps++); DIAG(c->gpu_step += g_gpu_s - g0);
+        DIAG(g_step_ret = now_s());
         return 0;
     }
 }
