@@ -29,6 +29,8 @@
  * --mma-min N a pass of fewer than N positions (an MTP trunk pass, a short prefill) runs each
  *            position's step bodies instead (9 unless given: on the 3090 Ti an MTP 3 trunk pass took
  *            14.5 ms this way against 47.7 on the tensor cores; 1: every pass on them; same bytes)
+ * --short N  a pass of at most N positions off the tensor cores reads each row of a product with no
+ *            pick once for all of them (8 unless given; 0: never). The same bytes.
  * --grid     one SHA-256 per (position, layer) of the residual streams (a cell), chained into
  *            "state digest"; "grid root" is the RFC 6962 Merkle tree hash over the cell digests,
  *            position by position and layer by layer within a position
@@ -190,6 +192,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--mma-min") && i + 1 < argc) {
 #ifndef DF_METAL
             if (df_card_mma_min(atoi(argv[++i]))) { fprintf(stderr, "refused: --mma-min takes 1 to 4096\n"); return 2; }
+#else
+            ++i;
+#endif
+        }
+        else if (!strcmp(argv[i], "--short") && i + 1 < argc) {
+#ifndef DF_METAL
+            if (df_card_short(atoi(argv[++i]))) { fprintf(stderr, "refused: --short takes 0 to 8\n"); return 2; }
 #else
             ++i;
 #endif

@@ -35,6 +35,7 @@ static int opt_last;
 static int opt_slots = 1;   /* positions a prefill pass can hold */
 static int opt_tensor = 1;  /* a prefill pass runs its coded products on the integer tensor cores (_m kernels) where the card has them */
 static int opt_mma_min = DF_CARD_MMA_MIN; /* ... when it holds at least this many positions (fewer: each position's step bodies, the _b twins) */
+static int opt_short = DF_CARD_SHORT;     /* a pass of at most this many positions reads each row with no pick once for all of them (the _t kernels; 0: never) */
 #ifdef DF_EMU
 void *df_fwd_emu_lookup(const char *name);
 void df_fwd_emu_launch(void *fn, unsigned threads, unsigned bx, void **params);
@@ -76,11 +77,11 @@ static int fits(void *fn, int threads) {
 }
 #endif
 
-typedef struct { void *f, *b, *m; const unsigned *bx; int bar; } kern;   /* a kernel, its prefill twin, its tensor-core form if it has one, its threads per block; bar: the driver takes it in blocks of 32 warps */
+typedef struct { void *f, *b, *m; const unsigned *bx; int bar; void *t; } kern;   /* a kernel, its prefill twin, its tensor-core form if it has one, its threads per block; bar: the driver takes it in blocks of 32 warps; t: its short-pass form (name_t) if it has one */
 static const unsigned BX32W = 1024;
 typedef struct {
     cu_ptr jobs;
-    int n, rows, deep, fam, qw, tiles, m_ok, riders;
+    int n, rows, deep, fam, qw, tiles, m_ok, riders, picks;
     cu_ptr rjobs;
     int rrows, ftiles;
 #ifndef DF_INFERENCE
@@ -89,7 +90,7 @@ typedef struct {
 } stage_t;
 /* fam: the storage family of all its jobs, or -1; qw: warps of its k_act32 launch; tiles: 16-row tiles
    of its jobs; m_ok: a tensor-core launch can take its coded jobs; riders: the jobs that launch cannot take
-   (rows held as binary32), again as a table of their own at rjobs, rrows rows */
+   (rows held as binary32), again as a table of their own at rjobs, rrows rows; picks: its jobs with a pick */
 typedef struct { stage_t s[5]; int n; } stages_t;       /* a stage as one launch per storage family */
 typedef struct {
     stage_t down[2], up[2], attn_out, ffn_exp, ffn_down, ple_in;
@@ -440,6 +441,7 @@ static stage_t stage(df_card *c, const char *tag, int deep) {
        BF16 are left to a launch over a table of their own; any other job keeps the stage off it */
     for (int i = 0; i < nJ; i++) {
         s.tiles += (JB[i].n_out + 15) / 16;
+        if (JB[i].pick) s.picks++;
         if (mcoded(JB + i) && !JB[i].pick && JB[i].n_in <= 8192) s.m_ok |= 1;
         else if (fl32(JB + i)) { s.riders++; s.ftiles += (JB[i].n_out + DF_FR - 1) / DF_FR; }
         else s.m_ok |= 2;
@@ -484,7 +486,7 @@ static stages_t stages(df_card *c, const char *tag) {
 static void *lookup(df_card *c, const char *name, int variant) {
     if (variant == 2 && !c->mma) return NULL;
     char symbol[24];
-    snprintf(symbol, sizeof symbol, "%s%s", name, variant == 2 ? "_m" : variant ? "_b" : "");
+    snprintf(symbol, sizeof symbol, "%s%s", name, variant == 3 ? "_t" : variant == 2 ? "_m" : variant ? "_b" : "");
     void *fn = variant == 2 ? kfn_m(symbol) : kfn(symbol);
 #ifndef DF_INFERENCE
     if (c->n_kn == 128) refuse("kernel table full", 0);
@@ -494,7 +496,7 @@ static void *lookup(df_card *c, const char *name, int variant) {
     return fn;
 }
 static kern kget(df_card *c, const char *name, const unsigned *bx, int twin) {
-    kern k = {NULL, NULL, NULL, bx, 0};
+    kern k = {NULL, NULL, NULL, bx, 0, NULL};
     k.f = lookup(c, name, 0);
     if (twin >= 1) k.b = lookup(c, name, 1);
     if (twin >= 2) k.m = lookup(c, name, 2);
@@ -781,8 +783,11 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 #endif
     K(k_ple_gate, BXW);
     if (m->gt) { K(k_fwht64, BXW); K(k_act64r, BXW); K(k_mv_gt, BXF); K(k_ffn_out_gt8, BXF); }
+#define KT(name) c->name.t = lookup(c, #name, 3)
+    KT(k_mv); KT(k_mv_q8); KT(k_mv_qk); KT(k_mv_q6); KT(k_mv_iq4); KT(k_out_res); KT(k_out_res_q8);
 #undef K
 #undef KM
+#undef KT
     c->k_ple_conv = kget(c, "k_ple_conv", &BXW, 1);
     c->f_ple_hist_b = kget(c, "k_ple_hist_b", &BXW, 0).f;
     c->f_in_b = kget(c, "k_in_b", &BXW, 0).f;
@@ -862,6 +867,7 @@ int df_card_tensor(int on) {
     return 0;
 }
 int df_card_mma_min(int n) { if (n < 1 || n > 4096) return 1; opt_mma_min = n; return 0; }
+int df_card_short(int n) { if (n < 0 || n > 8) return 1; opt_short = n; return 0; }
 #ifndef DF_INFERENCE
 int df_card_tensor_on(const df_card *c, uint8_t sha[32]) {
     if (c->mma) memcpy(sha, c->sha80, 32);
@@ -941,6 +947,15 @@ static void kick(df_card *c, kern k, size_t threads, void **p, int np) {
     memcpy(a, p, sizeof(void *) * (size_t)np);
     a[np] = &per; a[np + 1] = &c->nb; a[np + 2] = &c->slab;
     fire(c, k.b, (size_t)per * (size_t)c->nb, *k.bx < BXP ? BXP : *k.bx, a);
+}
+/* A short pass over rows with no pick: the _t form of k, `threads` threads for all of the pass's
+   positions (it reads each row once for them all), then their count and the slab. */
+static int short_pass(const df_card *c, stage_t s, kern k) { return c->nb && c->nb <= opt_short && !s.deep && !s.picks && k.t; }
+static void kick_t(df_card *c, kern k, size_t threads, void **p, int np) {
+    void *a[12];
+    memcpy(a, p, sizeof(void *) * (size_t)np);
+    a[np] = &c->nb; a[np + 1] = &c->slab;
+    fire(c, k.t, threads, *k.bx, a);
 }
 /* The tensor-core form of k in a prefill pass: for each of the `tiles` tiles a warp for every 32
    positions, in blocks of 8 warps that hold one tile (M_OPEN in df_fwd.cu). */
@@ -1023,6 +1038,7 @@ static void mv_only(df_card *c, stage_t s, int at_pos) {     /* at_pos: the outp
         return;
     }
     if (c->nb && !s.deep && s.riders == s.n) kick_f(c, s.ftiles, a);     /* a pass, every row binary32 or BF16 */
+    else if (short_pass(c, s, k)) kick_t(c, k, (size_t)s.rows * 32, a, 3);
     else kick(c, k, (size_t)s.rows * 32, a, s.deep ? 5 : 3);
 }
 static void mv(df_card *c, stage_t s, int at_pos) { codes(c, s); mv_only(c, s, at_pos); }
@@ -1059,8 +1075,10 @@ static void out_res(df_card *c, stage_t s) {
     if (s.n != 1 || s.rows != c->g.E) refuse("attention output stage is not one product of n_embd rows", 0);
     codes(c, s);
     DIAG(c->tag = s.tag);
-    if (on_m(c, s)) kick_m(c, s.fam == 8 ? c->k_out_res_q8 : c->k_out_res, s.tiles, a, 2);
-    else kick(c, s.fam == 8 ? c->k_out_res_q8 : c->k_out_res, (size_t)s.rows * 32, a, 2);
+    kern k = s.fam == 8 ? c->k_out_res_q8 : c->k_out_res;
+    if (on_m(c, s)) kick_m(c, k, s.tiles, a, 2);
+    else if (short_pass(c, s, k)) kick_t(c, k, (size_t)s.rows * 32, a, 2);
+    else kick(c, k, (size_t)s.rows * 32, a, 2);
 }
 /* mixer: xn is ready; down, then up and mix in one launch (in a step the codes of the mixed vector
    too, if the next stage reads them) */
