@@ -118,6 +118,8 @@ int main(int argc, char **argv) {
     text_t *tx = read_texts(argv[i], &n_text, &max_len);
     if (!tx || !n_text) { fprintf(stderr, "refused: no texts in %s\n", argv[i]); return 2; }
     char err[256], name[128]; uint8_t sha[32];
+    df_model_direct(1);         /* as m3: each weight's host pages go back once the card holds it; the census */
+    df_card_host_release(1);    /* router reads its gate_inp rows again from the file mapping */
     df_model *m = df_model_load((const char **)(argv + i + 1), argc - i - 1, err, sizeof err);
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
     int file_used = m->n_used;
