@@ -582,7 +582,7 @@ const df_kernels df_metal = {
  * ============================================================================ */
 #ifndef DF_M1_ONLY
 
-static unsigned BXF = 64;
+static unsigned BXF = 256;   /* step product kernels: 8 simdgroups a threadgroup (was 2) */
 static unsigned BXW = 256;
 static unsigned BXD = 256;
 enum { BXP = 256 };
