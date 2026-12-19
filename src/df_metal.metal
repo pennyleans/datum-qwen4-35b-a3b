@@ -2768,7 +2768,7 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                     simdgroup_half8x8 A[NM];
                     UNROLL_ALL for (int m = 0; m < NM; m++) {
                         threadgroup const uchar4 *wr = sh.w[TT_ROWS * m + r + q.fm] + 8 * jj;
-                        /* the two codes (fn even) as one 16-bit word, converted as a pair: -1.3% prefill on the M4 */
+                        /* the two codes (fn even) as one 16-bit word, converted as a pair (-1.3% prefill on the M4) */
                         tt_elh(A[m]) = half2(as_type<char2>(reinterpret_cast<threadgroup const ushort *>(wr)[4 * kk + (q.fn >> 1)]));
                     }
                     UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
