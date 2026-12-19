@@ -3045,6 +3045,22 @@ static inline void mvc_body(device const df_job *jobs, int njobs, device const i
     if (!CODED(b->type) || b->pick || !b->xq) return;
     const int ra = w - b->row0, ty = b->type, sw = b->post == DF_POST_SWIGLU, nt = b->n_in / 32, jl = s & 7;
     device const u8 *wa = CU8(b->w) + (u64)ra * (u64)b->rb, *va = sw ? CU8(b->w2) + (u64)ra * (u64)b->rb : wa;
+    if (nt <= 16) {   /* a short row: L lanes a slot, G slots at once, each lane one stripe (grp_sum = wsum over zeros) */
+        const int L = GRP_L(nt), G = 32 / L, q = s / L, ls = s & (L - 1);
+        for (int c0 = 0; c0 < nslot; c0 += G) {
+            const int c = c0 + q;
+            float y = 0.0f, u = 0.0f;
+            if (c < nslot) {
+                device const u8 *xq = CU8(b->xq + (u64)c * slab);
+                y = lane_int(ty, wa, (int)b->pl, xq, b->n_in, ls);
+                if (sw) u = lane_int(ty, va, (int)b->pl, xq, b->n_in, ls);
+            }
+            y = grp_sum(y, L, s);
+            if (sw) { u = grp_sum(u, L, s); y = silu1(y) * u; }
+            if (ls == 0 && c < nslot) (void)mv_put(AT_I(device const df_job *, (u64)b, c), ra, *AT_I(device const int *, (u64)pp, c), y);
+        }
+        return;
+    }
     float acc[2][NC];
     UNROLL_ALL for (int c = 0; c < NC; c++) acc[0][c] = acc[1][c] = 0.0f;
     if (pair_type(ty)) for (int k = s; k < nt; k += 32) {   /* GT1, GT2, Q6_K: pair words slot by slot, as lane_rows */
@@ -3095,6 +3111,25 @@ static inline void ffc_body(device const df_job *jobs, device const df_dev *g, d
     const int ty = b->type, nt = b->n_in / 32, jl = s & 7;
     const u64 row = (u64)grp[3 * gi] * (u64)b->pick_rows + (u64)r;
     device const u8 *wa = CU8(b->w) + row * (u64)b->rb, *va = DOWN ? wa : CU8(b->w2) + row * (u64)b->rb;
+    if (nt <= 16) {   /* down rows of F <= 512: L lanes a pair, G pairs at once, as ffn_out_body's grouped path */
+        const int L = GRP_L(nt), G = 32 / L, q = s / L, ls = s & (L - 1);
+        for (int c0 = 0; c0 < ncol; c0 += G) {
+            const int c = c0 + q, p = c < ncol ? pr[c] : 0;
+            float y = 0.0f, u = 0.0f;
+            if (c < ncol) {
+                device const u8 *xq = CU8((DOWN ? jobs[p % U].xq : b->xq) + (u64)(p / U) * slab);
+                y = lane_int(ty, wa, (int)b->pl, xq, b->n_in, ls);
+                if (!DOWN) u = lane_int(ty, va, (int)b->pl, xq, b->n_in, ls);
+            }
+            y = grp_sum(y, L, s);
+            if (!DOWN) { u = grp_sum(u, L, s); y = silu1(y) * u; }
+            if (ls == 0 && c < ncol) {
+                if (DOWN) AT_I(device float *, g->dn, p / U)[(u64)(p % U) * (u64)R + (u64)r] = y;
+                else AT_I(device float *, g->g, p / U)[(u64)(p % U) * (u64)R + (u64)r] = y;
+            }
+        }
+        return;
+    }
     u64 xp[4];
     float acc[2][4];
     UNROLL_ALL for (int c = 0; c < 4; c++) {
