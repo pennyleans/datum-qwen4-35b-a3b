@@ -95,6 +95,9 @@ int main(int argc, char **argv) {
 
     char err[256];
     const char *paths[] = {argv[6], argv[7]};
+#ifdef DF_CUDA
+    df_model_direct(1);
+#endif
     df_model *m = df_model_load(paths, argc - 6, err, sizeof err);
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
     answer a = {m->n_vocab, 0};

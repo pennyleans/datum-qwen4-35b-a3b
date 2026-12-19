@@ -279,6 +279,9 @@ int main(int argc, char **argv) {
 
     char err[256], name[128], hex[65];
     uint8_t sha[32];
+#ifdef DF_CUDA
+    df_model_direct(hrel == 1 && !K);     /* as df_card_host_release below */
+#endif
     df_model *m = df_model_load(paths, np, err, sizeof err);
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
     if (n_ctx <= 0) n_ctx = seqs ? max_len : n_tok + greedy;

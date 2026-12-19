@@ -63,9 +63,12 @@ static int ends(const char *s, const char *t) { size_t a = strlen(s), b = strlen
    DF_GT4_E128 the n-gram table only. Any such tensor needs datum.gt.law_edition 3 and the other datum.gt keys, data at a
    multiple of 4 bytes, and every block canonical (df_gt_check). Gate and up of a layer are both edition 3
    or neither, since they read one rotated input. */
+static int opt_direct;     /* df_model_direct */
+void df_model_direct(int on) { opt_direct = on != 0; }
 static void gt_load(ld_t *l, df_model *m) {
     char msg[192];
     const df_gguf *g = m->g;
+    uint8_t *buf = NULL; size_t cap = 0;
     for (int i = 0; i < df_gguf_n_tensors(g) && !l->bad; i++) {
         const df_tensor *t = df_gguf_tensor_at(g, i);
         if (!DF_IS_GT(t->type)) continue;
@@ -73,17 +76,24 @@ static void gt_load(ld_t *l, df_model *m) {
         int xs = t->type == DF_GT1_XS || t->type == DF_GT2_XS;
         int routed = !strncmp(t->name, "blk.", 4) && (ends(t->name, ".ffn_gate_exps.weight") || ends(t->name, ".ffn_up_exps.weight")
                      || ends(t->name, ".ffn_gate_up_exps.weight") || ends(t->name, ".ffn_down_exps.weight"));
-        if (xs ? !routed : strcmp(t->name, "per_layer_token_embd.weight")) { fail(l, "tensor %s: an edition 3 type outside the routed experts and the n-gram table", t->name); return; }
-        if ((uintptr_t)t->data % 4) { fail(l, "tensor %s: edition 3 data does not start at a multiple of 4 bytes", t->name); return; }
+        if (xs ? !routed : strcmp(t->name, "per_layer_token_embd.weight")) { free(buf); fail(l, "tensor %s: an edition 3 type outside the routed experts and the n-gram table", t->name); return; }
+        if ((uintptr_t)t->data % 4) { free(buf); fail(l, "tensor %s: edition 3 data does not start at a multiple of 4 bytes", t->name); return; }
         int el, bb = df_type_block(t->type, &el);
-        for (size_t b = 0; b < t->bytes / (size_t)bb; b++) {
-            int r = df_gt_check(t->type, t->data + b * (size_t)bb);
-            if (r) {
-                snprintf(msg, sizeof msg, "tensor %s block %zu: %s (L-8b rule %d)", t->name, b, df_gt_rule(r), r);
-                fail(l, "%s", msg); return;
+        const size_t nb = t->bytes / (size_t)bb, step = opt_direct ? ((size_t)64 << 20) / (size_t)bb : nb;
+        for (size_t b0 = 0; b0 < nb; b0 += step) {     /* a span of blocks: the mapping, or (direct) a read past the page cache */
+            const size_t k = nb - b0 < step ? nb - b0 : step;
+            const uint8_t *d = opt_direct ? df_gguf_read(g, t->data + b0 * (size_t)bb, k * (size_t)bb, &buf, &cap) : NULL;
+            if (!d) d = t->data + b0 * (size_t)bb;
+            for (size_t b = 0; b < k; b++) {
+                int r = df_gt_check(t->type, d + b * (size_t)bb);
+                if (r) {
+                    snprintf(msg, sizeof msg, "tensor %s block %zu: %s (L-8b rule %d)", t->name, b0 + b, df_gt_rule(r), r);
+                    free(buf); fail(l, "%s", msg); return;
+                }
             }
         }
     }
+    free(buf);
     if (!m->gt) return;
     uint64_t ed = key_u(l, "datum.gt.law_edition", 1, 0), hb = key_u(l, "datum.gt.hadamard_block", 1, 0);
     uint64_t rr = key_u(l, "datum.gt.routed_hadamard", 1, 0), re = key_u(l, "datum.gt.engram_hadamard", 1, 0);

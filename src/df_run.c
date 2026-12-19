@@ -60,6 +60,9 @@ df_run *df_run_open(const char *target, const char **paths, int n_paths, int n_c
     r->ck_used = (unsigned *)calloc((size_t)n_keep, sizeof(unsigned));
     if (!r->ids || !r->ck_pos || !r->ck_used) { snprintf(err, (size_t)cap, "host memory"); df_run_close(r); return NULL; }
     for (int i = 0; i < n_keep; i++) r->ck_pos[i] = -1;
+#ifdef DF_CUDA
+    df_model_direct(1);
+#endif
     if (!(r->m = df_model_load(paths, n_paths, err, cap))) { df_run_close(r); return NULL; }
 #if defined(DF_CUDA) || defined(DF_METAL)
     char name[128];
