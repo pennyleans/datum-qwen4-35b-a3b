@@ -120,8 +120,8 @@ static inline u32 xf_round(u64 N, int K) {
     else if (sh >= 64) q = (sh == 64 && N > (1ul << 63)) ? 1ul : 0ul;
     else {
         q = N >> (u64)sh;
-        u64 rem = N & ((1ul << (u64)sh) - 1ul), half = 1ul << (u64)(sh - 1);
-        if (rem > half || (rem == half && (q & 1ul))) q++;
+        u64 rem = N & ((1ul << (u64)sh) - 1ul), hlf = 1ul << (u64)(sh - 1);
+        if (rem > hlf || (rem == hlf && (q & 1ul))) q++;
     }
     if (E >= -126) {
         if (q >> 24) { q >>= 1; E++; }
@@ -164,9 +164,19 @@ static inline float mulx(float a, float b) {
     if ((big(a) && big(b)) || !xf_finite(a) || !xf_finite(b)) return a * b;
     return bits_f32(xf_fma(f32_bits(a), f32_bits(b), 0x80000000u));
 }
-static inline float fmax3(float a, float b, float c) {
+static inline float xf_fma3(float a, float b, float c) {
     if ((big(a) && big(b) && tidy(c)) || !xf_finite(a) || !xf_finite(b) || !xf_finite(c)) return FMA(a, b, c);
     return bits_f32(xf_fma(f32_bits(a), f32_bits(b), f32_bits(c)));
+}
+/* the hardware fma, checked: with no subnormal operand, a result of at least 2^-125 is the IEEE result
+ * (an exact result below 2^-126 cannot round or flush to that); else the integer fma */
+static inline bool nosub(u32 b) { return (b & 0x7F800000u) != 0u || (b & 0x7FFFFFFFu) == 0u; }
+static inline float xf_fmav(float a, float b, float c) {
+    const float r = FMA(a, b, c);
+    const u32 A = f32_bits(a), B = f32_bits(b), C = f32_bits(c), R = f32_bits(r);
+    if (nosub(A) && nosub(B) && nosub(C) && ((R & 0x7F800000u) >= 0x01000000u || ((R & 0x7FFFFFFFu) == 0u && ((A & 0x7FFFFFFFu) == 0u || (B & 0x7FFFFFFFu) == 0u))))
+        return r;
+    return bits_f32(xf_fma(A, B, C));
 }
 static inline float tree32x(thread const float *p) {
     float q[32];
@@ -218,7 +228,7 @@ kernel void k_vis_mm(device const u8 *W [[buffer(0)]], device const float *X [[b
         if (fast) {
             UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int t = 0; t < 8; t++) p[8 * r + t] = FMA(wv[r], xv[t], p[8 * r + t]);
         } else {
-            UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int t = 0; t < 8; t++) p[8 * r + t] = fmax3(wv[r], xv[t], p[8 * r + t]);
+            UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int t = 0; t < 8; t++) p[8 * r + t] = xf_fmav(wv[r], xv[t], p[8 * r + t]);
             clean = true;
             UNROLL_ALL for (int d = 0; d < 64; d++) clean = clean && tidy(p[d]);
         }
@@ -244,7 +254,7 @@ kernel void k_vis_ln(device const float *X [[buffer(0)]], device const float *wt
     for (int k = s; k < a.n; k += 32) p = addx(p, x[k]);
     const float mean = precise::divide(wsumx(p), (float)a.n);
     p = 0.0f;
-    for (int k = s; k < a.n; k += 32) { float d = addx(x[k], -mean); y[k] = d; p = fmax3(d, d, p); }
+    for (int k = s; k < a.n; k += 32) { float d = addx(x[k], -mean); y[k] = d; p = xf_fma3(d, d, p); }
     const float r = inv_sqrt_rne(addx(precise::divide(wsumx(p), (float)a.n), a.eps));
     for (int k = s; k < a.n; k += 32) y[k] = addx(mulx(mulx(y[k], r), wt[k]), bs[k]);
 }

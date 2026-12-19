@@ -28,8 +28,8 @@ static inline u32 xf_round(u64 N, int K) {
     else if (sh >= 64) q = (sh == 64 && N > (1ull << 63)) ? 1u : 0u;
     else {
         q = N >> sh;
-        u64 rem = N & ((1ull << sh) - 1), half = 1ull << (sh - 1);
-        if (rem > half || (rem == half && (q & 1))) q++;
+        u64 rem = N & ((1ull << sh) - 1), hlf = 1ull << (sh - 1);
+        if (rem > hlf || (rem == hlf && (q & 1))) q++;
     }
     if (E >= -126) {
         if (q >> 24) { q >>= 1; E++; }
@@ -70,7 +70,16 @@ static inline int tidy(float v) { if (plain) return 1; u32 a = Bt(v) & 0x7FFFFFF
 static inline int big(float v) { if (plain) return 1; u32 a = Bt(v) & 0x7FFFFFFFu; return a == 0 || a >= (87u << 23); }
 static inline float addx(float a, float b) { return tidy(a) && tidy(b) ? a + b : F(xf_fma(Bt(a), 0x3F800000u, Bt(b))); }
 static inline float mulx(float a, float b) { return big(a) && big(b) ? a * b : F(xf_fma(Bt(a), Bt(b), 0x80000000u)); }
-static inline float fmax3(float a, float b, float c) { return big(a) && big(b) && tidy(c) ? fmaf(a, b, c) : F(xf_fma(Bt(a), Bt(b), Bt(c))); }
+static inline int nosub(u32 b) { return (b & 0x7F800000u) != 0u || (b & 0x7FFFFFFFu) == 0u; }
+static inline float xf_fmav(float a, float b, float c) {
+    if (plain) return fmaf(a, b, c);
+    const float r = fmaf(a, b, c);
+    const u32 A = Bt(a), B = Bt(b), C = Bt(c), R = Bt(r);
+    if (nosub(A) && nosub(B) && nosub(C) && ((R & 0x7F800000u) >= 0x01000000u || ((R & 0x7FFFFFFFu) == 0u && ((A & 0x7FFFFFFFu) == 0u || (B & 0x7FFFFFFFu) == 0u))))
+        return r;
+    return F(xf_fma(A, B, C));
+}
+static inline float xf_fma3(float a, float b, float c) { return big(a) && big(b) && tidy(c) ? fmaf(a, b, c) : F(xf_fma(Bt(a), Bt(b), Bt(c))); }
 static float rne(float v) { float t = v + 12582912.0f; return t - 12582912.0f; }
 static u32 ldexp_rne_bits(float p, int k) {
     u32 u = Bt(p); int e = (int)((u >> 23) & 255) + k;
@@ -119,7 +128,10 @@ static void mm(const df_vis_w *W, int ldw, int rows, const float *X, int ldx, in
     for (long o = 0; o < (long)rows * nv; o++) {
         const int r = (int)(o % rows), t = (int)(o / rows);
         float p[32] = {0};
-        for (int k = 0; k < n; k++) p[k & 31] = fmax3(wt(W, (size_t)r * ldw + k), X[(size_t)t * ldx + k], p[k & 31]);
+        for (int k = 0; k < n; k++) {     /* the shader's two paths: tidy partials and big operands, else the checked fma */
+            const float w = wt(W, (size_t)r * ldw + k), x = X[(size_t)t * ldx + k];
+            p[k & 31] = big(w) && big(x) && tidy(p[k & 31]) ? fmaf(w, x, p[k & 31]) : xf_fmav(w, x, p[k & 31]);
+        }
         float y = treex(p);
         if (op == 1) y = addx(y, b[r]); else if (op == 2) y = mulx(y, scale);
         Y[(size_t)t * ldy + r] = y;
@@ -132,7 +144,7 @@ static void ln(const float *X, const float *w, const float *b, float *Y, int n, 
         for (int k = 0; k < n; k++) p[k & 31] = addx(p[k & 31], x[k]);
         const float mean = treex(p) / (float)n;
         memset(p, 0, sizeof p);
-        for (int k = 0; k < n; k++) { float d = addx(x[k], -mean); y[k] = d; p[k & 31] = fmax3(d, d, p[k & 31]); }
+        for (int k = 0; k < n; k++) { float d = addx(x[k], -mean); y[k] = d; p[k & 31] = xf_fma3(d, d, p[k & 31]); }
         const float r = 1.0f / sqrtf(addx(treex(p) / (float)n, eps));
         for (int k = 0; k < n; k++) y[k] = addx(mulx(mulx(y[k], r), w[k]), b[k]);
     }
