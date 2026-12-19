@@ -990,7 +990,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         size_t qa_floats = ((size_t)hcd + (size_t)lr + (m->gt ? 3 : 2) * (size_t)E + (size_t)hd * nh + (size_t)cd + (size_t)vd + (size_t)U * F + (size_t)Fs
                             + (m->mtp ? 2 * (size_t)hcd : 0)) / 2 + 64 * ((size_t)U + 24 + (m->mtp ? (size_t)hc : 0));
         n_qreg = 0; qa_used = 0; qa_cap = 4 * qa_floats;
-        c->n_slot = opt_slots; c->job_cap = (m->n_layer + m->mtp) * 48 + 8 + (m->mtp ? hc + 2 : 0);
+        c->n_slot = opt_slots; c->job_cap = (m->n_layer + m->mtp) * 36 + 8 + (m->mtp ? hc + 2 : 0);
         c->host_all = (float *)host_alloc(sizeof(float) * ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot);
         c->stage = floats(c, ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot);
         c->head = HEAD_G + sizeof(df_job) * (size_t)c->job_cap;

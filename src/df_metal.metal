@@ -3047,7 +3047,15 @@ static inline void mvc_body(device const df_job *jobs, int njobs, device const i
     device const u8 *wa = CU8(b->w) + (u64)ra * (u64)b->rb, *va = sw ? CU8(b->w2) + (u64)ra * (u64)b->rb : wa;
     float acc[2][NC];
     UNROLL_ALL for (int c = 0; c < NC; c++) acc[0][c] = acc[1][c] = 0.0f;
-    for (int k = s; k < nt; k += 32) {
+    if (pair_type(ty)) for (int k = s; k < nt; k += 32) {   /* GT1, GT2, Q6_K: pair words slot by slot, as lane_rows */
+        UNROLL_ALL for (int c = 0; c < NC; c++) if (c < nslot) {
+            const xs_t X = x_load(ty, CU8(b->xq + (u64)c * slab), b->n_in, k);
+            const xp_t P = x_pairs(ty, X);
+            acc[0][c] = pair_term(ty, wa, k, jl, X, P, acc[0][c]);
+            if (sw) acc[1][c] = pair_term(ty, va, k, jl, X, P, acc[1][c]);
+        }
+    }
+    else for (int k = s; k < nt; k += 32) {
         run_t Q, Q2;
         run_load(ty, wa, (int)b->pl, k, jl, &Q);
         if (sw) run_load(ty, va, (int)b->pl, k, jl, &Q2);
@@ -3093,7 +3101,15 @@ static inline void ffc_body(device const df_job *jobs, device const df_dev *g, d
         acc[0][c] = acc[1][c] = 0.0f; xp[c] = 0;
         if (c < ncol) { const int p = pr[c]; xp[c] = (DOWN ? jobs[p % U].xq : b->xq) + (u64)(p / U) * slab; }
     }
-    for (int k = s; k < nt; k += 32) {
+    if (pair_type(ty)) for (int k = s; k < nt; k += 32) {   /* GT1, GT2, Q6_K: pair words pair by pair, as lane_rows */
+        UNROLL_ALL for (int c = 0; c < 4; c++) if (c < ncol) {
+            const xs_t X = x_load(ty, CU8(xp[c]), b->n_in, k);
+            const xp_t P = x_pairs(ty, X);
+            acc[0][c] = pair_term(ty, wa, k, jl, X, P, acc[0][c]);
+            if (!DOWN) acc[1][c] = pair_term(ty, va, k, jl, X, P, acc[1][c]);
+        }
+    }
+    else for (int k = s; k < nt; k += 32) {
         run_t Q, Q2;
         run_load(ty, wa, (int)b->pl, k, jl, &Q);
         if (!DOWN) run_load(ty, va, (int)b->pl, k, jl, &Q2);
