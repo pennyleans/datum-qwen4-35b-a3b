@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define DF_IMG_MAX_SIDE 16384
+#define DF_IMG_MAX_SIDE 8192     /* a decoded picture is at most 192 MiB (a 64 MiB request could otherwise unpack to 768 MiB) */
 
 /* Decodes buf[0..n). On success *rgb is malloc'd w*h*3 bytes (row-major, top row first) and 0 is returned;
  * otherwise err gets the reason and -1 is returned. Alpha is dropped as stock does (no blend). */
