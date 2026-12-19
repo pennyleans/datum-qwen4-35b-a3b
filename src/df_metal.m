@@ -587,7 +587,7 @@ static int opt_fuse;
 static int opt_last;
 static int opt_slots = 1;
 static int opt_tensor = 0;
-static int opt_dec = -1;    /* v0.3.2 step kernels, DF_DEC bits (default 7): 1 k_mv_q8_split, 2 k_mv_gt1/gt2, 4 k_ffn_out_g1/g2 */
+static int opt_dec = -1;    /* v0.3.2 step kernels, DF_DEC bits (default 3): 1 k_mv_q8_split, 2 k_mv_gt1/gt2 */
 static int opt_tile = -1;   /* v0.3.2 tiled pass products, DF_TILE bits (default 15): 1 dense stages, 2 experts, 4 hyper-connection up, 8 attention output */
 
 static id<MTLLibrary> fwd_mod;
@@ -614,7 +614,7 @@ typedef struct {
     stage_t down[2], up[2], attn_out, ffn_exp, ffn_down, ple_in, ffn_shd;
     int ffn_t;   /* the pass takes the experts' pairs expert by expert through the tile kernels (ffn_shd: the shared expert's down into dn row U) */
     stages_t attn_in, ffn_in;
-    int down_qk8, down_gt;   /* down_gt: the routed down's edition 3 type (1001, 1002) when k_ffn_out_g1/g2 can take the layer, else 0 */
+    int down_qk8;
     int rot_in, rot_mid; /* edition 3, L-5b: the routed experts read H_64 cur (xr) and H_64 h (in place) */
     int spill; /* 1 when routed experts spill into the permanently-wired staging buffer on 24 GB Macs */
     uint8_t *spill_tg, *spill_tu, *spill_dn; /* anonymous RAM cache so XNU never evicts spillover experts to external SSD */
@@ -674,7 +674,7 @@ struct df_card {
     int n_kn;
 #endif
 
-    kern k_act32, k_mv, k_mv_q8, k_mv_qk, k_mv_q6, k_mv_iq4, k_mv_deep, k_mv_q8_deep, k_mv_gt1, k_mv_gt2, k_ffn_out_g1, k_ffn_out_g2,
+    kern k_act32, k_mv, k_mv_q8, k_mv_qk, k_mv_q6, k_mv_iq4, k_mv_deep, k_mv_q8_deep, k_mv_gt1, k_mv_gt2,
          k_rms, k_out_res, k_out_res_q8, k_up_mix, k_up_mix_q6,
          k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route,
          k_ffn_out, k_ffn_out_qk8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
@@ -1170,7 +1170,6 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             }
             job(c, y->down_shexp, 0, Fs, E, g->g + 4 * (cu_ptr)(U * F), 0, DF_POST_NONE);
             L->down_qk8 = fam(y->down_exps->type) == 12 && y->down_shexp->type == 8;
-            L->down_gt = (y->down_exps->type == 1001 || y->down_exps->type == 1002) && tile_type(y->down_shexp->type) ? (int)y->down_exps->type : 0;
             L->ffn_down = stage(c, "ffn_down", 0);
             if (opt_slots > 1) {    /* a pass: the shared expert's down product alone, into dn row U (the tiled FFN) */
                 q_carry = 1;
@@ -1206,8 +1205,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         K(k_act32, BXW);
         K(k_mv, BXF); K(k_mv_q8, BXF); K(k_mv_qk, BXF); K(k_mv_q6, BXW); K(k_mv_iq4, BXF);
         K(k_mv_deep, BXD); K(k_mv_q8_deep, BXD); K(k_mv_gt1, BXF); K(k_mv_gt2, BXF);
-        K(k_ffn_out_g1, BXF); K(k_ffn_out_g2, BXF);
-        if (opt_dec < 0) { const char *e = getenv("DF_DEC"); opt_dec = e && *e ? atoi(e) & 7 : 7; }
+        if (opt_dec < 0) { const char *e = getenv("DF_DEC"); opt_dec = e && *e ? atoi(e) & 3 : 3; }
         c->f_mv_split = kget(c, "k_mv_q8_split", &BXW, 0).f;
         if (!fits(c->f_mv_split, 256)) opt_dec &= ~1;
         K(k_out_res, BXF); K(k_out_res_q8, BXF); K(k_ffn_out, BXF); K(k_ffn_out_qk8, BXF);
@@ -1647,12 +1645,7 @@ static void ffn(df_card *c, clayer *L, int il) {
     if (L->rot_mid) fwht(c, at(c, g->g), at(c, g->g), g->n_used * g->F);
     codes(c, L->ffn_down);
     DIAG(c->tag = L->ffn_down.tag);
-    kern ko = c->k_ffn_out;
-    if (g->F <= 512 && g->Fs <= 512) {
-        if (L->down_qk8) ko = c->k_ffn_out_qk8;
-        else if (L->down_gt && (opt_dec & 4)) ko = L->down_gt == 1001 ? c->k_ffn_out_g1 : c->k_ffn_out_g2;
-    }
-    kick(c, ko, (size_t)g->E * 32, o, 2);
+    kick(c, L->down_qk8 && g->F <= 512 && g->Fs <= 512 ? c->k_ffn_out_qk8 : c->k_ffn_out, (size_t)g->E * 32, o, 2);
     mark(c, P_FFN);
 }
 

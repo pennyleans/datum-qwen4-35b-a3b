@@ -847,10 +847,15 @@ static inline float lane_int(int type, device const u8 *row, int pl, device cons
         }
         return acc;
     }
-    for (int k = s; k < nt; k += 32) {
-        run_t R;
-        run_load(type, row, pl, k, j, &R);
-        acc = run_term(type, &R, xq, n, k, acc);
+    /* Two of the lane's stripes loaded before either is summed, so their reads are in flight together;
+       the terms still go into acc in the order k, k + 32. */
+    for (int k = s; k < nt; k += 64) {
+        run_t R0, R1;
+        const bool two = k + 32 < nt;
+        run_load(type, row, pl, k, j, &R0);
+        if (two) run_load(type, row, pl, k + 32, j, &R1);
+        acc = run_term(type, &R0, xq, n, k, acc);
+        if (two) acc = run_term(type, &R1, xq, n, k + 32, acc);
     }
     return acc;
 }
@@ -1752,8 +1757,6 @@ kernel void name##_b(constant u64 &g [[buffer(0)]], constant u64 &jobs [[buffer(
 
 DEF_K_FFN_OUT(k_ffn_out, -1, -1)
 DEF_K_FFN_OUT(k_ffn_out_qk8, 12, 8)
-DEF_K_FFN_OUT(k_ffn_out_g1, 1001, -1)
-DEF_K_FFN_OUT(k_ffn_out_g2, 1002, -1)
 
 /* ---- Sparse Attention (QSA) ---- */
 
