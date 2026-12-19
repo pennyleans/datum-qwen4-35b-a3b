@@ -43,7 +43,8 @@
  * --profile  wait after every group of launches and print where the time goes
  * --kernels  wait after every launch and print a time per kind of launch
  * --dry      run an empty kernel (p_nop of ptx/probe.ptx) in place of every launch: the cost of
- *            the launches alone
+ *            the launches alone; with DF_NOP=k_rms,k_act32 (a comma list) in the environment only in
+ *            place of the kernels it names: what they cost in the step
  * --no-graph queue every launch; by default the launches of a step are recorded once as a graph
  *            and replayed (same kernels, same bytes), except traced and profiled steps
  * --block    threads per block of the large product launches (a multiple of 32 up to 1024; 64 unless given)

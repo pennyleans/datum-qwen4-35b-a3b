@@ -155,6 +155,7 @@ struct df_card {
     const char *tag;
     void *f_nop;
     cu_ptr nop_arg;
+    const char *nop_only;   /* dry 2: only the kernels named here (DF_NOP, a comma list) run empty */
     uint8_t sha80[32];          /* SHA-256 of the tensor-core PTX */
 #endif
     int graph, gmode;           /* this step: 0 launches queued, 1 recorded into a graph, 2 replayed from one */
@@ -920,9 +921,11 @@ int df_card_dry(df_card *c, const char *probe_ptx) {
     (void)c; (void)probe_ptx;
     return 1;
 #else
+    const char *only = getenv("DF_NOP");
     c->f_nop = function_in(load_module(probe_ptx), "p_nop");
     c->nop_arg = room(c, 64);
-    c->dry = 1;
+    c->dry = only && *only ? 2 : 1;
+    c->nop_only = only;
     return 0;
 #endif
 }
@@ -932,6 +935,17 @@ int df_card_dry(df_card *c, const char *probe_ptx) {
 
 static cu_ptr at(const df_card *c, cu_ptr p) { return p + c->so; }     /* an address of slot 0, in the first slot of the running launches */
 
+#if !defined(DF_INFERENCE) && !defined(DF_EMU)
+/* fn is one of the kernels DF_NOP names */
+static int nop_named(const df_card *c, void *fn) {
+    for (int k = 0; k < c->n_kn; k++) if (c->kn[k].fn == fn) {
+        const size_t n = strlen(c->kn[k].name);
+        for (const char *q = c->nop_only; (q = strstr(q, c->kn[k].name)); q += n)
+            if ((q == c->nop_only || q[-1] == ',') && (q[n] == ',' || !q[n])) return 1;
+    }
+    return 0;
+}
+#endif
 static void fire(df_card *c, void *fn, size_t threads, unsigned bx, void **p) {
     c->qx = 0;
 #ifndef DF_INFERENCE
@@ -940,7 +954,7 @@ static void fire(df_card *c, void *fn, size_t threads, unsigned bx, void **p) {
     const char *tag = c->tag;
     void *np[] = {&c->nop_arg};
     void *real = fn;
-    if (c->dry) { fn = c->f_nop; p = np; }
+    if (c->dry == 1 || (c->dry == 2 && nop_named(c, fn))) { fn = c->f_nop; p = np; }
 #endif
     c->tag = NULL;
 #endif
