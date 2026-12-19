@@ -1401,13 +1401,13 @@ static void codes(df_card *c, stage_t s) {
     kick(c, c->k_act32, (size_t)s.qw * 32, a, 2);
 }
 
-/* A pass: the stage's coded jobs through the tile kernel (64 rows, or 32 for k_mvt8, by 32 slots a threadgroup), its
+/* A pass: the stage's coded jobs through the tile kernel (64 rows for k_mvt2 and k_mvt4, else 32, by 32 slots a threadgroup), its
    binary32 rows through k_mvf_b over every job's tiles (it leaves the coded ones). */
 static void mv_tiled(df_card *c, stage_t s, cu_ptr jobs, cu_ptr pp) {
     int nct = (c->nb + 31) / 32, k = s.jm <= 1 ? 0 : s.jm == 2 ? 1 : s.jm == 4 ? 2 : 3;
     void *a[] = {&jobs, &s.n, &pp, &c->nb, &c->slab};
     DIAG(c->tag = s.tag);
-    fire(c, c->f_mvt[k], (size_t)(k < 3 ? s.rtiles2 : s.rtiles) * (size_t)nct * 128, 128, a);
+    fire(c, c->f_mvt[k], (size_t)(k == 1 || k == 2 ? s.rtiles2 : s.rtiles) * (size_t)nct * 128, 128, a);
     if (s.riders) { void *f[] = {&jobs, &s.n, &pp}; kick_f(c, s.atiles, f); }
 }
 
@@ -1659,7 +1659,7 @@ static void ffn(df_card *c, clayer *L, int il) {
         if (L->rot_mid) fwht(c, at(c, g->g), at(c, g->g), g->n_used * g->F);
         codes(c, L->ffn_down);
         DIAG(c->tag = L->ffn_down.tag);
-        fire(c, c->f_ffd_t, (size_t)gmax * (size_t)((g->E + 63) / 64) * 128, 128, d);
+        fire(c, c->f_ffd_t, (size_t)gmax * (size_t)((g->E + 31) / 32) * 128, 128, d);
         mv_only(c, L->ffn_shd, 0);
         DIAG(c->tag = "ffn_mix");
         fire(c, c->f_ffn_mix_t, (size_t)c->nb * (size_t)g->E, BXW, mx);

@@ -2874,13 +2874,12 @@ static inline void ffx_t_body(device const df_job *jobs, device const df_dev *g,
         }
     }
 }
-/* Down of the picked experts, a threadgroup per (group, 64 of the E rows, one fold): dn[pick][r] = down
-   row . h, the pair's input h = g[pick] (its codes in the pick's job). jobs: the ffn_down stage's table
-   in slot 0. */
+/* Down of the picked experts, a threadgroup per (group, 32 of the E rows): dn[pick][r] = down row . h,
+   the pair's input h = g[pick] (its codes in the pick's job). jobs: the ffn_down stage's table in slot 0. */
 template<int JM>
 static inline void ffd_t_body(device const df_job *jobs, device const df_dev *g, device const int *perm, device const int *grp,
-                              int gmax, u64 slab, int tg, int t, threadgroup tt_share<JM, 2> &sh, threadgroup u64 *wrow, threadgroup u64 *xcol) {
-    const int U = g->n_used, E = g->E, nrt = (E + 2 * TT_ROWS - 1) / (2 * TT_ROWS), gi = tg / nrt, rt = tg - gi * nrt;
+                              int gmax, u64 slab, int tg, int t, threadgroup tt_share<JM> &sh, threadgroup u64 *wrow, threadgroup u64 *xcol) {
+    const int U = g->n_used, E = g->E, nrt = (E + TT_ROWS - 1) / TT_ROWS, gi = tg / nrt, rt = tg - gi * nrt;
     if (gi >= gmax) return;
     const int ncol = grp[3 * gi + 2];
     if (!ncol) return;
@@ -2888,28 +2887,25 @@ static inline void ffd_t_body(device const df_job *jobs, device const df_dev *g,
     device const int *pr = perm + grp[3 * gi + 1];
     device const df_job *b = jobs;
     const int ty = b->type, n = b->n_in, ncf = (ncol + 7) >> 3;
-    const u64 row0 = (u64)ex * (u64)b->pick_rows + (u64)(2 * TT_ROWS * rt);
+    const u64 row0 = (u64)ex * (u64)b->pick_rows + (u64)(TT_ROWS * rt);
     const tt_place q = tt_at(t & 31);
-    const int r = 2 * TT_ROWS * rt + 8 * (t >> 5) + q.fm;
-    float v[16];
-    if (t < 64) wrow[t] = 2 * TT_ROWS * rt + t < E ? b->w + (row0 + (u64)t) * (u64)b->rb : 0;
-    else if (t < 96) {
-        const int c = t - 64;
+    const int r = TT_ROWS * rt + 8 * (t >> 5) + q.fm;
+    float v[8];
+    if (t < 32) wrow[t] = TT_ROWS * rt + t < E ? b->w + (row0 + (u64)t) * (u64)b->rb : 0;
+    else if (t < 64) {
+        const int c = t - 32;
         u64 xp = 0;
         if (c < ncol) { const int p = pr[c]; xp = jobs[p % U].xq + (u64)(p / U) * slab; }
         xcol[c] = xp;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    tt_fold<JM, 2>(sh, wrow, xcol, ty, n, (int)b->pl, ncf, t, v);
-    for (int m = 0; m < 2; m++) {
-        const int rm = r + TT_ROWS * m;
-        if (rm >= E) break;
-        UNROLL_ALL for (int cf = 0; cf < 4; cf++) UNROLL_ALL for (int i = 0; i < 2; i++) {
-            const int col = 8 * cf + q.fn + i;
-            if (col < ncol) {
-                const int p = pr[col];
-                AT_I(device float *, g->dn, p / U)[(u64)(p % U) * (u64)E + (u64)rm] = v[8 * m + 2 * cf + i];
-            }
+    tt_fold<JM>(sh, wrow, xcol, ty, n, (int)b->pl, ncf, t, v);
+    if (r >= E) return;
+    UNROLL_ALL for (int cf = 0; cf < 4; cf++) UNROLL_ALL for (int i = 0; i < 2; i++) {
+        const int col = 8 * cf + q.fn + i;
+        if (col < ncol) {
+            const int p = pr[col];
+            AT_I(device float *, g->dn, p / U)[(u64)(p % U) * (u64)E + (u64)r] = v[2 * cf + i];
         }
     }
 }
@@ -2922,7 +2918,7 @@ kernel void name(constant u64 &jobs [[buffer(0)]], constant u64 &g [[buffer(1)]]
              gmax, slab, (int)tg, (int)t, sh, wrow, xcol); \
 }
 DEF_K_FFT(k_ffx_t2, ffx_t_body, 2, 2)
-DEF_K_FFT(k_ffd_t1, ffd_t_body, 1, 2)
+DEF_K_FFT(k_ffd_t1, ffd_t_body, 1, 1)
 
 /* The FFN's sum for a pass, a thread per (slot, row i): the picks' down rows from dn in pick order,
    weighted as ffn_out_body, then the shared expert's (dn row U) times its gate, into the streams. */
@@ -2949,7 +2945,7 @@ kernel void k_ffn_mix_t(constant u64 &g_p [[buffer(0)]], constant int &nslot [[b
 /* A stage's products in a pass: a threadgroup per (rows of one job, 32 slots). Jobs with picks,
    binary32 rows or no codes are left to other launches. y as mv_put writes it (post, step). NM == 2:
    one fold takes a SWIGLU job's gate and up rows (32 of each) or 64 rows of any other job, the codes
-   staged once for both; NM == 1: 32 rows, a SWIGLU job's up rows in a second fold. */
+   staged once for both (k_mvt2, k_mvt4); NM == 1 (k_mvt1, k_mvt8, where 64 rows measured slower): 32 rows, a SWIGLU job's up rows in a second fold. */
 template<int JM, int NM>
 static inline void mvt_body(device const df_job *jobs, int njobs, device const int *pp, int nslot, u64 slab, int tg, int t,
                             threadgroup tt_share<JM, NM> &sh, threadgroup u64 *wrow, threadgroup u64 *xcol) {
@@ -3002,7 +2998,7 @@ kernel void name(constant u64 &jobs [[buffer(0)]], constant int &njobs [[buffer(
     threadgroup tt_share<JM, NM> sh; threadgroup u64 wrow[NM * TT_ROWS], xcol[TT_COLS]; \
     mvt_body<JM, NM>(reinterpret_cast<device const df_job *>(jobs), njobs, CI(pp), nslot, slab, (int)tg, (int)t, sh, wrow, xcol); \
 }
-DEF_K_MVT(k_mvt1, 1, 2)
+DEF_K_MVT(k_mvt1, 1, 1)
 DEF_K_MVT(k_mvt2, 2, 2)
 DEF_K_MVT(k_mvt4, 4, 2)
 DEF_K_MVT(k_mvt8, 8, 1)
