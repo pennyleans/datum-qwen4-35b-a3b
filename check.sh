@@ -279,7 +279,7 @@ if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ] && [ "$(sum "$mtpf")" 
     $cc $base $fl $omp "$here/src/runpic.c" "$here/src/df_run.c" $fwd $extra -lm -o "$out/runpic"
     "$out/runpic" --target "$threads" "$tiny" > "$out/runpic.log" 2>&1 &&
         note PASS "pictures in the run layer: $(grep -c '^PASS' "$out/runpic.log") prompts reuse, rewind and stash by picture key, each as if alone" ||
-        { grep '^FAIL' "$out/runpic.log"; note FAIL "pictures in the run layer (log: $out/runpic.log)"; }
+        { grep '^FAIL' "$out/runpic.log" || tail -3 "$out/runpic.log"; note FAIL "pictures in the run layer (log: $out/runpic.log)"; }
 fi
 
 # ---- 2d. converter: gtcal table (C) writes the n-gram table bytes of tools/quant_gt.py table (numpy) ----
@@ -332,7 +332,7 @@ if [ -n "$tiny_logits" ]; then
         if python3 "$here/tools/check_serve.py" "$datum_cpu" "$threads" "$out/tiny_chat.gguf" > "$out/serve-cpu.log" 2>&1; then
             note PASS "datum serve on the synthetic chat model ($be): $(grep -c '^PASS' "$out/serve-cpu.log") checks of the OpenAI and Ollama APIs"
         else
-            grep '^FAIL' "$out/serve-cpu.log"; note FAIL "datum serve ($be; log: $out/serve-cpu.log)"
+            grep '^FAIL' "$out/serve-cpu.log" || true; note FAIL "datum serve ($be; log: $out/serve-cpu.log)"
         fi
         if [ -n "${VISION:-}" ] && [ "$(sum "$VISION")" = "$(pin vis_file)" ] &&
            python3 "$here/tools/make_tiny_chat.py" "$tiny" "$here/README.md" "$out/tiny_chat_vis.gguf" --vision; then
@@ -347,7 +347,7 @@ print(json.dumps({"messages": [{"role": "user", "content": "Describe.", "images"
         fi
         if [ -n "${ENCODER:-}" ]; then
             python3 "$here/tools/check_chat.py" "$ENCODER" "$datum_cpu" "$out/tiny_chat.gguf" > "$out/chat.log" 2>&1 &&
-                note PASS "datum: $(tail -1 "$out/chat.log" | sed 's/^PASS //')" || { grep '^FAIL' "$out/chat.log"; note FAIL "datum: chat rendering (log: $out/chat.log)"; }
+                note PASS "datum: $(tail -1 "$out/chat.log" | sed 's/^PASS //')" || { grep '^FAIL' "$out/chat.log" || true; note FAIL "datum: chat rendering (log: $out/chat.log)"; }
         else
             note SKIP "datum: chat rendering vs the upstream encoder (set ENCODER to encoding_qwen4.py of Qwen/Qwen4-35B-A3B)"
         fi
@@ -427,7 +427,7 @@ elif [ "$card" = 1 ]; then
         if [ -f "$out/tiny_chat.gguf" ]; then
             python3 "$here/tools/check_serve.py" "$bin" "$target" "$out/tiny_chat.gguf" > "$out/serve-card.log" 2>&1 &&
                 note PASS "datum serve on the card: $(grep -c '^PASS' "$out/serve-card.log") checks of the OpenAI and Ollama APIs" ||
-                { grep '^FAIL' "$out/serve-card.log"; note FAIL "datum serve on the card (log: $out/serve-card.log)"; }
+                { grep '^FAIL' "$out/serve-card.log" || true; note FAIL "datum serve on the card (log: $out/serve-card.log)"; }
         fi
         if check_card "$out/card-tiny.log"; then
             note PASS "card: synthetic steps match the CPU at every layer and in the logits"
@@ -474,7 +474,7 @@ elif [ "$card" = 1 ]; then
                 [ "$d" = "$want" ] && ! grep -q DIFFER "$out/card-pic.log" || { tail -3 "$out/card-pic.log"; note FAIL "card: picture cells, $run, gave $d"; ok=0; }
             done
             card_bin "$out/runpic-card" "$here/src/runpic.c" "$here/src/df_run.c"
-            "$out/runpic-card" --target "$mod_file" "$tiny" > "$out/card-runpic.log" 2>&1 || { grep '^FAIL' "$out/card-runpic.log"; ok=0; }
+            "$out/runpic-card" --target "$mod_file" "$tiny" > "$out/card-runpic.log" 2>&1 || { grep '^FAIL' "$out/card-runpic.log" || tail -3 "$out/card-runpic.log"; note FAIL "card: pictures in the run layer (log: $out/card-runpic.log)"; ok=0; }
             [ $ok = 1 ] && note PASS "card: picture cells equal the CPU's (steps, layer by layer, MTP, stash, greedy with D 0, 3, 7; the run layer's reuse and stash)"
         fi
         if [ "$card_be" = cuda ]; then

@@ -721,7 +721,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     if (!ptx || fread(ptx, 1, n, f) != n) refuse("read PTX", 0);
     ptx[n] = 0;
     fclose(f);
-    DIAG(df_sha256(ptx, n, ptx_sha));
+    if (ptx_sha) DIAG(df_sha256(ptx, n, ptx_sha));
     open_driver(NULL, 0, name, cap);
     fwd_mod = load_module(ptx);
     free(ptx);
