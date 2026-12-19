@@ -109,6 +109,20 @@ static inline u32 rd32(device const u8 *p) {
     device const ushort *h = reinterpret_cast<device const ushort *>(p);
     return (u32)h[0] | ((u32)h[1] << 16);
 }
+/* A Q8_0 block (34 bytes, at an even address) by nine aligned 32-bit loads: its scale's bits, and its
+   32 codes as words A (bytes 0..15) and B (16..31). The block starts at 4m or 4m + 2; both cases load
+   the same nine words and select, so the lanes of a simdgroup do not split on it. */
+static inline u32 q8_block(device const u8 *blk, thread u32 *A, thread u32 *B) {
+    const ulong off = reinterpret_cast<ulong>(blk) & 2ul;
+    device const u32 *w = reinterpret_cast<device const u32 *>(blk - off);
+    u32 v[9];
+    UNROLL_ALL for (int i = 0; i < 9; i++) v[i] = w[i];
+    UNROLL_ALL for (int c = 0; c < 4; c++) {
+        A[c] = off ? v[1 + c] : (v[c] >> 16) | (v[c + 1] << 16);
+        B[c] = off ? v[5 + c] : (v[c + 4] >> 16) | (v[c + 5] << 16);
+    }
+    return off ? v[0] >> 16 : v[0] & 65535u;
+}
 
 static inline float half_to_f32(u32 h) {
     u32 s = (h >> 15) << 31, e = (h >> 10) & 31, m = h & 1023;
@@ -746,13 +760,9 @@ static inline void run_load(int type, device const u8 *row, int pl, int k, int j
     const int b = k >> 3;
     R->mn = 0; R->dmin = 0.0f;
     if (type == 8) {
-        device const u8 *blk = row + 34 * k;
-        UNROLL_ALL for (int c = 0; c < 4; c++) {
-            R->A[c] = rd32(blk + 2 + 4 * c);
-            R->B[c] = rd32(blk + 18 + 4 * c);
-        }
+        const u32 h = q8_block(row + 34 * k, R->A, R->B);
         R->sa = R->sb = 1;
-        R->dw = half_f(rd16(blk));
+        R->dw = half_f(h);
     } else if (type == 23) {
         const u64 hd = *reinterpret_cast<device const u64 *>(iq4_hd(row, pl, b));
         const u32 h = (u32)hd, sl = (u32)(hd >> 32), sh = h >> 16;
@@ -1018,11 +1028,12 @@ static inline float q8_stripe(device const u8 *row, device const u8 *xq, int s) 
     float scale[N];
     UNROLL_ALL for (int i = 0; i < N; i++) {
         const int k = s + 32 * i;
-        device const u8 *blk = row + 34 * k;
-        wa[i] = uint4(rd32(blk + 2), rd32(blk + 6), rd32(blk + 10), rd32(blk + 14));
-        wb[i] = uint4(rd32(blk + 18), rd32(blk + 22), rd32(blk + 26), rd32(blk + 30));
+        u32 A[4], B[4];
+        const u32 h = q8_block(row + 34 * k, A, B);
+        wa[i] = uint4(A[0], A[1], A[2], A[3]);
+        wb[i] = uint4(B[0], B[1], B[2], B[3]);
         xa[i] = x[2 * k]; xb[i] = x[2 * k + 1];
-        scale[i] = half_f(rd16(blk)) * sx[k];
+        scale[i] = half_f(h) * sx[k];
     }
     float acc = 0.0f;
     UNROLL_ALL for (int i = 0; i < N; i++) {
@@ -1211,13 +1222,14 @@ kernel void k_mv_q8_split(constant u64 &jobs [[buffer(0)]], constant int &njobs 
         device const u8 *blk = CU8(b->w) + (u64)r * (u64)b->rb + 34 * k;
         device const uint4 *x = reinterpret_cast<device const uint4 *>(xq);
         const uint4 xa = x[2 * k], xb = x[2 * k + 1];
-        const uint4 wa = uint4(rd32(blk + 2), rd32(blk + 6), rd32(blk + 10), rd32(blk + 14));
-        const uint4 wb = uint4(rd32(blk + 18), rd32(blk + 22), rd32(blk + 26), rd32(blk + 30));
+        u32 A[4], B[4];
+        const u32 hb = q8_block(blk, A, B);
+        const uint4 wa = uint4(A[0], A[1], A[2], A[3]), wb = uint4(B[0], B[1], B[2], B[3]);
         int a = 0, c = 0;
         a = dp4(wa.x, xa.x, a); a = dp4(wa.y, xa.y, a); a = dp4(wa.z, xa.z, a); a = dp4(wa.w, xa.w, a);
         c = dp4(wb.x, xb.x, 0); c = dp4(wb.y, xb.y, c); c = dp4(wb.z, xb.z, c); c = dp4(wb.w, xb.w, c);
         sd[k] = (float)(a + c);
-        sc[k] = half_f(rd16(blk)) * reinterpret_cast<device const float *>(xq + n)[k];
+        sc[k] = half_f(hb) * reinterpret_cast<device const float *>(xq + n)[k];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (ti >= 32) return;
