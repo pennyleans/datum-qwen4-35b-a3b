@@ -23,6 +23,13 @@ typedef unsigned long long u64;
 #define SLOT_ARGS int per, int nslot, u64 slab
 #define SLOT_OPEN int t = tid(), sb = t / per; if (sb >= nslot) return; t -= sb * per; const u64 so = (u64)sb * slab; (void)so
 #define AT(T, p) ((T)((u64)(p) + so))
+/* The same, warp-interleaved: warp w of the launch serves slot w mod nslot, as that slot's warp
+   w / nslot, so the slots' warps on one row of shared weights run side by side and the rows are
+   read from memory once (L1, L2) for all slots. Only for bodies with no block-wide work. */
+#define SLOT_OPEN_W int t = tid(), sb = (t >> 5) % nslot; t = (t >> 5) / nslot * 32 + (t & 31); if (t >= per) return; const u64 so = (u64)sb * slab; (void)so
+/* The same a block of 32 warps at a time: block k of the launch serves slot k mod nslot, as that slot's
+   block k / nslot, for bodies with block-wide work (`per` a multiple of 1024). */
+#define SLOT_OPEN_B int t = tid(), sb = (t >> 10) % nslot; t = (t >> 10) / nslot * 1024 + (t & 1023); if (t >= per) return; const u64 so = (u64)sb * slab; (void)so
 /* Tensor-core launches (kernels named _m) serve the coded products of a prefill pass, a warp per
    (16 outputs, 32 positions): `per` threads for every 32 positions. AT_I is an address of the pass's
    first slot moved to slot i. */
@@ -147,6 +154,14 @@ DEV float signed_sqrt1(float s, float floor_) {
 
 /* ---- stripe s of the product of one stored row with x: the elements k = s mod 32, ascending ---- */
 DEV u32 ld32(const u8 *p) { return *(const u32 *)p; }     /* blocks start at multiples of 4 bytes */
+/* 16 bytes at a multiple of 16 that no thread writes during the launch, in one read (ld.global.nc.v4):
+   the backend may split a plain vector read into four, each a pass over eight cache lines for a warp */
+#ifdef DF_EMU
+DEV v4u ld16(const u8 *p) { return *(const v4u *)p; }
+#else
+typedef unsigned int u4e __attribute__((ext_vector_type(4)));
+DEV v4u ld16(const u8 *p) { const u4e v = __nvvm_ldg_ui4((const u4e *)p); const v4u r = {v.x, v.y, v.z, v.w}; return r; }
+#endif
 /* binary16 to binary32, the normal numbers in one branch: the same bits half_to_f32 gives. */
 DEV float half_f(u32 h) {
     if (((h >> 10) & 31) - 1u < 30u) return bits_f32(((h & 0x8000u) << 16) | (((h & 0x7FFFu) << 13) + 0x38000000u));
@@ -301,6 +316,10 @@ DEV void pt5_four(u32 w, u32 *e, u32 *o) {
 }
 /* Bytes p .. p + 3 of the words a, b at p mod 4 = s (bytes 0..3 of a, then of b). */
 DEV u32 bytes_at(u32 a, u32 b, int s) { return (u32)(((u64)b << 32 | a) >> (8 * s)); }
+/* Bits 2 o .. 2 o + 63 of the 96 bits top:mid:lo, o at most 4: two funnel shifts, no branch on o. */
+DEV u64 gt_window(u32 lo, u32 mid, u32 top, int o) {
+    return (u64)(u32)(((u64)top << 32 | mid) >> (2 * o)) << 32 | (u32)(((u64)mid << 32 | lo) >> (2 * o));
+}
 /* Edition 3 (L-2b): the 32 trits of run j of a PT5 plane q (52 bytes, five trits a byte, weight i
    in trit i mod 5 of byte i / 5) as base-4 digits t + 1, two bits each, element e at bits 2e. The
    run starts at trit o = 32 j mod 5 of byte 32 j / 5 and reaches at most 7 bytes on: byte 51 is the
@@ -314,22 +333,81 @@ DEV u64 gt_run(const u8 *q, int j) {
     u32 e0, o0, e1, o1;
     pt5_four(bytes_at(w0, w1, s), &e0, &o0);
     pt5_four(bytes_at(w1, w2, s), &e1, &o1);
-    const u64 lo = (u64)(e0 & 1023) | (u64)(o0 & 1023) << 10 | (u64)(e0 >> 16) << 20 | (u64)(o0 >> 16) << 30
-                 | (u64)(e1 & 1023) << 40 | (u64)(o1 & 1023) << 50 | (u64)(e1 >> 16) << 60;
-    const u64 hi = (e1 >> 16) >> 4 | (u64)(o1 >> 16) << 6;
-    return o ? lo >> (2 * o) | hi << (64 - 2 * o) : lo;
+    const u32 lo = (e0 & 1023) | (o0 & 1023) << 10 | (e0 >> 16) << 20 | (o0 >> 16) << 30;
+    const u32 mid = (o0 >> 16) >> 2 | (e1 & 1023) << 8 | (o1 & 1023) << 18 | (e1 >> 16) << 28;
+    const u32 top = (e1 >> 16) >> 4 | (o1 >> 16) << 6;
+    return gt_window(lo, mid, top, o);
+}
+/* The base-4 form of every PT5 byte, by the byte as stored: digit i of u = (byte ^ 0x80) - 7 in base 3 at bits
+   2i, u + q1 + 4 q2 + 16 q3 + 64 q4 with q_i = u / 3^i, what pt5_pair gives a canonical byte (-121 .. +121,
+   df_gt_check); the bytes no canonical plane holds get 0. */
+#define GT_F5(u) ((u) + (u) / 3 + 4 * ((u) / 9) + 16 * ((u) / 27) + 64 * ((u) / 81))
+#define GT_FB(b) ((((b) ^ 0x80) - 7) < 0 || (((b) ^ 0x80) - 7) > 242 ? 0u : (u32)GT_F5(((b) ^ 0x80) - 7))
+#define GT_F4(b) GT_FB(b), GT_FB((b) + 1), GT_FB((b) + 2), GT_FB((b) + 3)
+#define GT_F16(b) GT_F4(b), GT_F4((b) + 4), GT_F4((b) + 8), GT_F4((b) + 12)
+#define GT_F64(b) GT_F16(b), GT_F16((b) + 16), GT_F16((b) + 32), GT_F16((b) + 48)
+#ifdef DF_EMU
+static const u32 gt_f5[256] = {GT_F64(0), GT_F64(64), GT_F64(128), GT_F64(192)};
+/* the emulation reads the table where it lies */
+DEV const u32 *gt_tab(void) { return gt_f5; }
+DEV void gt_tab_fill(void) { }
+#else
+static __attribute__((device)) const u32 gt_f5[256] __attribute__((aligned(16))) = {GT_F64(0), GT_F64(64), GT_F64(128), GT_F64(192)};
+/* A block's copy in shared memory: a warp's 32 reads of it take a few passes, against some 70 integer
+   operations a run of pt5_four's multiplies. */
+DEV u32 *gt_tab(void) { static __attribute__((shared)) u32 t[256] __attribute__((aligned(16))); return t; }
+/* Every thread of the block comes here before any thread reads gt_tab. */
+DEV void gt_tab_fill(void) {
+    const int n = (int)__nvvm_read_ptx_sreg_ntid_x();
+    for (int i = (int)__nvvm_read_ptx_sreg_tid_x(); i < 64; i += n) ((v4u *)gt_tab())[i] = ld16((const u8 *)gt_f5 + 16 * i);
+    __nvvm_barrier_sync(0);
+}
+#endif
+/* gt_run with the base-4 forms from the table: the same 64 bits for a canonical plane. */
+DEV u64 gt_run_t(const u8 *q, int j) {
+    const u32 *tab = gt_tab();
+    const int p0 = 32 * j / 5, o = 32 * j - 5 * p0, s = p0 & 3;
+    const u32 *w = (const u32 *)(q + p0 - s);
+    const u32 w0 = w[0], w1 = w[1], w2 = s ? w[2] : 0;      /* gt_run's guard */
+    const u32 b0 = bytes_at(w0, w1, s), b1 = bytes_at(w1, w2, s);
+    u32 f[8];
+    UNROLL_ALL for (int m = 0; m < 4; m++) { f[m] = tab[b0 >> (8 * m) & 255]; f[m + 4] = tab[b1 >> (8 * m) & 255]; }
+    const u32 lo = f[0] | f[1] << 10 | f[2] << 20 | f[3] << 30, mid = f[3] >> 2 | f[4] << 8 | f[5] << 18 | f[6] << 28;
+    return gt_window(lo, mid, f[6] >> 4 | f[7] << 6, o);
 }
 /* Signed bytes v - k from bytes v >= 0 of at most 8, k = 1 or 4: no borrow crosses a byte. */
 DEV u32 minus_k(u32 x, u32 k) { return ((x | 0x80808080u) - k * 0x01010101u) ^ 0x80808080u; }
-/* The words of run j of a GT1_XS or GT2_XS block: w = t, or 3 t_hi + t_lo; the sub-block scale ls. */
-DEV void gt_words(int type, const u8 *blk, int j, u32 *A, u32 *B) {
-    const u64 lo = gt_run(blk + 12, j), hi = type == 1002 ? gt_run(blk + 64, j) : 0;
-    UNROLL_ALL for (int c = 0; c < 4; c++) {
-        u32 a = spread2((u32)(lo >> (8 * c)) & 255), b = spread2((u32)(lo >> (32 + 8 * c)) & 255);
-        if (type == 1002) {
-            a += 3 * spread2((u32)(hi >> (8 * c)) & 255); b += 3 * spread2((u32)(hi >> (32 + 8 * c)) & 255);
-            A[c] = minus_k(a, 4); B[c] = minus_k(b, 4);
-        } else { A[c] = minus_k(a, 1); B[c] = minus_k(b, 1); }
+/* Bytes of a (0..3) and b (4..7) picked by the nibbles of sel, each below 8 (PTX prmt.b32, default mode). */
+DEV u32 prmt(u32 a, u32 b, u32 sel) {
+#ifdef DF_EMU
+    const u64 data = ((u64)b << 32) | a;
+    u32 out = 0;
+    for (int j = 0; j < 4; j++) out |= (u32)(data >> (8 * ((sel >> (4 * j)) & 7u)) & 255u) << (8 * j);
+    return out;
+#else
+    u32 out;
+    asm("prmt.b32 %0, %1, %2, %3;" : "=r"(out) : "r"(a), "r"(b), "r"(sel));
+    return out;
+#endif
+}
+/* Sixteen 2-bit digits (digit 4c + i at bits 8c + 2i of h) as four words of bytes, word c digits 4c .. 4c + 3:
+   what spread2 gives a byte at a time, here as four masks and a transpose of 4 by 4 bytes. */
+DEV void digits16(u32 h, u32 *w) {
+    const u32 d0 = h & 0x03030303u, d1 = h >> 2 & 0x03030303u, d2 = h >> 4 & 0x03030303u, d3 = h >> 6 & 0x03030303u;
+    const u32 a = prmt(d0, d1, 0x5140u), b = prmt(d0, d1, 0x7362u), c = prmt(d2, d3, 0x5140u), d = prmt(d2, d3, 0x7362u);
+    w[0] = prmt(a, c, 0x5410u); w[1] = prmt(a, c, 0x7632u); w[2] = prmt(b, d, 0x5410u); w[3] = prmt(b, d, 0x7632u);
+}
+/* The words of run j of a GT1_XS or GT2_XS block as digits: t + 1 (GT1_XS, 0..2) or 3 t_hi + t_lo + 4
+   (GT2_XS, 0..8), the weights plus 1 or 4; run_term takes 1 or 4 times the run's sum of codes (L-5) off
+   the integer. */
+DEV void gt_digits(int type, const u8 *blk, int j, u32 *A, u32 *B, int tab) {
+    const u64 lo = tab ? gt_run_t(blk + 12, j) : gt_run(blk + 12, j);
+    digits16((u32)lo, A); digits16((u32)(lo >> 32), B);
+    if (type == 1002) {
+        const u64 hi = tab ? gt_run_t(blk + 64, j) : gt_run(blk + 64, j);
+        u32 ha[4], hb[4];
+        digits16((u32)hi, ha); digits16((u32)(hi >> 32), hb);
+        UNROLL_ALL for (int c = 0; c < 4; c++) { A[c] += 3 * ha[c]; B[c] += 3 * hb[c]; }
     }
 }
 /* For the tensor-core words: plane bytes p and p + 1 (A) and q and q + 1 (B) of a PT5 plane, a byte each.
@@ -347,12 +425,11 @@ DEV void gt_four(u32 w, int oa, int ob, u32 *a, u32 *b) {
 typedef float w_t;
 #define W_HALF(h) half_f(h)
 typedef struct { u32 A[4], B[4]; int sa, sb, mn; w_t dw, dmin; } run_t;
-DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j, run_t *R) {
+DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j, run_t *R, int tab = 0) {
     const int b = k >> 3;
     R->mn = 0; R->dmin = 0;
     if (type == 8) {
-        const v4u *wv = (const v4u *)(row + 32 * k);
-        const v4u wa = wv[0], wb = wv[1];
+        const v4u wa = ld16(row + 32 * k), wb = ld16(row + 32 * k + 16);
         UNROLL_ALL for (int c = 0; c < 4; c++) { R->A[c] = wa[c]; R->B[c] = wb[c]; }
         R->sa = R->sb = 1; R->dw = ((const w_t *)ws)[k];
     } else if (type == 23) {
@@ -368,9 +445,9 @@ DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j
         R->dw = W_HALF(h & 65535);
     } else if (type == 12 || type == 13) {
         const u8 *blk = row + (type == 13 ? 176 : 144) * b;
-        const v4u hd = *(const v4u *)blk;               /* blocks start at multiples of 16 bytes */
+        const v4u hd = ld16(blk);               /* blocks start at multiples of 16 bytes */
         const u32 h = hd[0], pa = hd[1], pb = hd[2], pc = hd[3];
-        const v4u cw = *(const v4u *)(blk + 16 + 16 * j);
+        const v4u cw = ld16(blk + 16 + 16 * j);
         const u32 hb = type == 13 ? ld32(blk + 144 + 4 * j) : 0;
         UNROLL_ALL for (int c = 0; c < 4; c++) {
             const u32 w = cw[c];
@@ -382,12 +459,12 @@ DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j
         R->dw = W_HALF(h & 65535); R->dmin = W_HALF(h >> 16);
     } else if (type == 1001 || type == 1002) {          /* edition 3: s = ls * sum(w * q), the same integer as df_int_block */
         const u8 *blk = row + (type == 1002 ? 116 : 64) * b;
-        gt_words(type, blk, j, R->A, R->B);
+        gt_digits(type, blk, j, R->A, R->B, tab);
         R->sa = R->sb = (int)(i8)blk[4 + j];
-        R->dw = W_HALF(rd16(blk));
+        R->dw = W_HALF(ld32(blk) & 65535);
     } else {                                            /* 14 */
         const u8 *blk = row + 224 * b;                  /* blocks start at multiples of 16 bytes */
-        const v4u cw = *(const v4u *)(blk + 16 * j);
+        const v4u cw = ld16(blk + 16 * j);
         const u64 hw = *(const u64 *)(blk + 128 + 8 * j);
         const u32 scw = ld32(blk + 192 + 4 * (j >> 1)) >> (16 * (j & 1));
         UNROLL_ALL for (int c = 0; c < 4; c++) {
@@ -401,25 +478,34 @@ DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j
 }
 /* Term k of the row against the codes xq of one input vector, folded into acc. */
 DEV float run_term(int type, const run_t *R, const u8 *xq, int n, int k, float acc) {
-    const v4u *qv = (const v4u *)(xq + 32 * k);
-    const v4u qa = qv[0], qb = qv[1];
+    const v4u qa = ld16(xq + 32 * k), qb = ld16(xq + 32 * k + 16);
     const float fx = ((const float *)(xq + n))[k];
     int ta = 0, tb = 0;
     UNROLL_ALL for (int c = 0; c < 4; c++) { ta = dp4(R->A[c], qa[c], ta); tb = dp4(R->B[c], qb[c], tb); }
+    /* GT digits (gt_digits): sa = sb, so sa ta + sb tb is sa (ta + tb), and the weights' sum is the digits'
+       less 1 or 4 times the sum of the codes */
+    if (type == 1001 || type == 1002) { ta += tb - (type == 1002 ? 4 : 1) * ((const int *)(xq + n + 4 * (n / 32)))[k]; tb = 0; }
     acc = FMA((float)(R->sa * ta + R->sb * tb), R->dw * fx, acc);
     if (type == 12 || type == 13) acc = FMA(-(float)(R->mn * ((const int *)(xq + n + 4 * (n / 32)))[k]), R->dmin * fx, acc);
     return acc;
 }
 /* Stripe s of a coded row against the codes xq of one input vector. */
-DEV float lane_int(int type, const u8 *row, const float *ws, int pl, const u8 *xq, int n, int s) {
+DEV float lane_runs(int type, const u8 *row, const float *ws, int pl, const u8 *xq, int n, int s, int tab) {
     const int nt = n / 32, j = s & 7;                      /* a lane's runs all have the same place j in their 256 block */
     float acc = 0.0f;
     for (int k = s; k < nt; k += 32) {
         run_t R;
-        run_load(type, row, ws, pl, k, j, &R);
+        run_load(type, row, ws, pl, k, j, &R, tab);
         acc = run_term(type, &R, xq, n, k, acc);
     }
     return acc;
+}
+/* GT1_XS and GT2_XS each get a loop of their own: a kernel of the family 1001 takes both (TYPE_OF), and
+   one loop for both tests the type in every run. */
+DEV float lane_int(int type, const u8 *row, const float *ws, int pl, const u8 *xq, int n, int s, int tab = 0) {
+    if (type == 1001) return lane_runs(1001, row, ws, pl, xq, n, s, tab);
+    if (type == 1002) return lane_runs(1002, row, ws, pl, xq, n, s, tab);
+    return lane_runs(type, row, ws, pl, xq, n, s, 0);
 }
 
 /* The codes of the inputs of a stage (L-5), warp per run of 32 elements, lane e its element e. A job
@@ -472,6 +558,29 @@ DEV void block_code(float v, u8 *xq, int n, int i, int s) {
     BSYNC();
     if ((i & 31) == 0 && i < n) act32_run(sb[s], xq, n, i >> 5, s);
 }
+#ifdef DF_EMU
+DEV int count_up(int *c) { return (*c)++; }         /* the emulation runs one warp at a time */
+DEV void fence_gpu(void) { }
+DEV float ld_l2(const float *p) { return *p; }
+#else
+DEV int count_up(int *c) { return __nvvm_atom_add_gen_i(c, 1); }
+DEV void fence_gpu(void) { __nvvm_membar_gl(); }
+/* from L2, past the SM's own cache, which another SM's store does not reach (a move of bits, no arithmetic) */
+DEV float ld_l2(const float *p) { u32 v; asm volatile("ld.global.cg.u32 %0, [%1];" : "=r"(v) : "l"(p)); return bits_f32(v); }
+#endif
+/* The same codes from a launch in blocks of any size, warp i of the launch on element i (stored in y, the
+   vector's first job's outputs): each warp counts itself into cnt[i / 32] once its element is stored, and
+   the warp that counts a run's 32nd reads the run's elements back and writes its codes, then sets the count
+   to 0 for the next launch. The elements are the stored values, so the codes are block_code's. */
+DEV void last_code(const float *y, u8 *xq, int n, int *cnt, int i, int s) {
+    if (i >= n) return;
+    int last = 0;
+    if (s == 0) { fence_gpu(); last = count_up(cnt + (i >> 5)) == 31; }
+    if (wget(last ? 1.0f : 0.0f, s, 0) == 0.0f) return;
+    fence_gpu();
+    act32_run(ld_l2(y + 32 * (i >> 5) + s), xq, n, i >> 5, s);
+    if (s == 0) cnt[i >> 5] = 0;
+}
 DEV void act32_body(int t, const df_job *jobs, int njobs, const u8 *qa, u8 *pz, int sl, u64 offset = 0) {
     int w = t >> 5, s = t & 31, j = 0;
     while (j < njobs && (jobs[j].q0 < 0 || w >= jobs[j].q0 + jobs[j].n_in / 32)) j++;
@@ -510,7 +619,7 @@ DEV void fwht64_pair(float *p0, float *p1, int s) {
     *p0 = (v0 + v1) * 0.125f;
     *p1 = (v0 - v1) * 0.125f;
 }
-/* q (a step; 0: none): the codes of y as well, runs 2w and 2w + 1 from the values the lanes hold,
+/* q (0: none): the codes of y as well, runs 2w and 2w + 1 from the values the lanes hold,
    which are the values k_act32 would read back, so the next stage needs no launch for them. */
 DEV void fwht64_body(int t, const float *x, float *y, int n, u8 *q) {
     const int w = t >> 5, s = t & 31;
@@ -524,7 +633,7 @@ DEV void fwht64_body(int t, const float *x, float *y, int n, u8 *q) {
     if (q) { act32_run(v0, q, n, 2 * w, s); act32_run(v1, q, n, 2 * w + 1, s); }
 }
 KERNEL k_fwht64(const float *x, float *y, int n, u8 *q) { fwht64_body(tid(), x, y, n, q); }
-KERNEL k_fwht64_b(const float *x, float *y, int n, u8 *q, SLOT_ARGS) { SLOT_OPEN; (void)q; fwht64_body(t, AT(const float *, x), AT(float *, y), n, 0); }
+KERNEL k_fwht64_b(const float *x, float *y, int n, u8 *q, SLOT_ARGS) { SLOT_OPEN; fwht64_body(t, AT(const float *, x), AT(float *, y), n, q ? AT(u8 *, q) : 0); }
 /* A step's codes of a stage's inputs (as k_act32), a warp per 64 elements, the inputs of jobs below
    nrot first turned in place as k_fwht64 turns them: the down products' codes and L-5b's turn of
    the picked experts' gated vectors in one launch. Every input that has codes here holds a multiple
@@ -584,16 +693,17 @@ DEV float q8_stripe(const u8 *row, const float *sc, const u8 *xq, int s) {
     return acc;
 }
 #endif
-DEV float row_lane(const df_job *b, dptr w, dptr ws, u64 row, int deep, int ty, int s) {
+DEV float row_lane(const df_job *b, dptr w, dptr ws, u64 row, int deep, int ty, int s, int tab = 0) {
     const u8 *r = (const u8 *)w + row * (u64)b->rb;
 #ifdef DF_PACKED
     if (ty == 8 && deep && b->n_in == 8192)
         return q8_stripe(r, scale_row(b, ws, row), (const u8 *)b->xq, s);
 #endif
-    if (CODED(ty)) return lane_int(ty, r, scale_row(b, ws, row), (int)b->pl, (const u8 *)b->xq, b->n_in, s);
+    if (CODED(ty)) return lane_int(ty, r, scale_row(b, ws, row), (int)b->pl, (const u8 *)b->xq, b->n_in, s, tab);
     return lane_dot(ty, r, CF(b->x), b->n_in, s, deep);
 }
 #define ROW_DOT(b, w, ws, row, deep, TY) wsum(row_lane(b, w, ws, row, deep, TY, s), s)
+#define ROW_DOT_T(b, w, ws, row, deep, TY, tab) wsum(row_lane(b, w, ws, row, deep, TY, s, tab), s)
 /* Coded rows of at most 16 runs leave lanes idle in ROW_DOT, so a warp takes 32 / L of them side by
    side (L = 8 lanes a row of at most 8 runs, else 16): lane s is on run s & (L - 1) of row s / L.
    grp_sum is the L-4 tree of every row at once: a level that reaches past the row's lanes adds the
@@ -619,6 +729,21 @@ DEV float grp_sum(float v, int L, int s) {
     return v;
 }
 #endif
+/* Run k of coded row `row` of job b, the whole of stripe k when the row has at most 32 runs: what
+   row_lane gives (lane_runs folds the one run into +0), without the loop or a scale row for the
+   types that keep their scales in the blocks. */
+DEV float lane_one_t(int type, const df_job *b, u64 row, int k, int tab) {
+    const int n = b->n_in;
+    if (k >= n / 32) return 0.0f;
+    run_t R;
+    run_load(type, (const u8 *)b->w + row * (u64)b->rb, type == 8 ? scale_row(b, b->ws, row) : (const float *)0, (int)b->pl, k, k & 7, &R, tab);
+    return run_term(type, &R, (const u8 *)b->xq, n, k, 0.0f);
+}
+DEV float lane_one(const df_job *b, u64 row, int ty, int k, int tab) {
+    if (ty == 1001) return lane_one_t(1001, b, row, k, tab);
+    if (ty == 1002) return lane_one_t(1002, b, row, k, tab);
+    return lane_one_t(ty, b, row, k, 0);
+}
 /* Output r of a job at position p of the caches: the job's closing function, then the store. */
 DEV float mv_put(const df_job *b, int r, int p, float v) {
     if (b->post == DF_POST_SCALE) v = v * b->c;
@@ -643,28 +768,118 @@ DEV float mv_row(int t, const df_job *jobs, int njobs, const int *pp, int deep, 
     u64 row = (u64)r;
     if (b->pick) row += (u64)((const int *)b->pick)[b->pick_i] * (u64)b->pick_rows;
     float v;
-#define MV_DOT(TY) do { v = ROW_DOT(b, b->w, b->ws, row, deep, TY); \
-                        if (b->post == DF_POST_SWIGLU) v = silu1(v) * ROW_DOT(b, b->w2, b->ws2, row, deep, TY); } while (0)
+    /* tab: the GT kernels (family 1001) decode the planes' bytes from the block's table (gt_tab_fill) */
+    const int tab = T == 1001;
+#define MV_DOT(TY) do { v = ROW_DOT_T(b, b->w, b->ws, row, deep, TY, tab); \
+                        if (b->post == DF_POST_SWIGLU) v = silu1(v) * ROW_DOT_T(b, b->w2, b->ws2, row, deep, TY, tab); } while (0)
     /* a kernel of one family also takes rows held as binary32 (type 0): the small products of a
        stage ride in the launch of its large one */
     if (!deep && T >= 0 && b->type == 0) MV_DOT(0); else MV_DOT(TYPE_OF(b, T));
     return s == 0 ? mv_put(b, r, p, v) : v;
 }
-/* xq (a few-row launch of a step, in blocks of 32 warps): the codes of the first job's n outputs,
-   written here too; every thread of the launch passes the one barrier. */
-DEV void mv_body(int t, const df_job *jobs, int njobs, const int *pp, int deep, int T, u8 *xq, int n) {
-    const float v = mv_row(t, jobs, njobs, pp, deep, T);
-    if (xq) block_code(v, xq, n, t >> 5, t & 31);
+/* xq (a few-row launch of a step or of a pass of at most DF_DW positions): the codes of the first job's
+   n outputs, written here too by the last warp of each run (last_code, counts in cnt, a slot's after
+   another's). */
+DEV void mv_body(int t, const df_job *jobs, int njobs, const int *pp, int deep, int T, u8 *xq, int n, int *cnt = 0) {
+    (void)mv_row(t, jobs, njobs, pp, deep, T);
+    if (xq) last_code(CF(jobs[0].y), xq, n, cnt, t >> 5, t & 31);
 }
 #define K_MV(name, deep, T) \
     KERNEL name(const df_job *jobs, int njobs, const int *pp) { mv_body(tid(), jobs, njobs, pp, deep, T, 0, 0); } \
-    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { SLOT_OPEN; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), deep, T, 0, 0); }
-K_MV(k_mv, 0, -1) K_MV(k_mv_q8, 0, 8) K_MV(k_mv_qk, 0, 12) K_MV(k_mv_q6, 0, 14) K_MV(k_mv_iq4, 0, 23) K_MV(k_mv_gt, 0, 1001)
+    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { SLOT_OPEN_W; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), deep, T, 0, 0); }
+K_MV(k_mv, 0, -1) K_MV(k_mv_q8, 0, 8) K_MV(k_mv_qk, 0, 12) K_MV(k_mv_q6, 0, 14) K_MV(k_mv_iq4, 0, 23)
+/* GT1_XS and GT2_XS rows: the block fills its table first, before any thread can leave */
+KERNEL k_mv_gt(const df_job *jobs, int njobs, const int *pp) { gt_tab_fill(); mv_body(tid(), jobs, njobs, pp, 0, 1001, 0, 0); }
+KERNEL k_mv_gt_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { gt_tab_fill(); SLOT_OPEN_W; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 0, 1001, 0, 0); }
 /* The same with 64 terms read ahead in the F32, BF16 and Q8_0 folds: for few long rows. */
 #define K_MVD(name, T) \
-    KERNEL name(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n) { mv_body(tid(), jobs, njobs, pp, 1, T, xq, n); } \
-    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, SLOT_ARGS) { SLOT_OPEN; (void)xq; (void)n; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 1, T, 0, 0); }
+    KERNEL name(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, int *cnt) { mv_body(tid(), jobs, njobs, pp, 1, T, xq, n, cnt); } \
+    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, int *cnt, SLOT_ARGS) { \
+        SLOT_OPEN_W; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 1, T, xq ? AT(u8 *, xq) : 0, n, cnt + sb * ((n + 31) >> 5)); }
 K_MVD(k_mv_deep, -1) K_MVD(k_mv_q8_deep, 8)
+/* A short pass (at most DF_TS positions) over rows with no pick: warp r on row r for every position
+   of the launch, `per` = 32 threads a row. A lane decodes each of its runs once and folds it into
+   every position's sum, each in the order lane_int folds it, so a position's bytes are the step's.
+   The jobs, codes, outputs and step integers of position i are those of the first moved by i * slab
+   (AT_I); the weights are shared. Rows held as binary32 or BF16 take each position's ROW_DOT in turn. */
+#define DF_TS 8
+#ifdef DF_EMU
+#define XSHFL(v, d) wget(v, s, s ^ (d))
+#else
+#define XSHFL(v, d) SHFL(v, d)
+#endif
+/* The L-4 sums of NS (4 or DF_TS) values each lane holds, value i of every lane making sum i, in one
+   tree: at distance 16 each pair splits the values, the lower lane keeping the first half and adding
+   its partner's of it, the upper lane the second half; the same at 8 (and 4 for 8 values) on what is
+   left; then wsum's last distances. Each sum is wsum's: the same pairs meet at each distance, and an
+   add gives the same bits whichever side a term is on. Lane s returns sum tpos(s). */
+template <int NS> DEV int tpos(int s) { return NS == 8 ? (s >> 2) & 7 : (s >> 3) & 3; }
+template <int NS> DEV float tsum(float *v, int s) {
+    UNROLL_ALL for (int h = NS / 2, d = 16; h; h >>= 1, d >>= 1) {
+        const int hi = s & d;
+        UNROLL_ALL for (int j = 0; j < h; j++) {
+            const float z = XSHFL(hi ? v[j] : v[j + h], d);
+            v[j] = hi ? z + v[j + h] : v[j] + z;
+        }
+    }
+    float x = v[0];
+    UNROLL_ALL for (int d = 16 / NS; d; d >>= 1) x = x + XSHFL(x, d);
+    return x;
+}
+template <int NS>
+DEV void lane_int_t(int type, const u8 *row, const float *ws, int pl, const u8 *const *xq, int n, int s, int nslot, float *acc) {
+    const int nt = n / 32, j = s & 7;
+    UNROLL_ALL for (int i = 0; i < NS; i++) acc[i] = 0.0f;
+    for (int k = s; k < nt; k += 32) {
+        run_t R;
+        run_load(type, row, ws, pl, k, j, &R);
+        UNROLL_ALL for (int i = 0; i < NS; i++) if (i < nslot) acc[i] = run_term(type, &R, xq[i], n, k, acc[i]);
+    }
+}
+/* Row `row` of job b (slot 0's table) at every position: lane s returns ROW_DOT of position tpos(s),
+   with the SWIGLU product when the job has it. */
+template <int NS>
+DEV float row_dot_t(const df_job *b, u64 row, int ty, int s, int nslot, u64 slab) {
+    if (CODED(ty)) {
+        const u8 *xq[NS];
+        float acc[NS];
+        UNROLL_ALL for (int i = 0; i < NS; i++) xq[i] = i < nslot ? (const u8 *)AT_I(const df_job *, b, i)->xq : (const u8 *)0;
+        lane_int_t<NS>(ty, (const u8 *)b->w + row * (u64)b->rb, scale_row(b, b->ws, row), (int)b->pl, xq, b->n_in, s, nslot, acc);
+        float v = tsum<NS>(acc, s);
+        if (b->post == DF_POST_SWIGLU) {
+            lane_int_t<NS>(ty, (const u8 *)b->w2 + row * (u64)b->rb, scale_row(b, b->ws2, row), (int)b->pl, xq, b->n_in, s, nslot, acc);
+            v = silu1(v) * tsum<NS>(acc, s);
+        }
+        return v;
+    }
+    const int p = tpos<NS>(s);
+    float v = 0.0f;
+    UNROLL_ALL for (int i = 0; i < NS; i++) if (i < nslot) {
+        const df_job *bi = AT_I(const df_job *, b, i);
+        float x = ROW_DOT(bi, bi->w, bi->ws, row, 0, ty);
+        if (bi->post == DF_POST_SWIGLU) x = silu1(x) * ROW_DOT(bi, bi->w2, bi->ws2, row, 0, ty);
+        if (i == p) v = x;
+    }
+    return v;
+}
+/* The first lane of position p's group stores it. */
+template <int NS> DEV int tput(int s, int nslot) { return !(s & (32 / NS - 1)) && tpos<NS>(s) < nslot; }
+template <int NS>
+DEV void mv_t_body(int t, const df_job *jobs, int njobs, const int *pp, int T, int nslot, u64 slab) {
+    int r = t >> 5, s = t & 31, j = 0;
+    while (j < njobs && r >= jobs[j].row0 + jobs[j].n_out) j++;
+    if (j == njobs) return;
+    const df_job *b = jobs + j;
+    r -= b->row0;
+    const float v = row_dot_t<NS>(b, (u64)r, T >= 0 && b->type == 0 ? 0 : TYPE_OF(b, T), s, nslot, slab);
+    const int p = tpos<NS>(s);
+    if (tput<NS>(s, nslot)) mv_put(AT_I(const df_job *, b, p), r, *AT_I(const int *, pp, p), v);
+}
+/* name_t takes passes of up to DF_TS positions, name_t4 of up to 4 (fewer registers) */
+#define K_MVT(name, T) \
+    KERNEL name##_t(const df_job *jobs, int njobs, const int *pp, int nslot, u64 slab) { mv_t_body<DF_TS>(tid(), jobs, njobs, pp, T, nslot, slab); } \
+    KERNEL name##_t4(const df_job *jobs, int njobs, const int *pp, int nslot, u64 slab) { mv_t_body<4>(tid(), jobs, njobs, pp, T, nslot, slab); }
+K_MVT(k_mv, -1) K_MVT(k_mv_q8, 8) K_MVT(k_mv_qk, 12) K_MVT(k_mv_q6, 14) K_MVT(k_mv_iq4, 23)
 
 /* The jobs of a pass whose rows are held as binary32 or BF16 (no pick): warp per (DF_FR rows, DF_FP
    positions), lane = stripe. A term costs the warp DF_FR + DF_FP reads for its 32 products; sum
@@ -784,8 +999,8 @@ KERNEL k_mvf_b(const df_job *jobs, int njobs, const int *pp, PASS_ARGS) {
 /* xn = rms_norm(residual) * wn. W warps per stream: each computes the stream's sum of
    squares (lane s holds stripe s) and writes one in W of the outputs, so no lane has a
    long run of writes behind the reduction. A warp's lanes hold a run of 32 outputs at a time, so
-   with xq (the codes of xn as a vector of n elements; a step, E a multiple of 32) it writes the
-   run's codes as well and the step has no launch of k_act32 for them (W = E / 32 then: a run a
+   with xq (the codes of xn as a vector of n elements; E a multiple of 32) it writes the run's codes
+   as well and the step or pass has no launch of k_act32 for them (W = E / 32 then: a run a
    warp, since a run's coding is three reductions one after the other). */
 DEV void rms_body(int t, const df_dev *g, const float *wn, u8 *xq, int n, int W) {
     int w = t >> 5, s = t & 31, E = g->E, st = w / W, part = w % W;
@@ -793,7 +1008,7 @@ DEV void rms_body(int t, const df_dev *g, const float *wn, u8 *xq, int n, int W)
     const float *r = CF(g->res) + st * E + s;
     float acc = 0.0f;
     int m = (E - s + 31) / 32;
-    FOLD8(acc, m, r[32 * k], r[32 * k]);
+    FOLD64(acc, m, r[32 * k], r[32 * k]);       /* few warps: a stream's 64 reads a lane in flight at once (E = 2048) */
     float rr = 1.0f / SQRT(wsum(acc, s) / (float)E + g->eps);
     float *xn = MF(g->xn) + st * E + s;
     wn += st * E + s;
@@ -804,7 +1019,7 @@ DEV void rms_body(int t, const df_dev *g, const float *wn, u8 *xq, int n, int W)
     }
 }
 KERNEL k_rms(const df_dev *g, const float *wn, u8 *xq, int n, int W) { rms_body(tid(), g, wn, xq, n, W); }
-KERNEL k_rms_b(const df_dev *g, const float *wn, u8 *xq, int n, int W, SLOT_ARGS) { SLOT_OPEN; (void)xq; (void)n; rms_body(t, AT(const df_dev *, g), wn, 0, 0, W); }
+KERNEL k_rms_b(const df_dev *g, const float *wn, u8 *xq, int n, int W, SLOT_ARGS) { SLOT_OPEN; rms_body(t, AT(const df_dev *, g), wn, xq ? AT(u8 *, xq) : 0, n, W); }
 
 /* A block's output element v joins the residual streams: residual[st][i] += v * 2 sigmoid(inject[st]).
    The weights are in injw (k_up_mix writes them). Lane 0 of the element's warp does it. */
@@ -843,14 +1058,17 @@ DEV void up_mix_body(int t, const df_dev *g, const df_job *b, int T, u8 *xq) {
         MF(g->cur)[i] = v;
         if (i < g->hc) MF(g->injw)[i] = sigmoid1(CF(g->inj)[i]) * 2.0f;     /* the weights res_add uses after this block */
     }
-    if (xq) block_code(v, xq, E, i, s);     /* a step in blocks of 32 warps, E a multiple of 32: the codes of the mixed vector too */
+    if (xq) block_code(v, xq, E, i, s);     /* in blocks of 32 warps, E a multiple of 32: the codes of the mixed vector too */
 }
 #define K_GJ(name, body, ...) \
     KERNEL name(const df_dev *g, const df_job *b) { body(tid(), g, b, __VA_ARGS__); } \
-    KERNEL name##_b(const df_dev *g, const df_job *b, SLOT_ARGS) { SLOT_OPEN; body(t, AT(const df_dev *, g), AT(const df_job *, b), __VA_ARGS__); }
+    KERNEL name##_b(const df_dev *g, const df_job *b, SLOT_ARGS) { SLOT_OPEN_W; body(t, AT(const df_dev *, g), AT(const df_job *, b), __VA_ARGS__); }
 #define K_UP(name, T) \
     KERNEL name(const df_dev *g, const df_job *b, u8 *xq) { up_mix_body(tid(), g, b, T, xq); } \
-    KERNEL name##_b(const df_dev *g, const df_job *b, u8 *xq, SLOT_ARGS) { SLOT_OPEN; (void)xq; up_mix_body(t, AT(const df_dev *, g), AT(const df_job *, b), T, 0); }
+    KERNEL name##_b(const df_dev *g, const df_job *b, u8 *xq, SLOT_ARGS) { \
+        if (xq) { SLOT_OPEN_B; up_mix_body(t, AT(const df_dev *, g), AT(const df_job *, b), T, AT(u8 *, xq)); } \
+        else { SLOT_OPEN_W; up_mix_body(t, AT(const df_dev *, g), AT(const df_job *, b), T, 0); } \
+    }
 K_UP(k_up_mix, -1) K_UP(k_up_mix_q6, 14)
 
 /* An attention block's output product, warp per element i, straight into the residual streams. */
@@ -861,6 +1079,18 @@ DEV void out_res_body(int t, const df_dev *g, const df_job *b, int T) {
     if (s == 0) res_add(g, i, v);
 }
 K_GJ(k_out_res, out_res_body, -1) K_GJ(k_out_res_q8, out_res_body, 8)
+/* The same for a short pass (mv_t_body): element e at every position, each into its own streams. */
+template <int NS>
+DEV void out_res_t_body(int t, const df_dev *g, const df_job *b, int T, int nslot, u64 slab) {
+    int e = t >> 5, s = t & 31;
+    if (e >= g->E) return;
+    const float v = row_dot_t<NS>(b, (u64)e, TYPE_OF(b, T), s, nslot, slab);
+    if (tput<NS>(s, nslot)) res_add(AT_I(const df_dev *, g, tpos<NS>(s)), e, v);
+}
+KERNEL k_out_res_t(const df_dev *g, const df_job *b, int nslot, u64 slab) { out_res_t_body<DF_TS>(tid(), g, b, -1, nslot, slab); }
+KERNEL k_out_res_q8_t(const df_dev *g, const df_job *b, int nslot, u64 slab) { out_res_t_body<DF_TS>(tid(), g, b, 8, nslot, slab); }
+KERNEL k_out_res_t4(const df_dev *g, const df_job *b, int nslot, u64 slab) { out_res_t_body<4>(tid(), g, b, -1, nslot, slab); }
+KERNEL k_out_res_q8_t4(const df_dev *g, const df_job *b, int nslot, u64 slab) { out_res_t_body<4>(tid(), g, b, 8, nslot, slab); }
 
 DEV void finite_body(int i, const df_dev *g) {
     if (i >= g->hc * g->E) return;
@@ -1136,9 +1366,37 @@ KERNEL k_gdn_ab_b(const df_dev *g, const df_dlayer *l, int nslot, u64 slab, u64 
         if (j0 + r < S && s + 32 * q < S) st[(u64)(j0 + r) * S + s + 32 * q] = rv[r][q];
 }
 
+/* The same for the positions of a short pass (at most DF_GW; an MTP verify pass), in order, in one
+   launch (g is its first): k_gdn_ab's warp per state row and its arithmetic for each position, the
+   row held in registers from one position to the next and the next position's inputs read ahead;
+   with sd, the snapshots after every position but the last. In a short pass k_gdn_ab_b's fewer warps
+   each wait on DF_GR rows times the positions. */
+KERNEL k_gdn_ab_w(const df_dev *g, const df_dlayer *l, int nslot, u64 slab, u64 sd, u64 ss) {
+    const int t = tid(), w = t >> 5, s = t & 31, S = g->S, h = w / S, js = w % S;
+    if (h >= g->nvh) return;
+    const int kd = S * g->nk, ko = (h % g->nk) * S;
+    float *row = MF(l->st) + ((u64)h * S + js) * S, r[DF_GQ], kn[DF_GQ], qn[DF_GQ], vn, en, bn;
+    UNROLL_ALL for (int q = 0; q < DF_GQ; q++) { kn[q] = qn[q] = 0.0f; r[q] = s + 32 * q < S ? row[s + 32 * q] : 0.0f; }
+    GDN_IN(kn, qn, vn, en, bn, 0);
+    LOOP1 for (int b = 0; b < nslot; b++) {
+        float kq[DF_GQ], qv[DF_GQ], d[DF_GQ], acc = 0.0f;
+        const float vj = vn, eg = en, be = bn;
+        UNROLL_ALL for (int q = 0; q < DF_GQ; q++) { kq[q] = kn[q]; qv[q] = qn[q]; }
+        if (b + 1 < nslot) GDN_IN(kn, qn, vn, en, bn, b + 1);
+        UNROLL_ALL for (int q = 0; q < DF_GQ; q++) if (s + 32 * q < S) { d[q] = r[q] * eg; acc = FMA(d[q], kq[q], acc); }
+        const float dj = (vj - wsum(acc, s)) * be;
+        acc = 0.0f;
+        UNROLL_ALL for (int q = 0; q < DF_GQ; q++) if (s + 32 * q < S) { r[q] = FMA(kq[q], dj, d[q]); acc = FMA(r[q], qv[q], acc); }
+        const float o = wsum(acc, s);
+        if (s == 0) MF(g->b + (u64)b * slab)[h * S + js] = o * g->isn;
+        if (sd && b + 1 < nslot) UNROLL_ALL for (int q = 0; q < DF_GQ; q++) if (s + 32 * q < S) SNAP(float *, row, b)[s + 32 * q] = r[q];
+    }
+    UNROLL_ALL for (int q = 0; q < DF_GQ; q++) if (s + 32 * q < S) row[s + 32 * q] = r[q];
+}
+
 #ifdef DF_PACKED
-/* A coded step uses one warp per run. Each of those warps computes
-   the same norm of the head. A pass uses one warp per head. */
+/* A coded step or pass uses one warp per run. Each of those warps computes
+   the same norm of the head. Without codes, one warp per head. */
 DEV void gdn_norm_body(int t, const df_dev *g, const df_dlayer *l, u8 *xq) {
     const int w = t >> 5, s = t & 31, S = g->S, h = xq ? 32 * w / S : w;
     if (h >= g->nvh) return;
@@ -1160,8 +1418,7 @@ DEV void gdn_norm_body(int t, const df_dev *g, const df_dlayer *l, u8 *xq) {
 KERNEL k_gdn_norm_code(const df_dev *g, const df_dlayer *l, u8 *xq) { gdn_norm_body(tid(), g, l, xq); }
 KERNEL k_gdn_norm_code_b(const df_dev *g, const df_dlayer *l, u8 *xq, SLOT_ARGS) {
     SLOT_OPEN;
-    (void)xq;
-    gdn_norm_body(t, AT(const df_dev *, g), l, 0);
+    gdn_norm_body(t, AT(const df_dev *, g), l, xq ? AT(u8 *, xq) : 0);
 }
 #else
 /* Warp per value head: out = rms_norm(out) * ssm_norm * sigmoid(z). */
@@ -1179,8 +1436,40 @@ K_GL(k_gdn_norm, gdn_norm_body)
 #endif
 
 /* ---- softmax, warp per vector: max, pinned exp, L-4 sum, divide ---- */
+/* Vector w of nvec, a block of DF_SMW warps (t: the thread's place among the launch's vectors). The
+   softmax of one warp: lane s adds exp1(x[k] - m) for k = s, s + 32, .. in order, then the L-4 tree,
+   and y[k] = exp1(x[k] - m) / sum, m the largest value (its share of each thread, then the warps').
+   The exponentials are taken side by side by every warp into the block's shared memory (into y
+   past its 32 KiB), then warp 0 adds them in that order and every warp divides its share. Same
+   bytes as one warp: max is exact, and the sign of a zero m does not reach exp1. */
 DEV void softmax_body(int t, const float *x, float *y, const int *np, int nvec, int stride) {
-    int w = t >> 5, s = t & 31, n = *np;
+    const int w = t / (32 * DF_SMW), q = (t >> 5) % DF_SMW, s = t & 31, n = *np;
+    if (w >= nvec) return;      /* whole blocks: a block is one vector */
+    x += (u64)w * stride; y += (u64)w * stride;
+    float *sb = SM_BLOCK(), *e = n <= 1024 * DF_SMW ? SM_WARP() - 1024 * q : y;
+    float m = bits_f32(0xFF800000u);
+    for (int k = 32 * q + s; k < n; k += 32 * DF_SMW) if (x[k] > m) m = x[k];
+    m = wmax(m, s);
+    if (s == 0) sb[q] = m;
+    BSYNC();
+    m = sb[0];
+    for (int i = 1; i < DF_SMW; i++) if (sb[i] > m) m = sb[i];
+    for (int k = 32 * q + s; k < n; k += 32 * DF_SMW) e[k] = exp1(x[k] - m);
+    BSYNC();
+    if (q == 0) {
+        float acc = 0.0f;
+        for (int k = s; k < n; k += 32) acc = acc + e[k];
+        const float sum = wsum(acc, s);
+        if (s == 0) sb[DF_SMW] = sum;
+    }
+    BSYNC();
+    const float sum = sb[DF_SMW];
+    for (int k = 32 * q + s; k < n; k += 32 * DF_SMW) y[k] = e[k] / sum;
+}
+KERNEL k_softmax(const float *x, float *y, const int *np, int nvec, int stride) { softmax_body(tid(), x, y, np, nvec, stride); }
+/* The one-warp form a vector (--attn 0). */
+KERNEL k_softmax1(const float *x, float *y, const int *np, int nvec, int stride) {
+    int w = tid() >> 5, s = tid() & 31, n = *np;
     if (w >= nvec) return;
     x += (u64)w * stride; y += (u64)w * stride;
     float m = bits_f32(0xFF800000u), acc = 0.0f;
@@ -1190,7 +1479,6 @@ DEV void softmax_body(int t, const float *x, float *y, const int *np, int nvec, 
     float sum = wsum(acc, s);
     for (int k = s; k < n; k += 32) y[k] = exp1(x[k] - m) / sum;
 }
-KERNEL k_softmax(const float *x, float *y, const int *np, int nvec, int stride) { softmax_body(tid(), x, y, np, nvec, stride); }
 KERNEL k_softmax_b(const float *x, float *y, const int *np, int nvec, int stride, SLOT_ARGS) {
     SLOT_OPEN; softmax_body(t, AT(const float *, x), AT(float *, y), AT(const int *, np), nvec, stride);
 }
@@ -1315,18 +1603,21 @@ KERNEL k_route_b(const df_dev *g, const float *x, const int *np, SLOT_ARGS) { SL
    shared expert (jobs: n_used picked, then the shared one), the picked ones weighted and summed
    left to right, plus the shared one; the result joins the residual streams. */
 DEV void ffn_out_body(int t, const df_dev *g, const df_job *jobs, int TE, int TS) {
-    int i = t >> 5, s = t & 31, U = g->n_used;
+    int i = t >> 5, s = t & 31, U = g->n_used;          /* U <= 32 (df_card_new) */
     if (i >= g->E) return;
-    const float *pw = CF(g->pw);
-    float ws = PW2(0) + PW2(1), acc = 0.0f;
+    /* lane a < U holds picked expert a's probability, then its weight: the sum is PW2(0) + PW2(1) in
+       every lane (wsum's tree is pw_sum's), and each weight is divided once instead of once a row */
+    const float *pw = CF(g->pw), sg = CF(g->sg)[0];
+    float wl = s < U ? 0.0f + pw[s] : 0.0f, ws = wsum(wl, s), acc = 0.0f;
     if (ws < 6.103515625e-5f) ws = 6.103515625e-5f;
+    if (s < U) {
+        wl = pw[s] / ws;
+        if (g->expert_scale != 0.0f && g->expert_scale != 1.0f) wl = wl * g->expert_scale;
+    }
+    WALL(wv, wl);
 #define FFN_ADD(a, y) do { \
-        if ((a) == U) acc = acc + (y) * CF(g->sg)[0]; \
-        else { \
-            float w = pw[a] / ws; \
-            if (g->expert_scale != 0.0f && g->expert_scale != 1.0f) w = w * g->expert_scale; \
-            acc = (a) == 0 ? (y) * w : acc + (y) * w; \
-        } } while (0)
+        if ((a) == U) acc = acc + (y) * sg; \
+        else { const float w = WAT(wv, wl, a); acc = (a) == 0 ? (y) * w : acc + (y) * w; } } while (0)
     const int nt = (jobs[0].n_in > jobs[U].n_in ? jobs[0].n_in : jobs[U].n_in) / 32;
     if (TE >= 0 || (CODED(TYPE_OF(jobs, TE)) && CODED(TYPE_OF(jobs + U, TS)) && nt <= 16)) {    /* the jobs' rows side by side; a kernel of fixed types is launched for such rows only */
         const int L = GRP_L(nt), G = 32 / L;
@@ -1337,7 +1628,7 @@ DEV void ffn_out_body(int t, const df_dev *g, const df_job *jobs, int TE, int TS
                 const df_job *b = jobs + a;
                 u64 row = (u64)i;
                 if (b->pick) row += (u64)((const int *)b->pick)[b->pick_i] * (u64)b->pick_rows;
-                y = row_lane(b, b->w, b->ws, row, 0, a == U ? TYPE_OF(b, TS) : TYPE_OF(b, TE), s & (L - 1));
+                y = lane_one(b, row, a == U ? TYPE_OF(b, TS) : TYPE_OF(b, TE), s & (L - 1), TE == 1001);
             }
             y = grp_sum(y, L, s);
             WALL(yy, y);
@@ -1358,7 +1649,8 @@ K_GJ(k_ffn_out, ffn_out_body, -1, -1)
 /* the picked experts in a K type of 4 or 5 bits, the shared expert in Q8_0 */
 K_GJ(k_ffn_out_qk8, ffn_out_body, 12, 8)
 /* the picked experts in GT1_XS or GT2_XS (edition 3), the shared expert in Q8_0 */
-K_GJ(k_ffn_out_gt8, ffn_out_body, 1001, 8)
+KERNEL k_ffn_out_gt8(const df_dev *g, const df_job *b) { gt_tab_fill(); ffn_out_body(tid(), g, b, 1001, 8); }
+KERNEL k_ffn_out_gt8_b(const df_dev *g, const df_job *b, SLOT_ARGS) { gt_tab_fill(); SLOT_OPEN_W; ffn_out_body(t, AT(const df_dev *, g), AT(const df_job *, b), 1001, 8); }
 
 /* ---- sparse attention (QSA) ---- */
 
@@ -1663,14 +1955,16 @@ DEV void qsa_logit1_body(int t, const df_dev *g, const df_dlayer *l) {
 }
 KERNEL k_qsa_logit(const df_dev *g, const df_dlayer *l) { qsa_logit1_body(tid(), g, l); }
 #if defined(DF_PACKED) && !defined(DF_SM80)
+/* swz: the query was stored with lane s's stripe of head h at row h ^ (s >> 2) (a pass's k_qsa_norm_b
+   with R = 8), else at row h (k_qsa_norm), and the lane reads row r ^ (s >> 2): the same values. */
 DEV void qsa_logits(const df_dev *g, const df_dlayer *l, int nk, int R, int hd, int gk,
-                    int n, int ident, int a0, int s) {
+                    int n, int ident, int a0, int s, int swz) {
     const u64 step = (u64)nk * hd;
     const float *kc = CF(l->kc) + gk * hd + s, *qh = CF(g->qh) + gk * R * hd + s;
     const int *cells = MI(g->cells);
     float q[8][8];
     UNROLL_ALL for (int r = 0; r < 8; r++) {
-        const int u = R == 8 ? r : r ^ (s >> 2);
+        const int u = swz ? r : r ^ (s >> 2);
         UNROLL_ALL for (int j = 0; j < 8; j++)
             q[r][j] = u < R && 32 * j < hd ? qh[u * hd + 32 * j] : 0.0f;
     }
@@ -1704,12 +1998,54 @@ KERNEL k_qsa_logit_b(const df_dev *g0, const df_dlayer *l, SLOT_ARGS) {
     const int nk = g->n_head_kv, R = g->n_head / nk, hd = g->head_dim;
     const int a0 = 32 * (w / nk), gk = w % nk;
     if (a0 >= n) return;
-    if (R == 8 && hd == 256) qsa_logits(g, l, nk, 8, 256, gk, n, ident, a0, s);
-    else qsa_logits(g, l, nk, R, hd, gk, n, ident, a0, s);
+    if (R == 8 && hd == 256) qsa_logits(g, l, nk, 8, 256, gk, n, ident, a0, s, 1);
+    else qsa_logits(g, l, nk, R, hd, gk, n, ident, a0, s, R == 8);
+}
+/* A step's logits in the same form (--attn 4), a warp per (KV head, 32 cells): the query as k_qsa_norm
+   leaves it. Blocks of 256 threads. */
+KERNEL k_qsa_logit_s(const df_dev *g, const df_dlayer *l) {
+    const int t = tid(), s = t & 31, w = t >> 5;
+    const int n = DF_STEP(g)[DF_ST_KEEP], ident = DF_STEP(g)[DF_ST_IDENT];
+    const int nk = g->n_head_kv, R = g->n_head / nk, hd = g->head_dim;
+    const int a0 = 32 * (w / nk), gk = w % nk;
+    if (a0 >= n) return;
+    if (R == 8 && hd == 256) qsa_logits(g, l, nk, 8, 256, gk, n, ident, a0, s, 0);
+    else qsa_logits(g, l, nk, R, hd, gk, n, ident, a0, s, 0);
 }
 #else
 KERNEL k_qsa_logit_b(const df_dev *g, const df_dlayer *l, SLOT_ARGS) { SLOT_OPEN; qsa_logit_body(t, AT(const df_dev *, g), l); }
+KERNEL k_qsa_logit_s(const df_dev *g, const df_dlayer *l) { qsa_logit_body(tid(), g, l); }
 #endif
+
+/* The value sums of a step (k_qsa_val4's, k_qsa_val's), laid out for the cache's rows: a block of 32 warps per (DF_VH query heads of
+   one KV head, 32 elements). Warp q holds lane q's chains (cells a = q, q + 32, .., in order) and
+   thread s one element, so a warp reads 128 consecutive bytes of a cell; then warp r < DF_VH adds head
+   r's 32 chains of each element in the L-4 tree, the sum wsum gives. Same bytes. */
+KERNEL k_qsa_valc(const df_dev *g, const df_dlayer *l) {
+    const int t = tid(), q = (t >> 5) & 31, s = t & 31, hd = g->head_dim, ng = hd >> 5;
+    const int h0 = DF_VH * ((t >> 10) / ng), e = 32 * ((t >> 10) % ng) + s;
+    if (h0 >= g->n_head) return;
+    const int n_keep = DF_STEP(g)[DF_ST_KEEP], ident = DF_STEP(g)[DF_ST_IDENT];
+    const int gk = h0 / (g->n_head / g->n_head_kv);
+    const u64 cell_sz = (u64)g->n_head_kv * hd;
+    const float *vc = CF(l->vc) + gk * hd + e, *aw = CF(g->aw) + (u64)h0 * g->max_sel;
+    const int *cells = MI(g->cells);
+    float acc[DF_VH];
+    UNROLL_ALL for (int r = 0; r < DF_VH; r++) acc[r] = 0.0f;
+    for (int a = q; a < n_keep; a += 32) {
+        const float v = vc[(u64)(ident ? a : cells[a]) * cell_sz];
+        UNROLL_ALL for (int r = 0; r < DF_VH; r++) acc[r] = FMA(aw[(u64)r * g->max_sel + a], v, acc[r]);
+    }
+    float *sm = SM_WARP() - 1024 * q;       /* the block's [head][chain][element] */
+    UNROLL_ALL for (int r = 0; r < DF_VH; r++) sm[(r * 32 + q) * 32 + s] = acc[r];
+    BSYNC();
+    if (q < DF_VH) {
+        float p[32];
+        UNROLL_ALL for (int j = 0; j < 32; j++) p[j] = sm[(q * 32 + j) * 32 + s];
+        const int h = h0 + q;
+        MF(g->att)[h * hd + e] = tree32r(p) * sigmoid1(CF(g->qf)[h * 2 * hd + hd + e]);
+    }
+}
 
 #ifdef DF_PACKED_QSA
 static_assert(DF_VR == 4, "the packed value grid counts groups of four heads");
@@ -2216,7 +2552,7 @@ DEV void word_make(int type, const wraw_t *W, int j, int c, word_t *R) {
         R->B = minus32(((w >> 4) & 0x0F0F0F0Fu) | (spread2((u32)(hw >> (32 + 8 * c)) & 255) << 4));
         R->sa = (int)(i8)(u8)scw; R->sb = (int)(i8)(u8)(scw >> 8);
         R->dw = W->f;
-    } else if (type == 1001 || type == 1002) {    /* the words gt_words gives, four trits at a time */
+    } else if (type == 1001 || type == 1002) {    /* the weights t or 3 t_hi + t_lo as signed bytes, four trits at a time */
         const int oa = (32 * j + 4 * c) % 5, ob = (32 * j + 16 + 4 * c) % 5;
         u32 a, b;
         gt_four(W->w, oa, ob, &a, &b);

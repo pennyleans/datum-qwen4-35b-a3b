@@ -197,7 +197,7 @@ int datum_chat(df_run *r, df_chat *c, datum_cfg *cfg) {
         df_stream_end(t.st);
         if (t.shown_think && t.part == DF_PART_THINK) fputs(tty ? "\033[0m\n" : "\n</think>\n", stdout);
         if (!t.think && tty && t.n_think) printf("\r\033[K");
-        receipt.n = 0; datum_receipt(&receipt, cfg, df_run_device(r), &cfg->s, cfg->effort, &g);
+        receipt.n = 0; datum_receipt(&receipt, cfg, df_run_device(r), &cfg->s, cfg->effort, o.think_max, &g);
         if (in_tty)
             printf("\n%s[%d ids, %.1f ids/s; prompt %d ids, %d reused, %.1f s%s%s]%s\n", tty ? "\033[2m" : "", g.n,
                    g.t_gen > 0 ? (double)g.n / g.t_gen : 0.0, g.n_prompt, g.n_prompt - g.fed, g.t_feed,

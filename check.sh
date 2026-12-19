@@ -531,7 +531,7 @@ elif [ "$card" = 1 ]; then
         fi
         if [ -n "$mtp_logits" ]; then
             if check_card_mtp "$out/card-mtp.log" "$mtp_logits" "$mtp_d3" --mtp 3 &&
-               check_card_mtp "$out/card-mtp-oracle.log" "$mtp_logits" "$mtp_d3o" --mtp 3 --oracle "$out/mtp-oracle.ids" --prefill --batch 7 --grid --check ref &&
+               check_card_mtp "$out/card-mtp-oracle.log" "$mtp_logits" "$mtp_d3o" --mtp 3 --oracle "$out/mtp-oracle.ids" --prefill --batch 7 --short 8 --short-kinds 127 --grid --check ref &&
                grep -q "^check: the card's bytes equal the CPU's" "$out/card-mtp-oracle.log"; then
                 card_mtp=$mtp_logits
                 note PASS "card: MTP synthetic model, the drafts' logits and the tokens equal the CPU's (D 3: the block's drafts; drafts kept and rolled back, prefill)"

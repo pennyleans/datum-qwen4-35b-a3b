@@ -10,6 +10,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#if !defined(_WIN32)
+#include <sched.h>
+#endif
 
 typedef unsigned long long cu_ptr;
 
@@ -27,6 +31,9 @@ static cu_ptr dev_alloc(size_t n) { void *p = malloc(n); if (!p) refuse("malloc"
 static void dev_zero(cu_ptr d, size_t n) { memset((void *)(uintptr_t)d, 0, n); }
 static inline void dev_mem(size_t *fr, size_t *tot) { *fr = *tot = 0; }
 static void *host_alloc(size_t n) { void *p = calloc(n ? n : 1, 1); if (!p) refuse("host memory", 0); return p; }
+static void *pin_alloc(size_t n) { (void)n; return NULL; }     /* the caller stages through plain memory */
+static void pin_free(void *p) { free(p); }
+static void htod_queue(cu_ptr d, const void *h, size_t n) { memcpy((void *)(uintptr_t)d, h, n); }
 #endif
 static void htod(cu_ptr d, const void *h, size_t n) { memcpy((void *)(uintptr_t)d, h, n); }
 static void dtoh(void *h, cu_ptr d, size_t n) { memcpy(h, (void *)(uintptr_t)d, n); }
@@ -100,7 +107,41 @@ static void launch_q(void *fn, unsigned gx, unsigned bx, void **params) {
     int r = cu.launch(fn, gx, 1, 1, bx, 1, 1, 0, NULL, params, NULL);
     if (r) refuse("cuLaunchKernel", r);
 }
-static void cu_wait(void) { int r = cu.sync(); if (r) refuse("cuCtxSynchronize", r); }
+/* DF_CUDA_WAIT_S=N (N > 0): a wait polls the queue with cuStreamQuery (on a WDDM driver a query also
+   hands batched work to the card) and gives up after N seconds: a message on stderr and exit status
+   75, so a caller can run the work again. Unset or 0: cuCtxSynchronize alone, as before. */
+static void *cu_lib;
+static int (CU_API *cu_query)(void *);
+static double wait_limit = -1.0;   /* -1: DF_CUDA_WAIT_S not read yet */
+#if defined(_WIN32)
+static double mono_s(void) { return (double)GetTickCount64() * 1e-3; }
+static void nap(void) { Sleep(0); }
+#else
+static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
+static void nap(void) { sched_yield(); }
+#endif
+static void cu_wait(void) {
+    if (wait_limit < 0) {
+        const char *e = getenv("DF_CUDA_WAIT_S");
+        wait_limit = e ? atof(e) : 0.0;
+        if (wait_limit > 0 && !(cu_query = (int (CU_API *)(void *))lib_sym(cu_lib, "cuStreamQuery"))) wait_limit = 0.0;
+    }
+    if (wait_limit > 0) {
+        const double t0 = mono_s();
+        for (unsigned i = 0;; i++) {
+            const int q = cu_query(NULL);
+            if (q == 0) break;
+            if (q != 600) refuse("cuStreamQuery", q);     /* 600: CUDA_ERROR_NOT_READY */
+            if (i < 64) continue;                         /* a short spin first: most waits end within it */
+            nap();
+            if (mono_s() - t0 > wait_limit) {
+                fprintf(stderr, "df_cuda: the card has not finished its queued work in %g s (DF_CUDA_WAIT_S); stopping\n", wait_limit);
+                exit(75);
+            }
+        }
+    }
+    int r = cu.sync(); if (r) refuse("cuCtxSynchronize", r);
+}
 static inline void launch(void *fn, unsigned gx, unsigned bx, void **params) { launch_q(fn, gx, bx, params); cu_wait(); }
 static int jit_regs;        /* not 0: the most registers a thread of the next modules may take (the driver's compiler spills the rest) */
 static void *load_module(const char *ptx) {
@@ -137,6 +178,34 @@ static void *host_alloc(size_t n) {
     if (!p) refuse("host memory", 0);
     memset(p, 0, n);
     return p;
+}
+/* Page-locked host memory for an upload's staging buffers, given back with pin_free; NULL when the
+   driver has none to give (the caller stages through plain memory then). */
+static void *pin_alloc(size_t n) {
+    int (CU_API *ah)(void **, size_t) = (int (CU_API *)(void **, size_t))lib_sym(cu_lib, "cuMemAllocHost_v2");
+    void *p = NULL;
+    return ah && !ah(&p, n ? n : 1) ? p : NULL;
+}
+static void pin_free(void *p) {
+    int (CU_API *fh)(void *) = (int (CU_API *)(void *))lib_sym(cu_lib, "cuMemFreeHost");
+    if (p && fh) (void)fh(p);
+}
+/* A copy to the card queued on the default stream: from page-locked memory it runs while the host
+   goes on (the caller waits with cu_wait before it reuses the bytes). The query after it hands the
+   copy to the card at once on a driver that batches work (WDDM, WSL). */
+static void htod_queue(cu_ptr d, const void *h, size_t n) {
+    static int (CU_API *qa)(cu_ptr, const void *, size_t, void *);
+    static int (CU_API *sq)(void *);
+    static int looked;
+    if (!looked) {
+        looked = 1;
+        qa = (int (CU_API *)(cu_ptr, const void *, size_t, void *))lib_sym(cu_lib, "cuMemcpyHtoDAsync_v2");
+        sq = (int (CU_API *)(void *))lib_sym(cu_lib, "cuStreamQuery");
+    }
+    if (!qa) { htod(d, h, n); return; }
+    int r = qa(d, h, n, NULL);
+    if (r) refuse("cuMemcpyHtoDAsync", r);
+    if (sq) (void)sq(NULL);
 }
 #endif
 static void open_driver(const char *ptx, size_t n, char *name, int cap) {

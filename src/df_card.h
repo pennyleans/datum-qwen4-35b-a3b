@@ -14,7 +14,12 @@ typedef struct df_card df_card;
 /* Shared command-line defaults for m3 and ask. */
 enum {
     DF_CARD_BLOCK = 64, DF_CARD_WIDE = 256, DF_CARD_DEEP = 256,
-    DF_CARD_F32_DOWN = 0, DF_CARD_PAR = 0, DF_CARD_FUSE = 13,
+    DF_CARD_F32_DOWN = 0, DF_CARD_MMA_MIN = 9, DF_CARD_SHORT = 8, DF_CARD_SHORT_KINDS = 12,
+#ifdef DF_METAL
+    DF_CARD_PAR = 0, DF_CARD_FUSE = 13,     /* the M4 decodes 21.9 tok/s with these, 19.4 with the CUDA pair */
+#else
+    DF_CARD_PAR = 1, DF_CARD_FUSE = 15,
+#endif
     DF_CARD_BATCH = 64, DF_CARD_GRAPH = 1
 };
 
@@ -44,7 +49,8 @@ float *df_card_logits(df_card *c);
  * binary32 values the decoder gives, so the product reads them with no decode. Same bytes out
  * either way. par: in a recorded step, the launches of one stage do not wait for each other.
  * fuse (0 unless set): in a step a kernel that writes a vector writes its L-5 codes too, so the step
- * has a launch fewer: 1 the mixer's norm (also the recurrent norm with DF_PACKED), 2 its down product, 4 its up product, or a sum of these.
+ * has a launch fewer: 1 the mixer's norm (also the recurrent norm with DF_PACKED), 2 its down product, 4 its up product, or a sum of these
+ * (8 the edition 3 turns); a pass off the tensor cores takes them the same way (2 up to DF_DW positions).
  * Same bytes out either way.
  * Nonzero on a bad block size. */
 int df_card_options(int block, int block_wide, int block_deep, int f32_down, int par, int fuse);
@@ -59,10 +65,30 @@ int df_card_last_slots(int n);
  * keeps a warp per (output, position). The bytes are the same. */
 /* 1: the expert tensors are stored place by place on the card (same bytes out). Before df_card_new. */
 int df_card_place(int on);
+/* CUDA: 1, the load reads each weight from its file past the page cache (df_gguf_read) into host
+   buffers it reuses, and hands back any mapped pages of it right after its upload (df_model_release_span),
+   not only at the end (df_model_release_host); the token and n-gram tables, read a row per position,
+   get no read-around (df_gguf_random). The load leaves no file pages behind in host memory. For a run
+   with no CPU pass over the weights. Before df_card_new. Same bytes either way. */
+int df_card_host_release(int on);
+/* The bytes so released. */
+size_t df_card_host_released(void);
 int df_card_tensor(int on);
 /* A pass of fewer than n positions runs each position's step bodies (the _b twins), not the tensor
-   cores (1 unless set: every pass; same bytes either way). Any time. */
+   cores (DF_CARD_MMA_MIN unless set: an MTP trunk pass of up to 8 rows; 1: every pass; same bytes either way). Any time. */
 int df_card_mma_min(int n);
+/* A pass of at most n positions (0 to 8; DF_CARD_SHORT unless set; 0: never) not on the tensor cores
+   reads each row of a product with no pick once for all its positions. Same bytes. Any time. */
+int df_card_short(int n);
+/* Which products such a pass reads that way, bits (DF_CARD_SHORT_KINDS unless set; 127 all): rows of
+   1 any type without its own kernel, 2 Q8_0, 4 Q4_K, 8 Q6_K, 16 IQ4_XS; the output products with the
+   residual add, 32 of any type, 64 of Q8_0. Same bytes. Any time. */
+int df_card_short_kinds(int bits);
+/* A step's attention kernels, bits (3 unless set): 1 the softmax a block a head (else a warp),
+   2 the value sums a block per (two heads, 32 elements) (else a warp per 4 elements), 4 the logits
+   in the form a pass takes them, a warp per (KV head, 32 cells) (else a warp per (head, cell)).
+   Same bytes. Any time. */
+int df_card_attn(int bits);
 /* Record a step once per shape and replay it with one driver call. Traced and profiled
  * steps stay queued. Nonzero if graph entry points are unavailable. */
 int df_card_graph(df_card *c, int on);

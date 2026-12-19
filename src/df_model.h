@@ -57,6 +57,7 @@ typedef struct {
     uint32_t ple_off[DF_MAX_PLE_HEADS], ple_vocab[DF_MAX_PLE_HEADS];
     uint8_t recr[DF_MAX_LAYER];
     int gt;                              /* edition 3: the set holds DF_GT* tensors (datum.gt.law_edition 3) */
+    int gt_card_check;                   /* df_model_direct(2): the card's upload checks the routed banks (df_model_gt_check) */
     uint8_t rot_engram;                  /* edition 3, L-5b: n-gram rows are stored rotated by H_64 */
     const df_tensor *tok_embd, *output, *ple_table;
     const float *head_norm;
@@ -85,7 +86,25 @@ df_model *df_model_load_flags(const char **paths, int n_paths, int flags, char *
    with every mounted record for it, or NULL when it has none (the caller frees it) */
 void df_mod_scales_put(int type, const uint8_t *rec, uint8_t *rows, size_t n_blocks);
 uint8_t *df_mod_scaled_copy(const df_model *m, const df_tensor *t);
+/* 1: the load's checks of the edition 3 expert banks read the files past the page cache (df_gguf_read),
+ * so a load leaves none of their pages behind in host memory; for a run whose weights then go to a card
+ * (CUDA) with no CPU pass over them. The n-gram table's check still reads the mapping: the table stays
+ * in host memory, read a row per position. Same checks, same refusals. Before df_model_load.
+ * 2: the load leaves the expert banks' check to the card, which checks each span of the file it reads
+ * for the upload (df_model_gt_check) and refuses before any answer: the banks are read once, not twice.
+ * Only for a run that builds a CUDA card (df_card_new) right after the load. */
+void df_model_direct(int on);
+/* Blocks [b0, b0 + k) of the edition 3 tensor t, whose bytes start at d (block b0 at d): 0 when every
+ * block is canonical (L-8b), else 1 with the first that is not named in msg, worded as the load words it.
+ * All cores; the lowest failing block wins. */
+int df_model_gt_check(const df_tensor *t, const uint8_t *d, size_t b0, size_t k, char *msg, int cap);
 void df_model_free(df_model *m);
+/* Once a card holds copies of the weights (CUDA): the host pages of the model's files go back to the
+ * system, all but the tables read per token (tok_embd, the n-gram table); a page read later comes
+ * back from its file. Bytes advised. Not for a card that reads the mapping itself (Metal). */
+size_t df_model_release_host(const df_model *m);
+/* The same for the whole pages inside [p, p + bytes) only: the bytes of a tensor the card now holds. */
+size_t df_model_release_span(const df_model *m, const uint8_t *p, size_t bytes);
 
 /* A context holds the caches for n_ctx positions. threads <= 1 runs single-threaded; the result
  * does not depend on the thread count. */

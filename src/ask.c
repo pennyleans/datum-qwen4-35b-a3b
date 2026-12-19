@@ -6,6 +6,9 @@
  * prompt q (from 0) of PROMPT_COUNT 0 draws with seed S + q, so each answer is the one it gets alone.
  * --seeds FILE (PROMPT_COUNT 0): prompt q draws with the seed on line q of FILE instead, so prompts from
  * different runs (a longer budget for some answers, say) share one load and still draw as they did alone. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L     /* clock_gettime: a -std=c17 build hides it otherwise */
+#endif
 #include "df_card.h"
 #include <ctype.h>
 #include <errno.h>
@@ -34,7 +37,11 @@ static int number(const char *s) {
 
 static double now(void) {
     struct timespec t;
+#if defined(_WIN32)
     timespec_get(&t, TIME_UTC);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &t);     /* the wall clock jumps when a WSL guest resyncs it with its host */
+#endif
     return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
 }
 
@@ -127,6 +134,9 @@ int main(int argc, char **argv) {
     int ctx = n + (limit - 1);
 
     char err[256];
+#ifdef DF_CUDA
+    df_model_direct(1);
+#endif
     df_model *m = df_model_load((const char **)(argv + 6), argc - 6, err, sizeof err);   /* mods (L-9), the model, its table */
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
     df_sampler sq = smp;
@@ -136,8 +146,14 @@ int main(int argc, char **argv) {
     char name[128];
     if (df_card_options(DF_CARD_BLOCK, DF_CARD_WIDE, DF_CARD_DEEP, DF_CARD_F32_DOWN, DF_CARD_PAR, DF_CARD_FUSE) ||
         df_card_last_slots(df_card_prompt_batch(n))) { fprintf(stderr, "refused: invalid card defaults\n"); return 3; }
+#ifdef DF_CUDA
+    df_card_host_release(1);
+#endif
     df_card *c = df_card_new(m, ctx, argv[1], name, (int)sizeof name, NULL);
     int queued = df_card_graph(c, DF_CARD_GRAPH);
+#ifdef DF_CUDA
+    df_model_release_host(m);
+#endif
     float *lg = df_card_logits(c);
     fprintf(stderr, "device %s%s\n", name, queued ? " (queued launches)" : "");
     double start = now();

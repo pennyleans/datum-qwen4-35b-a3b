@@ -1,6 +1,6 @@
 /* GGUF reader. The header is parsed from the mapping; nothing is copied but names. */
-#if !defined(_WIN32) && !defined(_DEFAULT_SOURCE)
-#define _DEFAULT_SOURCE              /* MAP_ANONYMOUS under -std=c17 */
+#if !defined(_WIN32) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE     /* madvise, MADV_PAGEOUT and O_DIRECT: a -std=c17 build hides them otherwise */
 #endif
 #include "df_gguf.h"
 #include <stdio.h>
@@ -10,6 +10,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -18,7 +19,8 @@
 
 typedef struct { char *key; int type; const uint8_t *val; } kv_t;
 struct df_gguf {
-    const uint8_t **map; size_t *map_n; int n_map;
+    const uint8_t **map; size_t *map_n; char **path; int n_map;
+    uint64_t *map_id;           /* each mapped file's device and inode (POSIX; 0 elsewhere), two a file */
     kv_t *kv; int n_kv;
     df_tensor *t; int n_t;
 };
@@ -46,7 +48,8 @@ int df_type_block(int type, int *elems) {
     return b;
 }
 
-static const uint8_t *map_file(const char *path, size_t *n) {
+static const uint8_t *map_file(const char *path, size_t *n, uint64_t id[2]) {
+    id[0] = id[1] = 0;
 #ifdef _WIN32
     HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) return NULL;
@@ -68,6 +71,7 @@ static const uint8_t *map_file(const char *path, size_t *n) {
     close(fd);
     if (p == MAP_FAILED) return NULL;
     *n = (size_t)st.st_size;
+    id[0] = (uint64_t)st.st_dev; id[1] = (uint64_t)st.st_ino;
     return (const uint8_t *)p;
 #endif
 }
@@ -108,13 +112,122 @@ static void unmap(const uint8_t *m, size_t n) {
     munmap((void *)m, n);
 #endif
 }
+static void advise(const uint8_t *lo, const uint8_t *hi, size_t pg, size_t *done) {
+#if !defined(_WIN32) && defined(MADV_PAGEOUT)
+    uintptr_t a = ((uintptr_t)lo + pg - 1) / pg * pg, b = (uintptr_t)hi / pg * pg;
+    if (b > a && madvise((void *)a, (size_t)(b - a), MADV_PAGEOUT) == 0) *done += (size_t)(b - a);
+#else
+    (void)lo; (void)hi; (void)pg; (void)done;
+#endif
+}
+#ifndef _WIN32
+/* The whole pages of [at, end) outside the nk kept ranges (rounded out to whole pages). */
+static size_t release_in(const uint8_t *at, const uint8_t *end, const uint8_t *const *keep, const size_t *keep_n, int nk, size_t pg) {
+    size_t done = 0;
+    while (at < end) {      /* the next kept range at or after `at` */
+        const uint8_t *klo = end, *khi = end;
+        for (int k = 0; k < nk; k++) {
+            if (!keep[k] || keep[k] + keep_n[k] <= at || keep[k] >= end) continue;
+            const uint8_t *lo = keep[k] < at ? at : keep[k];
+            if (lo < klo) { klo = lo; khi = keep[k] + keep_n[k]; }
+        }
+        advise(at, klo, pg, &done);
+        at = khi;
+    }
+    return done;
+}
+#endif
+size_t df_gguf_release(const df_gguf *g, const uint8_t *const *keep, const size_t *keep_n, int nk) {
+    size_t done = 0;
+#ifndef _WIN32
+    const size_t pg = (size_t)sysconf(_SC_PAGESIZE);
+    for (int i = 0; i < g->n_map; i++) done += release_in(g->map[i], g->map[i] + g->map_n[i], keep, keep_n, nk, pg);
+#else
+    (void)g; (void)keep; (void)keep_n; (void)nk;
+#endif
+    return done;
+}
+size_t df_gguf_release_span(const df_gguf *g, const uint8_t *p, size_t n, const uint8_t *const *keep, const size_t *keep_n, int nk) {
+    size_t done = 0;
+#ifndef _WIN32
+    const size_t pg = (size_t)sysconf(_SC_PAGESIZE);
+    for (int i = 0; i < g->n_map; i++) {
+        const uint8_t *lo = p > g->map[i] ? p : g->map[i], *hi = g->map[i] + g->map_n[i];
+        if (p + n < hi) hi = p + n;
+        if (lo < hi) done += release_in(lo, hi, keep, keep_n, nk, pg);
+    }
+#else
+    (void)g; (void)p; (void)n; (void)keep; (void)keep_n; (void)nk;
+#endif
+    return done;
+}
+#ifndef _WIN32
+/* The file of mapping i opened again, only if it is still the file that was mapped (same device, inode
+   and size: not replaced, and the path not read against another directory); else -1. */
+static int open_same(const df_gguf *g, int i, int flags) {
+    int fd = open(g->path[i], flags);
+    struct stat st;
+    if (fd >= 0 && (fstat(fd, &st) != 0 || (uint64_t)st.st_dev != g->map_id[2 * i] || (uint64_t)st.st_ino != g->map_id[2 * i + 1]
+                    || (size_t)st.st_size != g->map_n[i])) { close(fd); fd = -1; }
+    return fd;
+}
+#endif
+const uint8_t *df_gguf_read(const df_gguf *g, const uint8_t *p, size_t n, uint8_t **buf, size_t *cap) {
+#ifndef _WIN32
+    for (int i = 0; i < g->n_map; i++) {
+        if (p < g->map[i] || n > g->map_n[i] || (size_t)(p - g->map[i]) > g->map_n[i] - n || !g->path[i]) continue;
+        const size_t al = 4096, off = (size_t)(p - g->map[i]), lo = off / al * al, need = (off + n + al - 1) / al * al - lo;
+        if (need > *cap) {
+            void *q = NULL;
+            free(*buf); *buf = NULL; *cap = 0;
+            if (posix_memalign(&q, al, need)) return NULL;
+            *buf = (uint8_t *)q; *cap = need;
+        }
+        int direct = 0, fd = -1;
+#ifdef O_DIRECT
+        fd = open_same(g, i, O_RDONLY | O_DIRECT); direct = fd >= 0;
+#endif
+        if (fd < 0) fd = open_same(g, i, O_RDONLY);
+        if (fd < 0) return NULL;
+        size_t got = 0;
+        while (got < need) {    /* the last block can run past the end of the file: a short read there */
+            const ssize_t r = pread(fd, *buf + got, need - got, (off_t)(lo + got));
+            if (r < 0 && errno == EINTR) continue;
+            if (r < 0 && direct) {          /* a file system that takes no O_DIRECT reads */
+                close(fd); direct = 0;
+                if ((fd = open_same(g, i, O_RDONLY)) < 0) return NULL;
+                continue;
+            }
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+#ifdef POSIX_FADV_DONTNEED
+        if (!direct) (void)posix_fadvise(fd, (off_t)lo, (off_t)need, POSIX_FADV_DONTNEED);
+#endif
+        close(fd);
+        return got >= off - lo + n ? *buf + (off - lo) : NULL;
+    }
+#else
+    (void)g; (void)p; (void)n; (void)buf; (void)cap;
+#endif
+    return NULL;
+}
+void df_gguf_random(const uint8_t *p, size_t n) {
+#if !defined(_WIN32) && defined(MADV_RANDOM)
+    const uintptr_t pg = (uintptr_t)sysconf(_SC_PAGESIZE), a = (uintptr_t)p / pg * pg;
+    if (p && n) (void)madvise((void *)a, (size_t)((uintptr_t)p + n - a), MADV_RANDOM);
+#else
+    (void)p; (void)n;
+#endif
+}
 /* A failed open leaves nothing behind: a g it made is closed, a g it was given keeps what it held
    (plus the file's mapping and the entries read so far, which df_gguf_close releases). */
 df_gguf *df_gguf_open(df_gguf *g, const char *path, char *err, int cap) {
     df_gguf *const given = g;
     uint64_t *off = NULL;
     size_t n = 0;
-    const uint8_t *m = map_file(path, &n);
+    uint64_t id[2];
+    const uint8_t *m = map_file(path, &n, id);
     if (!m) { snprintf(err, (size_t)cap, "%s: cannot map", path); return NULL; }
     cur_t c = {m, m + n, 0};
     if (n < 24 || memcmp(m, "GGUF", 4) != 0) { unmap(m, n); snprintf(err, (size_t)cap, "%s: not GGUF", path); return NULL; }
@@ -127,6 +240,10 @@ df_gguf *df_gguf_open(df_gguf *g, const char *path, char *err, int cap) {
     if (!g) g = (df_gguf *)calloc(1, sizeof *g);
     g->map = (const uint8_t **)realloc((void *)g->map, sizeof *g->map * (size_t)(g->n_map + 1));
     g->map_n = (size_t *)realloc(g->map_n, sizeof *g->map_n * (size_t)(g->n_map + 1));
+    g->path = (char **)realloc(g->path, sizeof *g->path * (size_t)(g->n_map + 1));
+    g->map_id = (uint64_t *)realloc(g->map_id, sizeof *g->map_id * 2 * (size_t)(g->n_map + 1));
+    g->path[g->n_map] = dupstr((const uint8_t *)path, strlen(path));
+    g->map_id[2 * g->n_map] = id[0]; g->map_id[2 * g->n_map + 1] = id[1];
     g->map[g->n_map] = m; g->map_n[g->n_map++] = n;
     g->kv = (kv_t *)realloc(g->kv, sizeof *g->kv * ((size_t)g->n_kv + (size_t)nk + 1));
     uint64_t align = 32;
@@ -187,10 +304,10 @@ fail:
 
 void df_gguf_close(df_gguf *g) {
     if (!g) return;
-    for (int i = 0; i < g->n_map; i++) unmap(g->map[i], g->map_n[i]);
+    for (int i = 0; i < g->n_map; i++) { unmap(g->map[i], g->map_n[i]); free(g->path[i]); }
     for (int i = 0; i < g->n_kv; i++) free(g->kv[i].key);
     for (int i = 0; i < g->n_t; i++) free((void *)g->t[i].name);
-    free((void *)g->map); free(g->map_n); free(g->kv); free(g->t); free(g);
+    free((void *)g->map); free(g->map_n); free(g->map_id); free(g->path); free(g->kv); free(g->t); free(g);
 }
 
 int df_gguf_map(const df_gguf *g, int i, const uint8_t **p, size_t *n) {

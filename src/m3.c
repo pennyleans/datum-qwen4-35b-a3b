@@ -1,8 +1,8 @@
 /* M3 harness: the forward pass on an NVIDIA card under the law, with the CPU pass as referee.
  * usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid]
  *           [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph]
- *           [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par] [--fuse N] [--prefill] [--batch N]
- *           [--tensor 0|1] [--place 0|1] [--step-first K] [--mtp D [--oracle FILE]] [--seqs] MODEL.gguf [MORE.gguf ...]
+ *           [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par|--no-par] [--fuse N] [--prefill] [--batch N]
+ *           [--tensor 0|1] [--place 0|1] [--host-release 0|1] [--step-first K] [--mtp D [--oracle FILE]] [--seqs] MODEL.gguf [MORE.gguf ...]
  * --seqs     with --prefill: each line of the ids file is a text of its own, fed from position 0 on a
  *            fresh context (df_card_reset) with the weights loaded once; the logits rows go out text by
  *            text, and each text gets its own "logits digest" line, the one a run on that line alone
@@ -29,7 +29,18 @@
  *            when the card has them (sm_80 on; ptx/df_fwd80.ptx beside the --ptx file); 0: never.
  *            The same bytes either way.
  * --mma-min N a pass of fewer than N positions (an MTP trunk pass, a short prefill) runs each
- *            position's step bodies instead (1 unless given; same bytes)
+ *            position's step bodies instead (9 unless given: on the 3090 Ti an MTP 3 trunk pass took
+ *            14.5 ms this way against 47.7 on the tensor cores; 1: every pass on them; same bytes)
+ * --short N  a pass of at most N positions off the tensor cores reads each row of a product with no
+ *            pick once for all of them (8 unless given; 0: never). The same bytes.
+ * --short-kinds N which products such a pass reads that way, bits (12 unless given; 127 all): rows of
+ *            1 other types, 2 Q8_0, 4 Q4_K, 8 Q6_K (the head), 16 IQ4_XS; output products with the
+ *            residual add, 32 of other types, 64 of Q8_0. On the 3090 Ti MTP 3 on p1 ran 190.4 tok/s
+ *            with 12 against 182.8 with no short passes; with all of them 145.2 against 151.8.
+ *            The same bytes.
+ * --attn N   a step's attention kernels, bits (3 unless given): 1 the softmax a block a head,
+ *            2 the value sums a block per (two heads, 32 elements), 4 the logits in a pass's form;
+ *            a bit not set keeps the earlier warp-per-item form. The same bytes.
  * --grid     one SHA-256 per (position, layer) of the residual streams (a cell), chained into
  *            "state digest"; "grid root" is the RFC 6962 Merkle tree hash over the cell digests,
  *            position by position and layer by layer within a position
@@ -38,7 +49,9 @@
  * --profile  wait after every group of launches and print where the time goes
  * --kernels  wait after every launch and print a time per kind of launch
  * --dry      run an empty kernel (p_nop of ptx/probe.ptx) in place of every launch: the cost of
- *            the launches alone
+ *            the launches alone; with DF_NOP=k_rms,k_act32 (a comma list) in the environment only in
+ *            place of the kernels it names, and only in the steps recorded as graphs (a prefill runs
+ *            whole): what they cost in a step
  * --no-graph queue every launch; by default the launches of a step are recorded once as a graph
  *            and replayed (same kernels, same bytes), except traced and profiled steps
  * --block    threads per block of the large product launches (a multiple of 32 up to 1024; 64 unless given)
@@ -46,14 +59,19 @@
  * --block-deep the same for the few-row launches (hyper-connection down products)
  * --place N  1: the experts' gate and up tensors (IQ4_XS) lie on the card place by place, the order
  *            a pass's tile kernels read them in (1 unless given); 0: block by block; same bytes out
+ * --host-release N  1: each weight's host pages of the model files go back to the system right after
+ *            its upload (1 unless given, with no --check); 0: all at once once the card holds them;
+ *            2: as 1, and the card checks the edition 3 expert banks as it uploads them (datum's load)
  * --regs N   a measurement: the driver's compiler gives a thread of the tensor-core kernels at most
  *            N registers and spills the rest (more warps fit a multiprocessor); same bytes out
  * --fuse N   in a step a kernel that writes a vector writes its L-5 codes too, in place of a launch
  *            for them: 1 the mixer's norm, 2 its down product, 4 its up product, 8 the edition 3 turns
- *            (H_64 of the experts' input and of the picked experts' vectors), or a sum (13 unless given:
- *            5 measured fastest on the 3090 Ti, and 8, which only edition 3 files use; 0 none); same bytes out
+ *            (H_64 of the experts' input and of the picked experts' vectors), or a sum (15 unless given,
+ *            13 with Metal: on the 3090 Ti with --par, 15 measured 164 tok/s against 159 for 13; the M4
+ *            decodes faster with 13; 0 none); same bytes out.
+ *            A pass off the tensor cores (an MTP trunk pass) takes them the same way, each position's in its slot (2 up to 8 positions)
  * --par      in a recorded step the launches of one stage (one per weight format) do not
- *            wait for each other
+ *            wait for each other (the default with CUDA; --no-par, the default with Metal: they do)
  * --f32-down hold the hyper-connection down weights on the card as the binary32 values the
  *            decoder gives (more card memory, no decode in that product); same bytes out
  * Prints the same "logits digest" line as m2, so a card and a CPU compare by one line.
@@ -61,12 +79,35 @@
  *           src/df_math.c src/df_trig.c src/df_common.c src/df_ref.c src/sha256.c -ldl -lm
  *        host emulation of the card: add -DDF_EMU and link df_fwd_emu.cpp and df_emu.cpp built with a C++ compiler */
 #define _CRT_SECURE_NO_WARNINGS 1
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L     /* clock_gettime: a -std=c17 build hides it otherwise */
+#endif
 #include "df_card.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-static double now(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
+/* Seconds on a clock that only moves forward (one step timed on the wall clock read -546 ms) */
+static double now(void) {
+    struct timespec t;
+#if defined(_WIN32)
+    timespec_get(&t, TIME_UTC);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &t);     /* the wall clock jumps when a WSL guest resyncs it with its host */
+#endif
+    return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
+}
+static int cmp_d(const void *a, const void *b) { const double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
+/* The spread of the per-step times: a run whose steps are all slower differs from one with a few stalls. */
+static void step_spread(double *ms, int n) {
+    if (n < 2) return;
+    double head = 0.0, rest = 0.0;
+    const int h = n < 32 ? n / 2 : 16;
+    for (int i = 0; i < n; i++) { if (i < h) head += ms[i]; else rest += ms[i]; }
+    qsort(ms, (size_t)n, sizeof *ms, cmp_d);
+    printf("step ms: min %.3f, median %.3f, p90 %.3f, max %.3f; mean of the first %d %.3f, of the rest %.3f\n",
+           ms[0], ms[n / 2], ms[(9 * n) / 10], ms[n - 1], h, head / h, rest / (n - h));
+}
 
 /* What the card gave, by position: a digest per (position, layer) cell, the logits digest, the top token. */
 static uint8_t *cells, *lsha, d_cpu[DF_MAX_LAYER][32];
@@ -156,7 +197,7 @@ int main(int argc, char **argv) {
 #endif
     int block = DF_CARD_BLOCK, block_wide = DF_CARD_WIDE, block_deep = DF_CARD_DEEP;
     int f32_down = DF_CARD_F32_DOWN, par = DF_CARD_PAR, fuse = DF_CARD_FUSE;
-    int place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1, seqs = 0, r, pickc = 0;
+    int place = -1, hrel = 1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1, seqs = 0, r, pickc = 0;
     for (int i = 1; i < argc; i++) {
         if ((r = df_sampler_flag(&smp, argv[i], i + 1 < argc ? argv[i + 1] : NULL))) {
             if (r < 0) { fprintf(stderr, "refused: %s %s (--seed 0 .. 2^64 - 1, --temp 0 .. 16, --top-k 1 .. %d, --top-p above 0 up to 1, at most 6 decimals)\n", argv[i], i + 1 < argc ? argv[i + 1] : "with no value", DF_TOP_K_MAX); return 2; }
@@ -182,6 +223,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--block-deep") && i + 1 < argc) block_deep = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--f32-down")) f32_down = 1;
         else if (!strcmp(argv[i], "--par")) par = 1;
+        else if (!strcmp(argv[i], "--no-par")) par = 0;
         else if (!strcmp(argv[i], "--fuse") && i + 1 < argc) fuse = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--block-wide") && i + 1 < argc) block_wide = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--prefill")) prefill = 1;
@@ -189,6 +231,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--batch") && i + 1 < argc) batch = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--tensor") && i + 1 < argc) tensor = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--place") && i + 1 < argc) place = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--host-release") && i + 1 < argc) hrel = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--regs") && i + 1 < argc) { if (df_card_regs(atoi(argv[++i]))) { fprintf(stderr, "refused: --regs takes 0 to 255\n"); return 2; } }
         else if (!strcmp(argv[i], "--step-first") && i + 1 < argc) first = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--mtp") && i + 1 < argc) mtp = atoi(argv[++i]);
@@ -196,6 +239,27 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--mma-min") && i + 1 < argc) {
 #ifndef DF_METAL
             if (df_card_mma_min(atoi(argv[++i]))) { fprintf(stderr, "refused: --mma-min takes 1 to 4096\n"); return 2; }
+#else
+            ++i;
+#endif
+        }
+        else if (!strcmp(argv[i], "--short") && i + 1 < argc) {
+#ifndef DF_METAL
+            if (df_card_short(atoi(argv[++i]))) { fprintf(stderr, "refused: --short takes 0 to 8\n"); return 2; }
+#else
+            ++i;
+#endif
+        }
+        else if (!strcmp(argv[i], "--short-kinds") && i + 1 < argc) {
+#ifndef DF_METAL
+            if (df_card_short_kinds(atoi(argv[++i]))) { fprintf(stderr, "refused: --short-kinds takes 0 to 127\n"); return 2; }
+#else
+            ++i;
+#endif
+        }
+        else if (!strcmp(argv[i], "--attn") && i + 1 < argc) {
+#ifndef DF_METAL
+            if (df_card_attn(atoi(argv[++i]))) { fprintf(stderr, "refused: --attn takes 0 to 7\n"); return 2; }
 #else
             ++i;
 #endif
@@ -211,7 +275,7 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "refused: more than 8 files\n"); return 2; }
     }
     if (!ptx || !ids || np == 0) {
-        fprintf(stderr, "usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid] [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph] [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par] [--fuse N] [--prefill] [--batch N] [--tensor 0|1] [--step-first K] [--mtp D [--oracle FILE]] MODEL.gguf [MORE.gguf]\n");
+        fprintf(stderr, "usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid] [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph] [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par|--no-par] [--fuse N] [--prefill] [--batch N] [--tensor 0|1] [--step-first K] [--mtp D [--oracle FILE]] MODEL.gguf [MORE.gguf]\n");
         return 2;
     }
     if (pickc && (check || lout || seqs)) { fprintf(stderr, "refused: --pick-card takes none of --check, --logits, --seqs\n"); return 2; }
@@ -263,6 +327,9 @@ int main(int argc, char **argv) {
 
     char err[256], name[128], hex[65];
     uint8_t sha[32];
+#ifdef DF_CUDA
+    df_model_direct(K ? 0 : hrel);     /* as df_card_host_release below */
+#endif
     df_model *m = df_model_load_flags(paths, np, lflags, err, sizeof err);
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
     if (lflags) printf("BASE MISMATCH ALLOWED: mods may name another base; not a law run\n");
@@ -286,6 +353,10 @@ int main(int argc, char **argv) {
     }
     if (place >= 0 && df_card_place(place)) { fprintf(stderr, "refused: --place takes 0 or 1\n"); return 2; }
     if (tensor >= 0 && df_card_tensor(tensor)) { fprintf(stderr, "refused: --tensor takes 0 or 1\n"); return 2; }
+    if (hrel < 0 || hrel > 2) { fprintf(stderr, "refused: --host-release takes 0, 1 or 2\n"); return 2; }
+#ifdef DF_CUDA
+    df_card_host_release(hrel != 0 && !K);     /* on only when no CPU pass reads the weights */
+#endif
     df_card *c = df_card_new(m, n_ctx, ptx, name, (int)sizeof name, sha);
     if (mtp >= 0 && df_card_mtp(c, 1)) { fprintf(stderr, "refused: --mtp needs a model with an MTP block\n"); return 3; }
     df_hex(sha, 32, hex);
@@ -297,6 +368,12 @@ int main(int argc, char **argv) {
     }
     printf("weights on the card in %.1f s\n", now() - t0);
     df_ctx *cpu = K ? df_ctx_new(m, K, n_ctx, threads) : NULL;
+#ifdef DF_CUDA
+    if (!cpu) {
+        const double up = (double)df_card_host_released() / 1073741824.0;     /* bytes advised: the sweep covers the files again */
+        printf("host pages of the model files released: %.2f GiB as the weights went up, then a sweep of %.2f GiB\n", up, (double)df_model_release_host(m) / 1073741824.0);
+    }
+#endif
     if (grid) df_card_trace(c, on_card, NULL);
     if (cpu && grid) df_ctx_tap(cpu, on_cpu, NULL);
     df_card_profile(c, profile);
@@ -324,7 +401,9 @@ int main(int argc, char **argv) {
     printf("backend card, %d layers, n_embd %d, vocab %d, %d prompt tokens\n", m->n_layer, m->n_embd, m->n_vocab, n_tok);
 
     uint8_t state[64] = {0}, d[32], prompt[32] = {0};
-    double card_s = 0.0, cpu_s = 0.0, pre_s = 0.0;
+    double card_s = 0.0, cpu_s = 0.0, pre_s = 0.0, *step_ms = (double *)calloc((size_t)total, sizeof(double));
+    int n_ms = 0;
+    if (!step_ms) { fprintf(stderr, "refused: host memory\n"); return 3; }
     if (first < 0 || first > n_tok || !prefill) first = prefill ? 0 : n_tok;
     if (seqs) for (int q = 0, off = 0; q < n_seq; off += len[q++]) {     /* each text alone on a fresh context */
         df_card_reset(c);
@@ -349,7 +428,7 @@ int main(int argc, char **argv) {
             int32_t id = 0;
             t0 = now();
             if (df_card_step_id(c, t, &id)) { fprintf(stderr, "refused: step %d (token %d)\n", i, (int)t); return 3; }
-            card_s += now() - t0; stepped++;
+            step_ms[n_ms] = 1e3 * (now() - t0); card_s += step_ms[n_ms++] / 1e3; stepped++;
             next = top[i] = id;
             printf("pos %d token %d -> argmax %d (card)\n", i, (int)t, (int)id);
             for (int j = 0; j < n_stop; j++) if (next == stop[j]) total = i + 1;
@@ -359,7 +438,7 @@ int main(int argc, char **argv) {
         if (i < first || i >= n_tok) {
             t0 = now();
             if (df_card_step(c, t, want ? lg : NULL)) { fprintf(stderr, "refused: step %d (token %d)\n", i, (int)t); return 3; }
-            card_s += now() - t0; stepped++;
+            step_ms[n_ms] = 1e3 * (now() - t0); card_s += step_ms[n_ms++] / 1e3; stepped++;
             if (want) on_logits(NULL, i, lg);
         }
         if (cpu) {
@@ -442,6 +521,8 @@ int main(int argc, char **argv) {
                     grid ? ", every layer state and the logits" : ", logits", cpu_s > 0 ? checked / cpu_s : 0.0);
     if (prefill) printf("prefill %d tokens layer by layer, up to %d in a pass: %.2f s, %.2f tok/s\n", n_tok - first, batch, pre_s, pre_s > 0 ? (n_tok - first) / pre_s : 0.0);
     printf("card time %.2f s, %d steps, %.2f tok/s\n", card_s, stepped, card_s > 0 ? stepped / card_s : 0.0);
+    step_spread(step_ms, n_ms);
+    free(step_ms);
     df_card_report(c, stdout);
     if (cpu) df_ctx_free(cpu);
     df_card_free(c); df_model_free(m); free(lg2); free(tok); free(cells); free(lsha); free(top); free(top_v); free(len);
