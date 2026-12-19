@@ -28,8 +28,9 @@ if [ "${PACKED:-0}" = 1 ]; then
     packed=1
     option=-DDF_PACKED
 fi
-test_packed=$packed
-if [ "${WIDE:-0}" = 1 ]; then test_packed=1; fi
+# The 64-cell model runs every time: the fixtures keep at most 11 cells, so only it gives the step's
+# attention chains (lane or warp q: cells q, q + 32, ...) more than one term.
+test_packed=1
 if [ "$test_packed" = 1 ]; then
     # At 68 tokens selection starts. Through 71 the open pool has every possible length.
     python3 "$here/tools/make_tiny.py" "$out/top64.gguf" 1 top64 > /dev/null
