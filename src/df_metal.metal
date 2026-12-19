@@ -1660,52 +1660,6 @@ static inline gdn_input gdn_read(device const df_dev *g, int h, int j, int s, in
     V = conv_[2 * kd + h * S + js]; EG = CF(g->eg + so_)[h]; BE = CF(g->beta + so_)[h]; \
 } while (0)
 
-/* A pass's delta rule for S == 128 (the host picks it over k_gdn_ab_b): the state rows stay in
-   registers and the kernel needs none of k_gdn_ab_b's 32 KB of threadgroup memory, which held the GPU
-   to one threadgroup a core. */
-kernel void k_gdn_ab128_b(constant u64 &g_p [[buffer(0)]], constant u64 &l_p [[buffer(1)]],
-                       constant int &nslot [[buffer(2)]], constant u64 &slab [[buffer(3)]],
-                       constant u64 &sd [[buffer(4)]], constant u64 &ss [[buffer(5)]],
-                       uint gid [[thread_position_in_grid]]) {
-    device const df_dev *g = reinterpret_cast<device const df_dev *>(g_p);
-    device const df_dlayer *l = reinterpret_cast<device const df_dlayer *>(l_p);
-    const int t = (int)gid, w = t >> 5, s = t & 31, S = g->S, nw = (S + DF_GR - 1) / DF_GR, h = w / nw, j0 = DF_GR * (w % nw);
-    if (h >= g->nvh) return;
-    const int row = s >> 2, j = j0 + row;
-    device float *st = MF(l->st) + ((u64)h * 128 + j0) * 128 + s;
-    float a[8][4];
-    UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
-        a[r][q] = st[128 * (row ^ r) + 32 * q];
-    gdn_input in = gdn_read(g, h, j, s, 0, slab);
-    LOOP1 for (int b = 0; b < nslot; b++) {
-        const gdn_input now = in;
-        if (b + 1 < nslot) in = gdn_read(g, h, j, s, b + 1, slab);
-        float key[8] = {}, out[8] = {};
-        UNROLL_ALL for (int q = 0; q < 4; q++) UNROLL_ALL for (int r = 0; r < 8; r++) {
-            a[r][q] *= now.e;
-            key[r] = FMA(a[r][q], now.k[q], key[r]);
-        }
-        const float dj = (now.v - gdn_row_sum(key, s)) * now.beta;
-        WALL(deltas, dj);
-        UNROLL_ALL for (int r = 0; r < 8; r++) {
-            const float delta = WAT(deltas, dj, s ^ (4 * r));
-            UNROLL_ALL for (int q = 0; q < 4; q++) {
-                a[r][q] = FMA(now.k[q], delta, a[r][q]);
-                out[r] = FMA(a[r][q], now.q[q], out[r]);
-            }
-        }
-        const float y = gdn_row_sum(out, s);
-        if (!(s & 3)) MF(g->b + (u64)b * slab)[128 * h + j] = y * g->isn;
-        if (sd && b + 1 < nslot) {
-            device float *sn = SNAP(l->st, b) + ((u64)h * 128 + j0) * 128 + s;
-            UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
-                sn[128 * (row ^ r) + 32 * q] = a[r][q];
-        }
-    }
-    UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
-        st[128 * (row ^ r) + 32 * q] = a[r][q];
-}
-
 kernel void k_gdn_ab_b(constant u64 &g_p [[buffer(0)]], constant u64 &l_p [[buffer(1)]],
                        constant int &nslot [[buffer(2)]], constant u64 &slab [[buffer(3)]],
                        constant u64 &sd [[buffer(4)]], constant u64 &ss [[buffer(5)]],
@@ -1715,6 +1669,42 @@ kernel void k_gdn_ab_b(constant u64 &g_p [[buffer(0)]], constant u64 &l_p [[buff
     device const df_dlayer *l = reinterpret_cast<device const df_dlayer *>(l_p);
     const int t = (int)gid, w = t >> 5, s = t & 31, S = g->S, nw = (S + DF_GR - 1) / DF_GR, h = w / nw, j0 = DF_GR * (w % nw);
     if (h >= g->nvh) return;
+    if (S == 128 && nslot > 0) {
+        const int row = s >> 2, j = j0 + row;
+        device float *st = MF(l->st) + ((u64)h * 128 + j0) * 128 + s;
+        float a[8][4];
+        UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
+            a[r][q] = st[128 * (row ^ r) + 32 * q];
+        gdn_input in = gdn_read(g, h, j, s, 0, slab);
+        LOOP1 for (int b = 0; b < nslot; b++) {
+            const gdn_input now = in;
+            if (b + 1 < nslot) in = gdn_read(g, h, j, s, b + 1, slab);
+            float key[8] = {}, out[8] = {};
+            UNROLL_ALL for (int q = 0; q < 4; q++) UNROLL_ALL for (int r = 0; r < 8; r++) {
+                a[r][q] *= now.e;
+                key[r] = FMA(a[r][q], now.k[q], key[r]);
+            }
+            const float dj = (now.v - gdn_row_sum(key, s)) * now.beta;
+            WALL(deltas, dj);
+            UNROLL_ALL for (int r = 0; r < 8; r++) {
+                const float delta = WAT(deltas, dj, s ^ (4 * r));
+                UNROLL_ALL for (int q = 0; q < 4; q++) {
+                    a[r][q] = FMA(now.k[q], delta, a[r][q]);
+                    out[r] = FMA(a[r][q], now.q[q], out[r]);
+                }
+            }
+            const float y = gdn_row_sum(out, s);
+            if (!(s & 3)) MF(g->b + (u64)b * slab)[128 * h + j] = y * g->isn;
+            if (sd && b + 1 < nslot) {
+                device float *sn = SNAP(l->st, b) + ((u64)h * 128 + j0) * 128 + s;
+                UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
+                    sn[128 * (row ^ r) + 32 * q] = a[r][q];
+            }
+        }
+        UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int q = 0; q < 4; q++)
+            st[128 * (row ^ r) + 32 * q] = a[r][q];
+        return;
+    }
     threadgroup float *sm = sm_all + 1024 * (lid >> 5);
     const int kd = S * g->nk, ko = (h % g->nk) * S, js = j0 + s < S ? j0 + s : S - 1;
     device float *st = MF(l->st) + (u64)h * S * S;
