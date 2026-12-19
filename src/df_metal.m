@@ -582,7 +582,8 @@ const df_kernels df_metal = {
  * ============================================================================ */
 #ifndef DF_M1_ONLY
 
-static unsigned BXF = 256;   /* step product kernels: 8 simdgroups a threadgroup (was 2) */
+static unsigned BXF = 64;
+enum { BXF_METAL = 256 };   /* Metal's step product threadgroups when the caller passes the shared default (DF_CARD_BLOCK) */
 static unsigned BXW = 256;
 static unsigned BXD = 256;
 enum { BXP = 256 };
@@ -1324,7 +1325,7 @@ int df_card_dry(df_card *c, const char *probe_ptx) {
 int df_card_options(int block, int block_wide, int block_deep, int f32_down, int par, int fuse) {
     if (block < 32 || block > 1024 || block % 32 || block_deep < 32 || block_deep > 1024 || block_deep % 32) return 1;
     if (block_wide < 32 || block_wide > 512 || block_wide % 32) return 1;
-    BXF = (unsigned)block; BXW = (unsigned)block_wide; BXD = (unsigned)block_deep;
+    BXF = (unsigned)(block == DF_CARD_BLOCK ? BXF_METAL : block); BXW = (unsigned)block_wide; BXD = (unsigned)block_deep;
     opt_f32_down = f32_down; opt_par = 1; (void)par; opt_fuse = fuse;
     g_want_concurrent = 1;
     return 0;
