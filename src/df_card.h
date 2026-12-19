@@ -44,7 +44,8 @@ float *df_card_logits(df_card *c);
  * binary32 values the decoder gives, so the product reads them with no decode. Same bytes out
  * either way. par: in a recorded step, the launches of one stage do not wait for each other.
  * fuse (0 unless set): in a step a kernel that writes a vector writes its L-5 codes too, so the step
- * has a launch fewer: 1 the mixer's norm (also the recurrent norm with DF_PACKED), 2 its down product, 4 its up product, or a sum of these.
+ * has a launch fewer: 1 the mixer's norm (also the recurrent norm with DF_PACKED), 2 its down product, 4 its up product, or a sum of these
+ * (8 the edition 3 turns); a pass off the tensor cores takes 1 and 8 the same way.
  * Same bytes out either way.
  * Nonzero on a bad block size. */
 int df_card_options(int block, int block_wide, int block_deep, int f32_down, int par, int fuse);

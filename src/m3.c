@@ -63,7 +63,8 @@
  * --fuse N   in a step a kernel that writes a vector writes its L-5 codes too, in place of a launch
  *            for them: 1 the mixer's norm, 2 its down product, 4 its up product, 8 the edition 3 turns
  *            (H_64 of the experts' input and of the picked experts' vectors), or a sum (15 unless given:
- *            all four; on the 3090 Ti with --par, 15 measured 164 tok/s against 159 for 13; 0 none); same bytes out
+ *            all four; on the 3090 Ti with --par, 15 measured 164 tok/s against 159 for 13; 0 none); same bytes out.
+ *            A pass off the tensor cores (an MTP trunk pass) takes 1 and 8 the same way, each position's in its slot
  * --par      in a recorded step the launches of one stage (one per weight format) do not
  *            wait for each other (the default; --no-par: they do)
  * --f32-down hold the hyper-connection down weights on the card as the binary32 values the

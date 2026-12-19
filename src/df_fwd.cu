@@ -616,7 +616,7 @@ DEV void fwht64_pair(float *p0, float *p1, int s) {
     *p0 = (v0 + v1) * 0.125f;
     *p1 = (v0 - v1) * 0.125f;
 }
-/* q (a step; 0: none): the codes of y as well, runs 2w and 2w + 1 from the values the lanes hold,
+/* q (0: none): the codes of y as well, runs 2w and 2w + 1 from the values the lanes hold,
    which are the values k_act32 would read back, so the next stage needs no launch for them. */
 DEV void fwht64_body(int t, const float *x, float *y, int n, u8 *q) {
     const int w = t >> 5, s = t & 31;
@@ -630,7 +630,7 @@ DEV void fwht64_body(int t, const float *x, float *y, int n, u8 *q) {
     if (q) { act32_run(v0, q, n, 2 * w, s); act32_run(v1, q, n, 2 * w + 1, s); }
 }
 KERNEL k_fwht64(const float *x, float *y, int n, u8 *q) { fwht64_body(tid(), x, y, n, q); }
-KERNEL k_fwht64_b(const float *x, float *y, int n, u8 *q, SLOT_ARGS) { SLOT_OPEN; (void)q; fwht64_body(t, AT(const float *, x), AT(float *, y), n, 0); }
+KERNEL k_fwht64_b(const float *x, float *y, int n, u8 *q, SLOT_ARGS) { SLOT_OPEN; fwht64_body(t, AT(const float *, x), AT(float *, y), n, q ? AT(u8 *, q) : 0); }
 /* A step's codes of a stage's inputs (as k_act32), a warp per 64 elements, the inputs of jobs below
    nrot first turned in place as k_fwht64 turns them: the down products' codes and L-5b's turn of
    the picked experts' gated vectors in one launch. Every input that has codes here holds a multiple
@@ -960,8 +960,8 @@ KERNEL k_mvf_b(const df_job *jobs, int njobs, const int *pp, PASS_ARGS) {
 /* xn = rms_norm(residual) * wn. W warps per stream: each computes the stream's sum of
    squares (lane s holds stripe s) and writes one in W of the outputs, so no lane has a
    long run of writes behind the reduction. A warp's lanes hold a run of 32 outputs at a time, so
-   with xq (the codes of xn as a vector of n elements; a step, E a multiple of 32) it writes the
-   run's codes as well and the step has no launch of k_act32 for them (W = E / 32 then: a run a
+   with xq (the codes of xn as a vector of n elements; E a multiple of 32) it writes the run's codes
+   as well and the step or pass has no launch of k_act32 for them (W = E / 32 then: a run a
    warp, since a run's coding is three reductions one after the other). */
 DEV void rms_body(int t, const df_dev *g, const float *wn, u8 *xq, int n, int W) {
     int w = t >> 5, s = t & 31, E = g->E, st = w / W, part = w % W;
@@ -980,7 +980,7 @@ DEV void rms_body(int t, const df_dev *g, const float *wn, u8 *xq, int n, int W)
     }
 }
 KERNEL k_rms(const df_dev *g, const float *wn, u8 *xq, int n, int W) { rms_body(tid(), g, wn, xq, n, W); }
-KERNEL k_rms_b(const df_dev *g, const float *wn, u8 *xq, int n, int W, SLOT_ARGS) { SLOT_OPEN; (void)xq; (void)n; rms_body(t, AT(const df_dev *, g), wn, 0, 0, W); }
+KERNEL k_rms_b(const df_dev *g, const float *wn, u8 *xq, int n, int W, SLOT_ARGS) { SLOT_OPEN; rms_body(t, AT(const df_dev *, g), wn, xq ? AT(u8 *, xq) : 0, n, W); }
 
 /* A block's output element v joins the residual streams: residual[st][i] += v * 2 sigmoid(inject[st]).
    The weights are in injw (k_up_mix writes them). Lane 0 of the element's warp does it. */
@@ -1351,8 +1351,8 @@ KERNEL k_gdn_ab_w(const df_dev *g, const df_dlayer *l, int nslot, u64 slab, u64 
 }
 
 #ifdef DF_PACKED
-/* A coded step uses one warp per run. Each of those warps computes
-   the same norm of the head. A pass uses one warp per head. */
+/* A coded step or pass uses one warp per run. Each of those warps computes
+   the same norm of the head. Without codes, one warp per head. */
 DEV void gdn_norm_body(int t, const df_dev *g, const df_dlayer *l, u8 *xq) {
     const int w = t >> 5, s = t & 31, S = g->S, h = xq ? 32 * w / S : w;
     if (h >= g->nvh) return;
@@ -1374,8 +1374,7 @@ DEV void gdn_norm_body(int t, const df_dev *g, const df_dlayer *l, u8 *xq) {
 KERNEL k_gdn_norm_code(const df_dev *g, const df_dlayer *l, u8 *xq) { gdn_norm_body(tid(), g, l, xq); }
 KERNEL k_gdn_norm_code_b(const df_dev *g, const df_dlayer *l, u8 *xq, SLOT_ARGS) {
     SLOT_OPEN;
-    (void)xq;
-    gdn_norm_body(t, AT(const df_dev *, g), l, 0);
+    gdn_norm_body(t, AT(const df_dev *, g), l, xq ? AT(u8 *, xq) : 0);
 }
 #else
 /* Warp per value head: out = rms_norm(out) * ssm_norm * sigmoid(z). */

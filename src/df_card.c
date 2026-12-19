@@ -1061,11 +1061,12 @@ static void kick_f(df_card *c, int tiles, void **p) {
 }
 static int mpass(const df_card *c) { return c->nb && c->nb >= opt_mma_min && c->mma && c->pq; }   /* a pass on the tensor cores */
 static int on_m(const df_card *c, stage_t s) { return mpass(c) && s.m_ok; }
-/* In a step the kernel that writes vector x of n elements can write its codes as well. made: where
-   (0: no job reads them, or this is a pass); wrote, after that launch: the next stage that reads
-   the codes of x alone needs no launch for them. */
+/* In a step the kernel that writes vector x of n elements can write its codes as well; in a pass off
+   the tensor cores the norm (1) and the turn (8) can, each position's in its slot. made: where (0: no
+   job reads them, or they are left to a launch of their own); wrote, after that launch: the next
+   stage that reads the codes of x alone needs no launch for them. */
 static cu_ptr made(const df_card *c, int which, cu_ptr x, int n) {
-    if (c->nb || !(opt_fuse & which) || n % 32) return 0;
+    if ((c->nb && (mpass(c) || (which & ~9))) || !(opt_fuse & which) || n % 32) return 0;
     for (int i = 0; i < n_qreg; i++) if (qreg[i].x == x && qreg[i].n == n) return at(c, qreg[i].q);
     return 0;
 }
@@ -1139,7 +1140,7 @@ static void mark(df_card *c, int what) {
     c->prof[what] += t - c->t_last; c->t_last = t;
 }
 #endif
-/* xn for the mixer; in a step its codes too, if the next stage reads them (a run of 32 lies in one stream). */
+/* xn for the mixer; its codes too, if the next stage reads them (made; a run of 32 lies in one stream). */
 static void rms(df_card *c, cu_ptr wn) {
     const df_dev *g = &c->g;
     cu_ptr G = at(c, c->G), xq = g->E % 32 ? 0 : made(c, 1, g->xn, g->hc * g->E);
@@ -1192,10 +1193,10 @@ static void linear(df_card *c, clayer *L) {
         else fire(c, c->k_gdn_ab.b, (size_t)g->nvh * (size_t)((g->S + DF_GR - 1) / DF_GR) * 32, 256, h);     /* a warp takes DF_GR rows; shared memory is laid out for blocks of 256 threads */
     } else kick(c, c->k_gdn_ab, (size_t)g->nvh * g->S * 32, a, 2);
 #ifdef DF_PACKED
-    /* Only a step with a coded output product and whole 32-element runs per head. */
+    /* Only a step or a pass off the tensor cores, with a coded output product and whole 32-element runs per head. */
     const df_job *out = jobs_of(c, L->attn_out);
     const int vd = g->nvh * g->S;
-    cu_ptr xq = (opt_fuse & 1) && !c->nb && !(g->S % 32) && out->x == g->b && out->n_in == vd &&
+    cu_ptr xq = (opt_fuse & 1) && !(c->nb && mpass(c)) && !(g->S % 32) && out->x == g->b && out->n_in == vd &&
                 L->attn_out.qw == vd / 32 && out->q0 == 0 ? out->xq : 0;
     void *norm[] = {&G, &L->L, &xq};
     kick(c, c->k_gdn_norm, (size_t)(xq ? vd / 32 : g->nvh) * 32, norm, 3);
@@ -1294,7 +1295,8 @@ static void pack_group(df_card *c, cu_ptr G, cu_ptr jobs, int groups, int down, 
 
 /* Edition 3, L-5b: y = (1/8) H_64 x on n elements (y may be x). y0: y's address in slot 0. In a step
    with --fuse 8 the launch writes y's codes too, if a stage reads them (made), and the next stage
-   that reads y alone needs no launch for them; else that stage codes y again. */
+   that reads y alone needs no launch for them; else that stage codes y again. A pass off the tensor
+   cores does the same. */
 static void fwht(df_card *c, cu_ptr x, cu_ptr y, cu_ptr y0, int n) {
     cu_ptr q = made(c, 8, y0, n);
     void *a[] = {&x, &y, &n, &q};
@@ -1302,14 +1304,14 @@ static void fwht(df_card *c, cu_ptr x, cu_ptr y, cu_ptr y0, int n) {
     kick(c, c->k_fwht64, (size_t)(n / 64) * 32, a, 4);
     wrote(c, q, y0, n);
 }
-/* In a step with --fuse 8: L-5b's turn of the U picked experts' vectors (g, U F elements in place) and
+/* In a step, or a pass off the tensor cores, with --fuse 8: L-5b's turn of the U picked experts' vectors (g, U F elements in place) and
    the codes of the down stage's inputs in one launch (k_act64r), where the stage's coded inputs are
    the U vectors g + a F (jobs 0 .. U - 1) and others, each a multiple of 64 elements from an even run. */
 static int act64r(df_card *c, stage_t s) {
     const df_dev *g = &c->g;
     const df_job *j = jobs_of(c, s);
     int U = g->n_used, nj = s.n;
-    if (c->nb || !(opt_fuse & 8) || !s.qw || s.n < U || g->F % 64) return 0;
+    if ((c->nb && mpass(c)) || !(opt_fuse & 8) || !s.qw || s.n < U || g->F % 64) return 0;
     for (int i = 0; i < s.n; i++) {
         if (i < U && (j[i].x != g->g + 4 * (cu_ptr)i * (cu_ptr)g->F || j[i].n_in != g->F || j[i].q0 < 0)) return 0;
         if (j[i].q0 >= 0 && (j[i].q0 % 2 || j[i].n_in % 64)) return 0;
