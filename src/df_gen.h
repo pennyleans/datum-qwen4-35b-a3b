@@ -21,6 +21,8 @@ typedef struct {
     volatile int *cancel;       /* nonzero: no further id */
     int think_max;              /* > 0: the answer starts in its think block, and its think_max-th id there is think_close */
     int32_t think_close;
+    const df_run_pic *pics; int n_pics;       /* pictures among the prompt (df_run_feed_pics), their rows from rows */
+    df_rows_fn rows; void *rows_user;
 } df_gen_opts;
 
 typedef struct {

@@ -22,6 +22,11 @@ int32_t df_chat_id(const df_chat *c, int control);
 typedef struct {
     const char *effort; int preserve;
     void (*seg)(void *user, int special, const char *s, size_t n); void *seg_user;
+    /* image, when set, reads each picture in order (an image or image_url content part, or a string of an
+     * Ollama message's images) and gives the rows it becomes, or -1 with the reason in err. A picture renders
+     * as <|vision_start|>, that many <|image_pad|>, <|vision_end|>, as upstream with its pad expanded. Without
+     * it a picture is refused. Video and audio are refused. */
+    int (*image)(void *user, const dj *part, char *err, int cap); void *image_user;
 } df_chat_opts;
 
 /* The prompt: ids (malloc'd) and their count, or -1 with the reason in err (a 400 for the server).

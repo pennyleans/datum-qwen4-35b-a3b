@@ -1,8 +1,10 @@
 #!/bin/sh
 # One command: build with the local C compiler, run, and compare with the pinned digests (DIGESTS).
-#   1. the 11 kernels on the fixtures, and the 4 of edition 3          (seconds, any machine)
+#   1. the 11 kernels on the fixtures, the 4 of edition 3 and dots     (seconds, any machine);
+#      pictures decoded and resized, and the vision tower when VISION is set
 #   2. the forward pass on the small synthetic model                   (needs tiny.gguf, see below),
 #      the same with edition 3 experts and n-gram table (fixtures/tiny_gt*.gguf), and the L-8b refusals;
+#      picture cells (fixtures/pic.script);
 #      datum (chat and serve): one context across prompts, JSON mode, the server's APIs (python3)
 #   3. the same on this machine's NVIDIA card, from the committed PTX  (when the driver library is present)
 #   4. the real model, when its two files are given: the tokenizer, the CPU, then the card; the stock pair
@@ -11,7 +13,8 @@
 # Environment: CC (compiler), OUT (work directory, default a temporary one), THREADS (default: all),
 #   TINY (another path for the small model fixtures/tiny.gguf; when neither exists tools/make_tiny.py writes it,
 #   which needs python3 with numpy and gguf), CARD=0 skips the card, CARD=1 requires it,
-#   ENCODER (encoding_qwen4.py of Qwen/Qwen4-35B-A3B: datum's chat prompts are checked against it).
+#   ENCODER (encoding_qwen4.py of Qwen/Qwen4-35B-A3B: datum's chat prompts are checked against it),
+#   VISION (mmproj-BF16.gguf of unsloth/Qwen4-35B-A3B-GGUF: the vision tower is checked on fixtures/vis.png).
 # Prints PASS, SKIP or FAIL per step and writes OUT/receipt.json. Exit status 0 only when no step failed.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -94,6 +97,43 @@ for b in ref $be; do
 done
 cat "$out/gtkernels.txt" >> "$out/kernels.txt"
 [ $gt_ok = 1 ] && note PASS "4 edition 3 kernels equal the pinned digests ($kern_list)"
+
+# ---- 1c0. dots: many L-4 pairs at once (the vision tower's products) equal dot byte for byte ----
+$cc $base $fl $core "$here/src/dots.c" $extra -lm -o "$out/dots"
+if "$out/dots" > "$out/dots.txt" 2>&1; then note PASS "dots ($be): $(awk '{print $3}' "$out/dots.txt") pairs equal the reference dot"
+else cat "$out/dots.txt"; note FAIL "dots ($be) differ from the reference dot"; fi
+
+# ---- 1c. pictures (decode, size, resize) and, when VISION names the stock projector file, the vision tower ----
+vis_px=""; vis_sha=""; vis_rows=""
+$cc $base $fl $omp "$here/src/vis.c" "$here/src/df_vis.c" "$here/src/df_img.c" "$here/src/df_gguf.c" \
+    "$here/src/df_math.c" "$here/src/df_trig.c" $core $extra -lm -o "$out/vis"
+for a in "" "--max-tokens 8" "--min-tokens 128"; do
+    for f in ppm png jpg; do "$out/vis" --pixels $a "$here/fixtures/vis.$f" || echo "refused $f $a"; done
+done > "$out/vis-pixels.txt"
+vis_px=$(sum "$out/vis-pixels.txt")
+[ "$vis_px" = "$(pin vis_pixels)" ] && note PASS "pictures: PPM, PNG and JPEG decoded and resized to three sizes equal the pinned digest" ||
+    { cat "$out/vis-pixels.txt"; note FAIL "pictures gave $vis_px, pinned $(pin vis_pixels)"; }
+if [ -n "${VISION:-}" ]; then
+    vis_sha=$(sum "$VISION")
+    if [ "$vis_sha" != "$(pin vis_file)" ]; then note FAIL "VISION is not the pinned projector file: $vis_sha"
+    else
+        chk=""; [ "$be" = ref ] || chk="--check ref"
+        # shellcheck disable=SC2086
+        "$out/vis" --threads "$threads" $chk "$VISION" "$here/fixtures/vis.png" > "$out/vis-rows.txt" 2>&1 || true
+        vis_rows=$(awk '/^rows / {print $7}' "$out/vis-rows.txt")
+        if [ "$vis_rows" = "$(pin vis_rows)" ] && ! grep -q DIFFER "$out/vis-rows.txt"; then
+            note PASS "vision tower ($be${chk:+ and ref}): 30 rows of fixtures/vis.png equal the pinned digest"
+        else cat "$out/vis-rows.txt"; note FAIL "vision tower gave $vis_rows, pinned $(pin vis_rows)"; fi
+        if [ "$be" = avx2 ]; then     # the Metal tower's arithmetic with flush-to-zero, as Apple's GPU computes
+            $cc $base $fl $omp "$here/src/visftz.c" "$here/src/df_vis.c" "$here/src/df_img.c" "$here/src/df_gguf.c" \
+                "$here/src/df_math.c" "$here/src/df_trig.c" $core $extra -lm -o "$out/visftz"
+            d=$("$out/visftz" --ftz "$VISION" "$here/fixtures/vis.png" 2>&1 | awk '/^rows / {print $7}')
+            [ "$d" = "$(pin vis_rows)" ] && note PASS "Metal tower arithmetic with flush-to-zero (visftz): 30 rows equal the pinned digest" ||
+                note FAIL "visftz --ftz gave $d, pinned $(pin vis_rows)"
+        fi
+    fi
+else note SKIP "vision tower: set VISION to mmproj-BF16.gguf of unsloth/Qwen4-35B-A3B-GGUF"
+fi
 
 # IDs 999 and 998 cannot stop generation because the tiny model has only 512 tokens.
 check_ask() {
@@ -225,6 +265,35 @@ if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ]; then
     fi
 fi
 
+# ---- 2c'. picture cells: fixtures/pic.script (text, a 5 x 3 picture, text, a 2 x 4 picture, text) ----
+# Picture rows in place of token embeddings at M-RoPE positions [t, y, x] (VISION.md, trunk side). Token by token
+# and layer by layer, ref and this machine's kernels, the MTP block on, a stash taken after each picture and
+# restored into a reset context, and greedy tokens with drafts after the script: one digest.
+pic_logits=""
+if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ] && [ "$(sum "$mtpf")" = "$(pin tiny_mtp_file)" ]; then
+    $cc $base $fl $omp "$here/src/m2pic.c" $fwd $extra -lm -o "$out/m2pic"
+    ok=1; ps="$here/fixtures/pic.script"
+    pic_logits=$("$out/m2pic" --backend $be --script "$ps" "$tiny" | awk '/logits digest/ {print $NF}')
+    [ "$pic_logits" = "$(pin tiny_pic_logits)" ] || { note FAIL "picture cells gave $pic_logits, pinned $(pin tiny_pic_logits)"; ok=0; }
+    for run in "--backend ref" "--prefill" "--threads $threads --prefill" "--mtp" "--stash 3" "--stash 7 --prefill --mtp"; do
+        # shellcheck disable=SC2086
+        "$out/m2pic" --backend $be $run --script "$ps" "$mtpf" "$tiny" > "$out/pic-run.log" 2>&1 || ok=0
+        d=$(awk '/logits digest/ {print $NF}' "$out/pic-run.log")
+        [ "$d" = "$pic_logits" ] && ! grep -q DIFFER "$out/pic-run.log" || { cat "$out/pic-run.log"; note FAIL "picture cells, $run, gave $d"; ok=0; }
+    done
+    for run in "--gen 12 0" "--mtp --gen 12 3" "--mtp --prefill --gen 12 7"; do
+        # shellcheck disable=SC2086
+        d=$("$out/m2pic" --backend $be $run --script "$ps" "$mtpf" "$tiny" | awk '/logits digest/ {print $NF}')
+        [ "$d" = "$(pin tiny_pic_gen)" ] || { note FAIL "picture cells then greedy, $run, gave $d, pinned $(pin tiny_pic_gen)"; ok=0; }
+    done
+    [ $ok = 1 ] && note PASS "picture cells: logits digest $pic_logits (steps and layer by layer, MTP on, stash after each picture, then greedy with D 0, 3, 7)"
+    # the run layer (chat and serve): pictures among prompt ids, kept, rewound and stashed by their keys
+    $cc $base $fl $omp "$here/src/runpic.c" "$here/src/df_run.c" $fwd $extra -lm -o "$out/runpic"
+    "$out/runpic" --target "$threads" "$tiny" > "$out/runpic.log" 2>&1 &&
+        note PASS "pictures in the run layer: $(grep -c '^PASS' "$out/runpic.log") prompts reuse, rewind and stash by picture key, each as if alone" ||
+        { grep '^FAIL' "$out/runpic.log" || tail -3 "$out/runpic.log"; note FAIL "pictures in the run layer (log: $out/runpic.log)"; }
+fi
+
 # ---- 2d. converter: gtcal table (C) writes the n-gram table bytes of tools/quant_gt.py table (numpy) ----
 # A seeded Q8_0 table of 20,000 rows of 128 (one all-zero row), converted to GT1, GT2 and GT4_E128 both ways.
 if python3 -c "import numpy" 2>/dev/null; then
@@ -275,11 +344,22 @@ if [ -n "$tiny_logits" ]; then
         if python3 "$here/tools/check_serve.py" "$datum_cpu" "$threads" "$out/tiny_chat.gguf" > "$out/serve-cpu.log" 2>&1; then
             note PASS "datum serve on the synthetic chat model ($be): $(grep -c '^PASS' "$out/serve-cpu.log") checks of the OpenAI and Ollama APIs"
         else
-            grep '^FAIL' "$out/serve-cpu.log"; note FAIL "datum serve ($be; log: $out/serve-cpu.log)"
+            grep '^FAIL' "$out/serve-cpu.log" || true; note FAIL "datum serve ($be; log: $out/serve-cpu.log)"
+        fi
+        if [ -n "${VISION:-}" ] && [ "$(sum "$VISION")" = "$(pin vis_file)" ] &&
+           python3 "$here/tools/make_tiny_chat.py" "$tiny" "$here/README.md" "$out/tiny_chat_vis.gguf" --vision; then
+            # an Ollama message's images, then an OpenAI image_url part: the prompt ids with each picture's rows
+            python3 -c 'import base64, json, sys; b = base64.b64encode(open(sys.argv[1], "rb").read()).decode()
+print(json.dumps({"messages": [{"role": "user", "content": "Describe.", "images": [b]}, {"role": "assistant", "content": "A picture."},
+    {"role": "user", "content": [{"type": "image_url", "image_url": "data:image/jpeg;base64," + b}, {"type": "text", "text": "again"}]}]}))' \
+                "$here/fixtures/vis.jpg" > "$out/pic-request.json"
+            d=$("$datum_cpu" ids --mmproj "$VISION" 1 "$out/tiny_chat_vis.gguf" < "$out/pic-request.json" | (sha256sum 2>/dev/null || shasum -a 256) | awk '{print $1}')
+            [ "$d" = "$(pin tiny_vis_ids)" ] && note PASS "datum: picture parts render as vision_start, one image_pad a row, vision_end (Ollama images and image_url)" ||
+                note FAIL "datum: picture request ids gave $d, pinned $(pin tiny_vis_ids)"
         fi
         if [ -n "${ENCODER:-}" ]; then
             python3 "$here/tools/check_chat.py" "$ENCODER" "$datum_cpu" "$out/tiny_chat.gguf" > "$out/chat.log" 2>&1 &&
-                note PASS "datum: $(tail -1 "$out/chat.log" | sed 's/^PASS //')" || { grep '^FAIL' "$out/chat.log"; note FAIL "datum: chat rendering (log: $out/chat.log)"; }
+                note PASS "datum: $(tail -1 "$out/chat.log" | sed 's/^PASS //')" || { grep '^FAIL' "$out/chat.log" || true; note FAIL "datum: chat rendering (log: $out/chat.log)"; }
         else
             note SKIP "datum: chat rendering vs the upstream encoder (set ENCODER to encoding_qwen4.py of Qwen/Qwen4-35B-A3B)"
         fi
@@ -296,7 +376,9 @@ ptx_sha=$(sum "$ptx"); ptx80_sha=$(sum "$here/ptx/df_fwd80.ptx"); metal_sha=$(su
 device=""; card_logits=""; card_root=""; tensor=""; prefill_root=""; mod_arg=""; mod_sha=""; mod_file=""; card_gt=""; card_mtp=""
 [ "$ptx_sha" = "$(pin ptx_fwd)" ] || note FAIL "ptx/df_fwd.ptx is $ptx_sha, pinned $(pin ptx_fwd)"
 [ "$ptx80_sha" = "$(pin ptx_fwd80)" ] || note FAIL "ptx/df_fwd80.ptx is $ptx80_sha, pinned $(pin ptx_fwd80)"
+[ "$(sum "$here/ptx/df_vis.ptx")" = "$(pin ptx_vis)" ] || note FAIL "ptx/df_vis.ptx is $(sum "$here/ptx/df_vis.ptx"), pinned $(pin ptx_vis)"
 [ "$metal_sha" = "$(pin metal_fwd)" ] || note FAIL "src/df_metal.metal is $metal_sha, pinned $(pin metal_fwd)"
+[ "$(sum "$here/src/df_vis.metal")" = "$(pin metal_vis)" ] || note FAIL "src/df_vis.metal is $(sum "$here/src/df_vis.metal"), pinned $(pin metal_vis)"
 check_card() {
     log=$1; shift
     "$out/m3" $mod_arg "$mod_file" --ids "$here/fixtures/tiny.ids" --grid --check ref "$@" "$tiny" > "$log" 2>&1 &&
@@ -330,6 +412,15 @@ check_card_taps() {
         "$out/gtcal" tap-card "$layers" 32 "$batch" "$here/fixtures/tiny.ids" "$ptx" "$@" > "$out/taps-card.bin" 2>> "$log" &&
         cmp "$out/taps-cpu.bin" "$out/taps-card.bin" >> "$log" 2>&1
 }
+# a test driver on this machine's card: card_bin OUT SOURCES...
+card_bin() {
+    o=$1; shift
+    if [ "$card_be" = metal ]; then
+        $cc $base $fl $omp -DDF_METAL "$@" "$here/src/df_metal.m" $fwd $extra -fobjc-arc -framework Foundation -framework Metal -lm -o "$o"
+    else
+        $cc $base $fl $omp -DDF_CUDA "$@" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$o"
+    fi
+}
 if [ "$card" = 1 ] && [ -z "$card_be" ]; then
     note FAIL "CARD=1 and no supported GPU (NVIDIA CUDA or Apple Metal) on this machine"
 elif [ "$card" = 1 ]; then
@@ -350,7 +441,7 @@ elif [ "$card" = 1 ]; then
         if [ -f "$out/tiny_chat.gguf" ]; then
             python3 "$here/tools/check_serve.py" "$bin" "$target" "$out/tiny_chat.gguf" > "$out/serve-card.log" 2>&1 &&
                 note PASS "datum serve on the card: $(grep -c '^PASS' "$out/serve-card.log") checks of the OpenAI and Ollama APIs" ||
-                { grep '^FAIL' "$out/serve-card.log"; note FAIL "datum serve on the card (log: $out/serve-card.log)"; }
+                { grep '^FAIL' "$out/serve-card.log" || true; note FAIL "datum serve on the card (log: $out/serve-card.log)"; }
         fi
         if check_card "$out/card-tiny.log"; then
             note PASS "card: synthetic steps match the CPU at every layer and in the logits"
@@ -386,6 +477,20 @@ elif [ "$card" = 1 ]; then
                 note FAIL "card: MTP synthetic model differs (logs: $out/card-mtp.log, $out/card-mtp-oracle.log)"
             fi
         fi
+        if [ -n "$pic_logits" ]; then
+            card_bin "$out/m2pic-card" "$here/src/m2pic.c"
+            ok=1; ps="$here/fixtures/pic.script"
+            for run in "" "--prefill" "--mtp" "--stash 3" "--stash 7 --prefill --mtp" "--gen 12 0" "--mtp --gen 12 3" "--mtp --prefill --gen 12 7"; do
+                case "$run" in *--gen*) want=$(pin tiny_pic_gen) ;; *) want=$pic_logits ;; esac
+                # shellcheck disable=SC2086
+                "$out/m2pic-card" --card "$mod_file" $run --script "$ps" "$mtpf" "$tiny" > "$out/card-pic.log" 2>&1 || ok=0
+                d=$(awk '/logits digest/ {print $NF}' "$out/card-pic.log")
+                [ "$d" = "$want" ] && ! grep -q DIFFER "$out/card-pic.log" || { tail -3 "$out/card-pic.log"; note FAIL "card: picture cells, $run, gave $d"; ok=0; }
+            done
+            card_bin "$out/runpic-card" "$here/src/runpic.c" "$here/src/df_run.c"
+            "$out/runpic-card" --target "$mod_file" "$tiny" > "$out/card-runpic.log" 2>&1 || { grep '^FAIL' "$out/card-runpic.log" || tail -3 "$out/card-runpic.log"; note FAIL "card: pictures in the run layer (log: $out/card-runpic.log)"; ok=0; }
+            [ $ok = 1 ] && note PASS "card: picture cells equal the CPU's (steps, layer by layer, MTP, stash, greedy with D 0, 3, 7; the run layer's reuse and stash)"
+        fi
         if [ "$card_be" = cuda ]; then
             $cc $base $fl $omp -DDF_CUDA "$here/src/gtcal.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/gtcal"
             if check_card_taps "$out/card-taps.log" 0,3,5 7 "$tiny" &&
@@ -398,6 +503,22 @@ elif [ "$card" = 1 ]; then
         fi
     else
         note SKIP "card: synthetic model not run (no tiny.gguf)"
+    fi
+    if [ -n "${VISION:-}" ] && [ "$vis_sha" = "$(pin vis_file)" ]; then
+        if [ "$card_be" = cuda ]; then
+            $cc $base $fl $omp -DDF_CUDA "$here/src/vis.c" "$here/src/df_vis.c" "$here/src/df_vis_card.c" "$here/src/df_img.c" \
+                "$here/src/df_gguf.c" "$here/src/df_math.c" "$here/src/df_trig.c" $core $extra -ldl -lm -o "$out/vis-card"
+            vis_mod=$here/ptx/df_vis.ptx
+        else
+            $cc $base $fl $omp -DDF_METAL "$here/src/vis.c" "$here/src/df_vis.c" "$here/src/df_vis_metal.m" "$here/src/df_img.c" \
+                "$here/src/df_gguf.c" "$here/src/df_math.c" "$here/src/df_trig.c" $core $extra -fobjc-arc -framework Foundation -framework Metal -lm -o "$out/vis-card"
+            vis_mod=$here/src/df_vis.metal
+        fi
+        "$out/vis-card" --threads "$threads" --card "$vis_mod" "$VISION" "$here/fixtures/vis.png" > "$out/vis-card.txt" 2>&1 || true
+        d=$(awk '/card digest/ {print $7}' "$out/vis-card.txt")
+        if [ "$d" = "$(pin vis_rows)" ] && grep -q "^card against .*: same bytes" "$out/vis-card.txt"; then
+            note PASS "card: vision tower ($device): 30 rows of fixtures/vis.png equal the CPU's and the pin"
+        else cat "$out/vis-card.txt"; note FAIL "card: vision tower gave $d, pinned $(pin vis_rows)"; fi
     fi
 else
     note SKIP "card: no supported GPU on this machine (or CARD=0)"
@@ -456,7 +577,9 @@ commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/
     printf ' "synthetic": {"file_sha256": "%s", "logits": "%s"},\n' "$tiny_sha" "$tiny_logits"
     printf ' "edition3": {"synthetic_logits": "%s", "synthetic_e2_logits": "%s", "synthetic_e4_logits": "%s", "refusals": %s},\n' "$gt_logits" "$gt_e2_logits" "$gt_e4_logits" "$gt_refused"
     printf ' "mtp": {"synthetic_logits": "%s"},\n' "$mtp_logits"
+    printf ' "pictures": {"synthetic_logits": "%s"},\n' "$pic_logits"
     printf ' "card": {"device": "%s", "backend": "%s", "ptx_sha256": "%s", "ptx80_sha256": "%s", "metal_sha256": "%s", "tensor_module": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "prefill_grid_root": "%s", "synthetic_gt_logits": "%s", "synthetic_mtp_logits": "%s", "model_logits": "%s"},\n' "$device" "$card_be" "$ptx_sha" "$ptx80_sha" "$metal_sha" "$tensor" "$card_logits" "$card_root" "$prefill_root" "$card_gt" "$card_mtp" "$model_card"
+    printf ' "vision": {"pixels": "%s", "file_sha256": "%s", "rows": "%s"},\n' "$vis_px" "$vis_sha" "$vis_rows"
     printf ' "tokenizer": {"cases_sha256": "%s", "ids": "%s", "bytes": "%s"},\n' "$(pin tok_cases)" "$tok_ids" "$tok_bytes"
     printf ' "model": {"file_sha256": "%s", "table_sha256": "%s", "logits": "%s"}\n}\n' "$model_sha" "$table_sha" "$model_logits"
 } > "$out/receipt.json"

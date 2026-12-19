@@ -268,7 +268,7 @@ static inline int dev_sm_count(void) { int v = 0, r = cg.dev_attr(&v, 16, cu_dev
 #endif
 #endif
 
-#ifndef DF_INFERENCE
+#if !defined(DF_INFERENCE) && !defined(DF_GLUE_ONLY)     /* DF_GLUE_ONLY: the driver glue alone (df_vis_card.c) */
 /* ---- M1 kernel wrappers ---- */
 
 enum { BX = 128, NSCRATCH = 6, NWEIGHTS = 16 };
@@ -421,5 +421,5 @@ static void matvec_any(int type, const void *w, int n_in, int n_out, const float
 
 const df_kernels df_cuda = {"cuda", act_quant, iq4xs_exact, q4k_exact, iq4xs_float, q4k_float,
                             bf16_matvec, f32_matvec, sum, sumsq, rmsnorm, expv, softmax, df_topk, matvec_any, dot_host,
-    df_act32_quant, df_int_matvec};
+    df_act32_quant, df_int_matvec, NULL};
 #endif
