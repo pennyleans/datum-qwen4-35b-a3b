@@ -1983,10 +1983,11 @@ static int pass_size(const df_model *m, int pos, int n) {
     return n;
 }
 
-/* DF_NX (default 1): form the next pass's host parts while the GPU runs the current pass; 0 = in turn. */
+/* DF_NX (default 256): form the next pass's host parts while the GPU runs the current pass; above 1, a
+   prompt longer than one pass also starts with a pass of at most DF_NX positions; 0 = in turn. */
 static int opt_nx(void) {
     static int v = -1;
-    if (v < 0) { const char *e = getenv("DF_NX"); v = e && *e ? atoi(e) : 1; }
+    if (v < 0) { const char *e = getenv("DF_NX"); v = e && *e ? atoi(e) : 256; }
     return v;
 }
 
@@ -2011,7 +2012,9 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
             const double tp0 = now_s(), gp0 = g_gpu_s;
             double tp1 = tp0, tp2 = tp0;
 #endif
-            n = pass_size(m, c->pos, T - t0 < c->n_slot ? T - t0 : c->n_slot);
+            n = T - t0 < c->n_slot ? T - t0 : c->n_slot;
+            if (!t0 && c->host_nx && opt_nx() > 1 && n < T && n > opt_nx()) n = opt_nx();   /* a short first pass: less host input before the GPU starts */
+            n = pass_size(m, c->pos, n);
             w0 = !fn ? n : from > t0 ? from - t0 : 0;
             {
                 int nw = hcd + E + 128 + DF_ST_N, bad = 0, b;
