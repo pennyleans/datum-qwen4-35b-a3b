@@ -1537,7 +1537,7 @@ static void linear(df_card *c, clayer *L) {
 
     const df_job *out = jobs_of(c, L->attn_out);
     const int vd = g->nvh * g->S;
-    cu_ptr xq = (opt_fuse & 1) && !c->nb && !(g->S % 32) && out->x == g->b && out->n_in == vd &&
+    cu_ptr xq = (opt_fuse & 1) && !(g->S % 32) && out->x == g->b && out->n_in == vd &&
                 L->attn_out.qw == vd / 32 && out->q0 == 0 ? out->xq : 0;
     void *norm[] = {&G, &L->L, &xq};
     kick(c, c->k_gdn_norm, (size_t)(xq ? vd / 32 : g->nvh) * 32, norm, 3);

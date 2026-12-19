@@ -1764,9 +1764,8 @@ kernel void k_gdn_norm_code(constant u64 &g [[buffer(0)]], constant u64 &l [[buf
 kernel void k_gdn_norm_code_b(constant u64 &g [[buffer(0)]], constant u64 &l [[buffer(1)]], constant u64 &xq [[buffer(2)]],
                               constant int &per [[buffer(3)]], constant int &nslot [[buffer(4)]], constant u64 &slab [[buffer(5)]],
                               uint gid [[thread_position_in_grid]]) {
-    (void)xq;
     int t = (int)gid, sb = t / per; if (sb >= nslot) return; t -= sb * per; const u64 so = (u64)sb * slab;
-    gdn_norm_body(t, AT(device const df_dev *, g), reinterpret_cast<device const df_dlayer *>(l), nullptr);
+    gdn_norm_body(t, AT(device const df_dev *, g), reinterpret_cast<device const df_dlayer *>(l), xq ? AT(device u8 *, xq) : nullptr);
 }
 
 /* ---- Softmax ---- */
@@ -2711,7 +2710,10 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
         UNROLL_ALL for (int e = 0; e < NM * 8; e++) p[e] = 0.0f;
         if (J) {
             threadgroup_barrier(mem_flags::mem_threadgroup);
-            for (int u = t; u < NM * TT_ROWS * J; u += TT_THREADS) {
+            /* one loop over the row runs, then the column runs: the threads split the whole round (a pass of
+               one stripe would leave half of them idle if rows and columns went one after the other) */
+            for (int u0 = t; u0 < (NM * TT_ROWS + TT_COLS) * J; u0 += TT_THREADS) if (u0 < NM * TT_ROWS * J) {
+                const int u = u0;
                 const int rr = (u & (TT_ROWS - 1)) + TT_ROWS * ((u >> 5) % NM), jj = (u >> 5) / NM, k = ch + 32 * jj;
                 const u64 wp = wrow[rr];
                 run_t R;
@@ -2721,8 +2723,8 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                 UNROLL_ALL for (int c = 0; c < 4; c++) { d[c] = as_type<uchar4>(R.A[c]); d[4 + c] = as_type<uchar4>(R.B[c]); }
                 tt_row h; h.sa = R.sa; h.sb = R.sb; h.mn = R.mn; h.dw = R.dw; h.dmin = R.dmin;
                 sh.rs[jj][rr] = h;
-            }
-            for (int u = t; u < TT_COLS * J; u += TT_THREADS) {
+            } else {
+                const int u = u0 - NM * TT_ROWS * J;
                 const int cc = u & (TT_COLS - 1), jj = u >> 5, k = ch + 32 * jj;
                 const u64 xp = xcol[cc];
                 threadgroup uchar4 *d = sh.x[cc] + 8 * jj;
