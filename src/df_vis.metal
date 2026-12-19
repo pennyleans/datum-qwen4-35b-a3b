@@ -207,13 +207,64 @@ static inline float vis_w(device const u8 *w, int type, long i) {
 }
 
 /* Y[t * ldy + r] = dot(row r of W, X[t]), then + b[r] (op 1) or * scale (op 2): a simdgroup per 8 rows by
- * 8 vectors, lane s holding stripe s of the 64 sums, trees32 per 32. Threads: 32 per tile, groups of 128. */
+ * 8 vectors, lane s holding stripe s of the 64 sums, trees32 per 32. Threads: 32 per tile, groups of 128.
+ * Two kernels. k_vis_mm is the hardware path: while every operand is big the partials stay multiples of
+ * 2^-126, so no step can make a subnormal; a tile that meets any other operand writes F[tile] = 1 and
+ * stops. k_vis_mmx then redoes only those tiles with the guarded steps. */
+static inline float trees32(thread const float *v, int s, threadgroup float *sm) {
+    float p[32];
+    UNROLL_ALL for (int d = 0; d < 32; d++) sm[32 * s + ((d + s) & 31)] = v[d];
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    UNROLL_ALL for (int st = 0; st < 32; st++) p[st] = sm[32 * st + ((s + st) & 31)];
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    UNROLL_ALL for (int h = 16; h >= 1; h >>= 1) UNROLL_ALL for (int j = 0; j < h; j++) p[j] = p[j] + p[j + h];
+    return p[0];
+}
 kernel void k_vis_mm(device const u8 *W [[buffer(0)]], device const float *X [[buffer(1)]], device float *Y [[buffer(2)]],
-                     device const float *b [[buffer(3)]], constant vis_mm_args &a [[buffer(4)]],
+                     device const float *b [[buffer(3)]], constant vis_mm_args &a [[buffer(4)]], device uint *F [[buffer(5)]],
                      uint gid [[thread_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
                      threadgroup float *smem [[threadgroup(0)]]) {
     const int g = (int)gid, s = g & 31, w = g >> 5, tr = (a.rows + 7) / 8, tv = (a.nv + 7) / 8;
     if (w >= tr * tv) return;
+    threadgroup float *sm = smem + 1024 * sg;
+    const int r0 = w % tr * 8, t0 = w / tr * 8;
+    float p[64];
+    UNROLL_ALL for (int d = 0; d < 64; d++) p[d] = 0.0f;
+    bool ok = true;
+    for (int k0 = 0; k0 < a.n; k0 += 32) {
+        const int k = k0 + s;
+        float xv[8], wv[8];
+        UNROLL_ALL for (int t = 0; t < 8; t++) xv[t] = k < a.n && t0 + t < a.nv ? X[(long)(t0 + t) * a.ldx + k] : 0.0f;
+        UNROLL_ALL for (int r = 0; r < 8; r++) wv[r] = k < a.n && r0 + r < a.rows ? vis_w(W, a.wtype, (long)(r0 + r) * a.ldw + k) : 0.0f;
+        bool fast = true;
+        UNROLL_ALL for (int t = 0; t < 8; t++) fast = fast && big(xv[t]) && big(wv[t]);
+        if (simd_any(!fast)) { ok = false; break; }
+        UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int t = 0; t < 8; t++) p[8 * r + t] = FMA(wv[r], xv[t], p[8 * r + t]);
+    }
+    float y[2] = {0.0f, 0.0f};
+    if (ok) {
+        bool good = true;
+        UNROLL_ALL for (int h = 0; h < 2; h++) {
+            y[h] = trees32(p + 32 * h, s, sm);
+            const int r = r0 + 4 * h + s / 8;
+            if (a.op == 1 && r < a.rows) { good = good && tidy(b[r]); y[h] = y[h] + b[r]; }
+            else if (a.op == 2) { good = good && big(y[h]); y[h] = y[h] * a.scale; }
+        }
+        ok = !simd_any(!good);
+    }
+    if (s == 0) F[w] = ok ? 0u : 1u;
+    if (!ok) return;
+    UNROLL_ALL for (int h = 0; h < 2; h++) {
+        const int r = r0 + 4 * h + s / 8, t = t0 + s % 8;
+        if (r < a.rows && t < a.nv) Y[(long)t * a.ldy + r] = y[h];
+    }
+}
+kernel void k_vis_mmx(device const u8 *W [[buffer(0)]], device const float *X [[buffer(1)]], device float *Y [[buffer(2)]],
+                      device const float *b [[buffer(3)]], constant vis_mm_args &a [[buffer(4)]], device const uint *F [[buffer(5)]],
+                      uint gid [[thread_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+                      threadgroup float *smem [[threadgroup(0)]]) {
+    const int g = (int)gid, s = g & 31, w = g >> 5, tr = (a.rows + 7) / 8, tv = (a.nv + 7) / 8;
+    if (w >= tr * tv || F[w] == 0u) return;
     threadgroup float *sm = smem + 1024 * sg;
     const int r0 = w % tr * 8, t0 = w / tr * 8;
     float p[64];

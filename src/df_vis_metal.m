@@ -21,17 +21,18 @@ typedef struct { __unsafe_unretained id<MTLBuffer> b; size_t off; } vref;     /*
 
 struct df_vis_card {
     const df_vis *v;
-    void *dev, *queue, *pso[7];                  /* id<MTLDevice>, id<MTLCommandQueue>, pipelines (retained by the bridge) */
+    void *dev, *queue, *pso[8];                  /* id<MTLDevice>, id<MTLCommandQueue>, pipelines (retained by the bridge) */
     void *bufs[8 + 12 * DF_VIS_LAYERS + 1];      /* every buffer, released at free */
     int nbufs;
     vref pk0, pk1, pb, post_w, post_b, mm0, mm0_b, mm2, mm2_b;
     int mm0_t, mm2_t;
     struct { vref ln1w, ln1b, ln2w, ln2b, qkv_b, o_b, up_b, down_b, qkv, o, up, down; int qkv_t, o_t, up_t, down_t; } blk[DF_VIS_LAYERS];
+    vref flags;                                  /* one word per tile of a product: 1 when k_vis_mmx redoes it */
     void *buf;                                   /* the picture's working memory, grown as needed */
     size_t cap;
 };
-enum { P_MM, P_LN, P_ROPE, P_SM, P_GELU, P_ADD, P_EMBED };
-static const char *const pnames[7] = {"k_vis_mm", "k_vis_ln", "k_vis_rope", "k_vis_softmax", "k_vis_gelu", "k_vis_add", "k_vis_embed"};
+enum { P_MM, P_LN, P_ROPE, P_SM, P_GELU, P_ADD, P_EMBED, P_MMX };
+static const char *const pnames[8] = {"k_vis_mm", "k_vis_ln", "k_vis_rope", "k_vis_softmax", "k_vis_gelu", "k_vis_add", "k_vis_embed", "k_vis_mmx"};
 
 #define DEV(c) ((__bridge id<MTLDevice>)(c)->dev)
 
@@ -79,7 +80,7 @@ df_vis_card *df_vis_card_new(const df_vis *v, const char *src_path, char *err, i
         c->v = v;
         c->dev = (__bridge_retained void *)dev;
         c->queue = (__bridge_retained void *)[dev newCommandQueue];
-        for (int i = 0; i < 7; i++) {
+        for (int i = 0; i < 8; i++) {
             id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:pnames[i]]];
             id<MTLComputePipelineState> p = fn ? [dev newComputePipelineStateWithFunction:fn error:&e] : nil;
             if (!p || p.maxTotalThreadsPerThreadgroup < VBX) {
@@ -112,7 +113,7 @@ void df_vis_card_free(df_vis_card *c) {
     if (!c) return;
     for (int i = 0; i < c->nbufs; i++) (void)(__bridge_transfer id)c->bufs[i];
     if (c->buf) (void)(__bridge_transfer id)c->buf;
-    for (int i = 0; i < 7; i++) if (c->pso[i]) (void)(__bridge_transfer id)c->pso[i];
+    for (int i = 0; i < 8; i++) if (c->pso[i]) (void)(__bridge_transfer id)c->pso[i];
     if (c->queue) (void)(__bridge_transfer id)c->queue;
     if (c->dev) (void)(__bridge_transfer id)c->dev;
     free(c);
@@ -135,8 +136,14 @@ static void mm(df_vis_card *c, id<MTLComputeCommandEncoder> enc, vref W, int wt,
                vref Y, int ldy, vref b, float scale, int op) {
     struct vis_mm_args a = {wt, ldw, rows, ldx, nv, n, ldy, op, scale};
     if (!b.b) b = Y;     /* unread unless op 1 */
-    const vref bs[4] = {W, X, Y, b};
-    go(c, enc, P_MM, bs, 4, &a, sizeof a, NULL, 0, (size_t)32 * ((rows + 7) / 8) * ((nv + 7) / 8));
+    const vref bs[5] = {W, X, Y, b, c->flags};
+    const size_t threads = (size_t)32 * ((rows + 7) / 8) * ((nv + 7) / 8);
+    for (int k = 0; k < 2; k++) {     /* the hardware path, then the guarded one on the tiles it left */
+        [enc setComputePipelineState:(__bridge id<MTLComputePipelineState>)c->pso[k ? P_MMX : P_MM]];
+        for (int i = 0; i < 5; i++) [enc setBuffer:bs[i].b offset:bs[i].off atIndex:(NSUInteger)(i < 4 ? i : 5)];
+        [enc setBytes:&a length:sizeof a atIndex:4];
+        [enc dispatchThreadgroups:MTLSizeMake((threads + VBX - 1) / VBX, 1, 1) threadsPerThreadgroup:MTLSizeMake(VBX, 1, 1)];
+    }
 }
 static void ln(df_vis_card *c, id<MTLComputeCommandEncoder> enc, vref X, vref w, vref b, vref Y, int n, int nv) {
     struct vis_ln_args a = {n, nv, c->v->eps};
@@ -158,7 +165,12 @@ int df_vis_card_encode(df_vis_card *c, const uint8_t *rgb, int W, int H, float *
     if (tap && (size_t)n * n * 4 <= (size_t)VIS_SCORES) qc = n;     /* head 0's scores in one piece */
     /* working memory: x, t, a, vt, pos (n E), u (n max(F, 3E)), scores (qc n), pv (n P), cs, py, px, out (nt n_out) */
     const size_t big = (size_t)n * (F > 3 * E ? F : 3 * E), ne = (size_t)n * E;
-    const size_t floats = 5 * ne + big + (size_t)qc * n + (size_t)n * P + (size_t)pmax * 36 + 2 * (size_t)n + (size_t)nt * v->n_out;
+    int wide = F > 3 * E ? F : 3 * E;
+    if (n > wide) wide = n;
+    if (E4 > wide) wide = E4;
+    if (v->n_out > wide) wide = v->n_out;
+    const size_t tiles = (size_t)(wide / 8 + 1) * (size_t)(n / 8 + 1);     /* the most tiles of any product */
+    const size_t floats = 5 * ne + big + (size_t)qc * n + (size_t)n * P + (size_t)pmax * 36 + 2 * (size_t)n + (size_t)nt * v->n_out + tiles;
     @autoreleasepool {
         if (floats * 4 > c->cap) {
             if (c->buf) { (void)(__bridge_transfer id)c->buf; c->buf = NULL; c->cap = 0; }
@@ -171,6 +183,7 @@ int df_vis_card_encode(df_vis_card *c, const uint8_t *rgb, int W, int H, float *
 #define TAKE(nf) take(&r, (size_t)(nf))
         vref x = TAKE(ne), t = TAKE(ne), a = TAKE(ne), vt = TAKE(ne), dpos = TAKE(ne), u = TAKE(big), S = TAKE((size_t)qc * n);
         vref dpv = TAKE((size_t)n * P), dcs = TAKE((size_t)pmax * 36), dpy = TAKE(n), dpx = TAKE(n), dout = TAKE((size_t)nt * v->n_out);
+        c->flags = TAKE(tiles);
 #undef TAKE
         /* host side: the same layout, positions and pixels as df_vis_encode, written in place */
         int *py = (int *)(void *)(base + dpy.off / 4), *px = (int *)(void *)(base + dpx.off / 4);
