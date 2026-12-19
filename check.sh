@@ -1,6 +1,7 @@
 #!/bin/sh
 # One command: build with the local C compiler, run, and compare with the pinned digests (DIGESTS).
-#   1. the 11 kernels on the fixtures, and the 4 of edition 3          (seconds, any machine)
+#   1. the 11 kernels on the fixtures, and the 4 of edition 3          (seconds, any machine);
+#      pictures decoded and resized, and the vision tower when VISION is set
 #   2. the forward pass on the small synthetic model                   (needs tiny.gguf, see below),
 #      the same with edition 3 experts and n-gram table (fixtures/tiny_gt*.gguf), and the L-8b refusals;
 #      datum (chat and serve): one context across prompts, JSON mode, the server's APIs (python3)
@@ -11,7 +12,8 @@
 # Environment: CC (compiler), OUT (work directory, default a temporary one), THREADS (default: all),
 #   TINY (another path for the small model fixtures/tiny.gguf; when neither exists tools/make_tiny.py writes it,
 #   which needs python3 with numpy and gguf), CARD=0 skips the card, CARD=1 requires it,
-#   ENCODER (encoding_qwen4.py of Qwen/Qwen4-35B-A3B: datum's chat prompts are checked against it).
+#   ENCODER (encoding_qwen4.py of Qwen/Qwen4-35B-A3B: datum's chat prompts are checked against it),
+#   VISION (mmproj-BF16.gguf of unsloth/Qwen4-35B-A3B-GGUF: the vision tower is checked on fixtures/vis.png).
 # Prints PASS, SKIP or FAIL per step and writes OUT/receipt.json. Exit status 0 only when no step failed.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -94,6 +96,31 @@ for b in ref $be; do
 done
 cat "$out/gtkernels.txt" >> "$out/kernels.txt"
 [ $gt_ok = 1 ] && note PASS "4 edition 3 kernels equal the pinned digests ($kern_list)"
+
+# ---- 1c. pictures (decode, size, resize) and, when VISION names the stock projector file, the vision tower ----
+vis_px=""; vis_sha=""; vis_rows=""
+$cc $base $fl $omp "$here/src/vis.c" "$here/src/df_vis.c" "$here/src/df_img.c" "$here/src/df_gguf.c" \
+    "$here/src/df_math.c" "$here/src/df_trig.c" $core $extra -lm -o "$out/vis"
+for a in "" "--max-tokens 8" "--min-tokens 128"; do
+    for f in ppm png jpg; do "$out/vis" --pixels $a "$here/fixtures/vis.$f" || echo "refused $f $a"; done
+done > "$out/vis-pixels.txt"
+vis_px=$(sum "$out/vis-pixels.txt")
+[ "$vis_px" = "$(pin vis_pixels)" ] && note PASS "pictures: PPM, PNG and JPEG decoded and resized to three sizes equal the pinned digest" ||
+    { cat "$out/vis-pixels.txt"; note FAIL "pictures gave $vis_px, pinned $(pin vis_pixels)"; }
+if [ -n "${VISION:-}" ]; then
+    vis_sha=$(sum "$VISION")
+    if [ "$vis_sha" != "$(pin vis_file)" ]; then note FAIL "VISION is not the pinned projector file: $vis_sha"
+    else
+        chk=""; [ "$be" = ref ] || chk="--check ref"
+        # shellcheck disable=SC2086
+        "$out/vis" --threads "$threads" $chk "$VISION" "$here/fixtures/vis.png" > "$out/vis-rows.txt" 2>&1 || true
+        vis_rows=$(awk '/^rows / {print $7}' "$out/vis-rows.txt")
+        if [ "$vis_rows" = "$(pin vis_rows)" ] && ! grep -q DIFFER "$out/vis-rows.txt"; then
+            note PASS "vision tower ($be${chk:+ and ref}): 30 rows of fixtures/vis.png equal the pinned digest"
+        else cat "$out/vis-rows.txt"; note FAIL "vision tower gave $vis_rows, pinned $(pin vis_rows)"; fi
+    fi
+else note SKIP "vision tower: set VISION to mmproj-BF16.gguf of unsloth/Qwen4-35B-A3B-GGUF"
+fi
 
 # IDs 999 and 998 cannot stop generation because the tiny model has only 512 tokens.
 check_ask() {
@@ -457,6 +484,7 @@ commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/
     printf ' "edition3": {"synthetic_logits": "%s", "synthetic_e2_logits": "%s", "synthetic_e4_logits": "%s", "refusals": %s},\n' "$gt_logits" "$gt_e2_logits" "$gt_e4_logits" "$gt_refused"
     printf ' "mtp": {"synthetic_logits": "%s"},\n' "$mtp_logits"
     printf ' "card": {"device": "%s", "backend": "%s", "ptx_sha256": "%s", "ptx80_sha256": "%s", "metal_sha256": "%s", "tensor_module": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "prefill_grid_root": "%s", "synthetic_gt_logits": "%s", "synthetic_mtp_logits": "%s", "model_logits": "%s"},\n' "$device" "$card_be" "$ptx_sha" "$ptx80_sha" "$metal_sha" "$tensor" "$card_logits" "$card_root" "$prefill_root" "$card_gt" "$card_mtp" "$model_card"
+    printf ' "vision": {"pixels": "%s", "file_sha256": "%s", "rows": "%s"},\n' "$vis_px" "$vis_sha" "$vis_rows"
     printf ' "tokenizer": {"cases_sha256": "%s", "ids": "%s", "bytes": "%s"},\n' "$(pin tok_cases)" "$tok_ids" "$tok_bytes"
     printf ' "model": {"file_sha256": "%s", "table_sha256": "%s", "logits": "%s"}\n}\n' "$model_sha" "$table_sha" "$model_logits"
 } > "$out/receipt.json"
