@@ -777,8 +777,9 @@ DEV float mv_row(int t, const df_job *jobs, int njobs, const int *pp, int deep, 
     if (!deep && T >= 0 && b->type == 0) MV_DOT(0); else MV_DOT(TYPE_OF(b, T));
     return s == 0 ? mv_put(b, r, p, v) : v;
 }
-/* xq (a few-row launch of a step): the codes of the first job's n outputs, written here too by the
-   last warp of each run (last_code, counts in cnt). */
+/* xq (a few-row launch of a step or of a pass of at most DF_DW positions): the codes of the first job's
+   n outputs, written here too by the last warp of each run (last_code, counts in cnt, a slot's after
+   another's). */
 DEV void mv_body(int t, const df_job *jobs, int njobs, const int *pp, int deep, int T, u8 *xq, int n, int *cnt = 0) {
     (void)mv_row(t, jobs, njobs, pp, deep, T);
     if (xq) last_code(CF(jobs[0].y), xq, n, cnt, t >> 5, t & 31);
@@ -793,7 +794,8 @@ KERNEL k_mv_gt_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { gt_t
 /* The same with 64 terms read ahead in the F32, BF16 and Q8_0 folds: for few long rows. */
 #define K_MVD(name, T) \
     KERNEL name(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, int *cnt) { mv_body(tid(), jobs, njobs, pp, 1, T, xq, n, cnt); } \
-    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, int *cnt, SLOT_ARGS) { SLOT_OPEN_W; (void)xq; (void)n; (void)cnt; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 1, T, 0, 0); }
+    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n, int *cnt, SLOT_ARGS) { \
+        SLOT_OPEN_W; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 1, T, xq ? AT(u8 *, xq) : 0, n, cnt + sb * ((n + 31) >> 5)); }
 K_MVD(k_mv_deep, -1) K_MVD(k_mv_q8_deep, 8)
 /* A short pass (at most DF_TS positions) over rows with no pick: warp r on row r for every position
    of the launch, `per` = 32 threads a row. A lane decodes each of its runs once and folds it into

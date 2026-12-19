@@ -467,7 +467,7 @@ static stage_t stage(df_card *c, const char *tag, int deep) {
     size_t off = HEAD_G + sizeof(df_job) * (size_t)c->n_jobs;     /* the table's place in a slot */
     stage_t s = {0};
     s.jobs = c->slab0 + off; s.n = nJ; s.rows = rowsJ; s.deep = deep; s.fam = -2;
-    if (deep) s.cnt = room(c, 4 * (size_t)((rowsJ + 31) / 32));
+    if (deep) s.cnt = room(c, 4 * (size_t)DF_DW * (size_t)((rowsJ + 31) / 32));     /* a run's count, for each of DF_DW slots */
     (void)tag;
     DIAG(s.tag = tag);
     if (c->n_jobs + nJ > c->job_cap) refuse("job tables of a slot full", 0);
@@ -1062,11 +1062,11 @@ static void kick_f(df_card *c, int tiles, void **p) {
 static int mpass(const df_card *c) { return c->nb && c->nb >= opt_mma_min && c->mma && c->pq; }   /* a pass on the tensor cores */
 static int on_m(const df_card *c, stage_t s) { return mpass(c) && s.m_ok; }
 /* In a step the kernel that writes vector x of n elements can write its codes as well; in a pass off
-   the tensor cores all but the few-row down (2) can, each position's in its slot. made: where (0: no
+   the tensor cores they can too, each position's in its slot (the few-row down, 2, up to DF_DW positions). made: where (0: no
    job reads them, or they are left to a launch of their own); wrote, after that launch: the next
    stage that reads the codes of x alone needs no launch for them. */
 static cu_ptr made(const df_card *c, int which, cu_ptr x, int n) {
-    if ((c->nb && (mpass(c) || (which & 2))) || !(opt_fuse & which) || n % 32) return 0;
+    if ((c->nb && (mpass(c) || ((which & 2) && c->nb > DF_DW))) || !(opt_fuse & which) || n % 32) return 0;
     for (int i = 0; i < n_qreg; i++) if (qreg[i].x == x && qreg[i].n == n) return at(c, qreg[i].q);
     return 0;
 }
@@ -1102,7 +1102,7 @@ static void mv_only(df_card *c, stage_t s, int at_pos) {     /* at_pos: the outp
     kern k = s.deep ? (s.fam == 8 ? c->k_mv_q8_deep : c->k_mv_deep) : s.fam == 8 ? c->k_mv_q8 : s.fam == 12 ? c->k_mv_qk : s.fam == 14 ? c->k_mv_q6 :
              s.fam == 23 ? c->k_mv_iq4 : s.fam == 1001 ? c->k_mv_gt : c->k_mv;
     DIAG(c->tag = s.tag);
-    if (s.deep && !c->nb) {     /* a few-row launch of a step: the codes of its first job's outputs too, if the next stage reads them */
+    if (s.deep && (!c->nb || (c->nb <= DF_DW && !on_m(c, s)))) {     /* a few-row launch of a step or short pass: the codes of its first job's outputs too, if the next stage reads them */
         if (!at_pos) xq = made(c, 2, j->y, j->n_out);
         kick(c, k, (size_t)s.rows * 32, a, 6);
         wrote(c, xq, j->y, j->n_out);
