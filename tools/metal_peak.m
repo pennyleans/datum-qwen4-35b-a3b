@@ -38,6 +38,32 @@ static const char *SRC_H =
 "  simdgroup_store(c4, o, 8); simdgroup_store(c5, o, 8); simdgroup_store(c6, o, 8); simdgroup_store(c7, o, 8);\n"
 "}\n";
 
+/* Half inputs and a half accumulator. Each chain is c = c * B + A with B filled with 1/16, so a value
+   stays near A and never overflows half. */
+static const char *SRC_HH =
+"#include <metal_stdlib>\n using namespace metal;\n"
+"kernel void k_mma_hh(device half *out [[buffer(0)]], constant int &n [[buffer(1)]], uint tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]]) {\n"
+"  simdgroup_half8x8 a = simdgroup_half8x8((half)(1.0f + 0.001f * tg)), b = simdgroup_half8x8((half)0.0625f);\n"
+"  simdgroup_half8x8 c0 = a, c1 = a, c2 = a, c3 = a, c4 = a, c5 = a, c6 = a, c7 = a;\n"
+"  for (int i = 0; i < n; i++) {\n"
+"    simdgroup_multiply_accumulate(c0, c0, b, a); simdgroup_multiply_accumulate(c1, c1, b, a);\n"
+"    simdgroup_multiply_accumulate(c2, c2, b, a); simdgroup_multiply_accumulate(c3, c3, b, a);\n"
+"    simdgroup_multiply_accumulate(c4, c4, b, a); simdgroup_multiply_accumulate(c5, c5, b, a);\n"
+"    simdgroup_multiply_accumulate(c6, c6, b, a); simdgroup_multiply_accumulate(c7, c7, b, a);\n"
+"  }\n"
+"  device half *o = out + 64 * (tg * 4 + sg);\n"
+"  simdgroup_store(c0, o, 8); simdgroup_store(c1, o, 8); simdgroup_store(c2, o, 8); simdgroup_store(c3, o, 8);\n"
+"  simdgroup_store(c4, o, 8); simdgroup_store(c5, o, 8); simdgroup_store(c6, o, 8); simdgroup_store(c7, o, 8);\n"
+"}\n"
+"kernel void k_fma_h2(device half2 *out [[buffer(0)]], constant int &n [[buffer(1)]], uint gid [[thread_position_in_grid]]) {\n"
+"  half2 a = half2(1.0h + (half)(1e-4f * (gid & 255))), b = half2(0.999h), c[8];\n"
+"  for (int k = 0; k < 8; k++) c[k] = half2((half)k);\n"
+"  for (int i = 0; i < n; i++) {\n"
+"    for (int k = 0; k < 8; k++) c[k] = fma(c[k], b, a);\n"
+"  }\n"
+"  out[gid] = c[0] + c[1] + c[2] + c[3] + c[4] + c[5] + c[6] + c[7];\n"
+"}\n";
+
 static const char *SRC_S =
 "#include <metal_stdlib>\n using namespace metal;\n"
 "kernel void k_fma(device float *out [[buffer(0)]], constant int &n [[buffer(1)]], uint gid [[thread_position_in_grid]]) {\n"
@@ -95,8 +121,12 @@ int main(void) {
         if (t > 0) printf("simdgroup MMA float x float -> float: %.3f ms, %.2f TFLOPS\n", t * 1e3, 2.0 * 512 * 8 * n * 4.0 * groups / t / 1e12);
         t = run(dev, q, SRC_H, "k_mma_h", groups, bx, n, out);
         if (t > 0) printf("simdgroup MMA half x half -> float: %.3f ms, %.2f TFLOPS\n", t * 1e3, 2.0 * 512 * 8 * n * 4.0 * groups / t / 1e12);
+        t = run(dev, q, SRC_HH, "k_mma_hh", groups, bx, n, out);
+        if (t > 0) printf("simdgroup MMA half x half -> half: %.3f ms, %.2f TFLOPS\n", t * 1e3, 2.0 * 512 * 8 * n * 4.0 * groups / t / 1e12);
         t = run(dev, q, SRC_S, "k_fma", groups * 4, 256, n, out);
         if (t > 0) printf("scalar fma float: %.3f ms, %.2f TFLOPS\n", t * 1e3, 2.0 * 8 * n * 256.0 * groups * 4 / t / 1e12);
+        t = run(dev, q, SRC_HH, "k_fma_h2", groups * 4, 256, n, out);
+        if (t > 0) printf("scalar fma half2: %.3f ms, %.2f TFLOPS (2 lanes)\n", t * 1e3, 2.0 * 2 * 8 * n * 256.0 * groups * 4 / t / 1e12);
         t = run(dev, q, SRC_S, "k_imad", groups * 4, 256, n, out);
         if (t > 0) printf("scalar int32 multiply-add: %.3f ms, %.2f Tops (a mad counts 2)\n", t * 1e3, 2.0 * 8 * n * 256.0 * groups * 4 / t / 1e12);
     }
