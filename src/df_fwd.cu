@@ -969,7 +969,7 @@ DEV void rms_body(int t, const df_dev *g, const float *wn, u8 *xq, int n, int W)
     const float *r = CF(g->res) + st * E + s;
     float acc = 0.0f;
     int m = (E - s + 31) / 32;
-    FOLD8(acc, m, r[32 * k], r[32 * k]);
+    FOLD64(acc, m, r[32 * k], r[32 * k]);       /* few warps: a stream's 64 reads a lane in flight at once (E = 2048) */
     float rr = 1.0f / SQRT(wsum(acc, s) / (float)E + g->eps);
     float *xn = MF(g->xn) + st * E + s;
     wn += st * E + s;
