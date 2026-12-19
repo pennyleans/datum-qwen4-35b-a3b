@@ -31,6 +31,7 @@
 #define HOST_K (&df_ref)
 #endif
 #define TOPN 16
+#define NCH 64
 
 static double now(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec; }
 
@@ -66,12 +67,33 @@ typedef struct { const text_t *t; int ti, V; FILE *out; double sum; long n, hits
 static void on_logits(void *user, int pos, const float *lg) {
     score_t *s = (score_t *)user;
     if (pos + 1 >= s->t->n) return;
-    int y = s->t->ids[pos + 1], best = 0;
-    float mx = lg[0];
-    for (int i = 1; i < s->V; i++) if (lg[i] > mx) { mx = lg[i]; best = i; }     /* strict: the lower id keeps a tie */
+    int y = s->t->ids[pos + 1], best = 0, V = s->V, c;
+    /* NCH fixed chunks, each summed in order, then the chunks in order: the same binary64 sum for any
+       thread count */
+    float cm[NCH]; int cb[NCH]; double cs[NCH];
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static)
+#endif
+    for (c = 0; c < NCH; c++) {
+        int lo = (int)((long)V * c / NCH), hi = (int)((long)V * (c + 1) / NCH), b = lo;
+        for (int i = lo + 1; i < hi; i++) if (lg[i] > lg[b]) b = i;     /* strict: the lower id keeps a tie */
+        cb[c] = b; cm[c] = lg[b];
+    }
+    for (c = 1; c < NCH; c++) if (cm[c] > cm[best]) best = c;
+    best = cb[best];
+    const double mx = (double)lg[best];
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static)
+#endif
+    for (c = 0; c < NCH; c++) {
+        int lo = (int)((long)V * c / NCH), hi = (int)((long)V * (c + 1) / NCH);
+        double a = 0.0;
+        for (int i = lo; i < hi; i++) a += exp((double)lg[i] - mx);
+        cs[c] = a;
+    }
     double acc = 0.0;
-    for (int i = 0; i < s->V; i++) acc += exp((double)lg[i] - (double)mx);
-    double nll = log(acc) + (double)mx - (double)lg[y];
+    for (c = 0; c < NCH; c++) acc += cs[c];
+    double nll = log(acc) + mx - (double)lg[y];
     s->sum += nll; s->n++; s->hits += best == y;
     if (s->n_picks == s->cap) { s->cap = s->cap ? 2 * s->cap : 1 << 16; s->picks = (int32_t *)realloc(s->picks, sizeof(int32_t) * (size_t)s->cap); }
     s->picks[s->n_picks++] = best;

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Read src/route_probe.c outputs.
 
-  route_stats.py score BASE.score OTHER.score [OTHER.score ...]
+  route_stats.py score [--split N] BASE.score OTHER.score [OTHER.score ...]
       Each against BASE, paired position by position (the same texts): mean NLL difference (OTHER minus
       BASE) with its standard error clustered by text, the same on the odd and the even texts alone, the
-      hit rate difference, and how many positions and texts change their pick.
+      hit rate difference, and how many positions and texts change their pick. --split N: also for texts
+      0 .. N-1 and N on alone (held-out text first, then code).
   route_stats.py census A.census [B.census]
       Per layer for A: the mean probability mass of its top 8, of ranks 9 to 12 and 13 to 16, and the
       median gap between ranks 8 and 9. With B (the same texts): how much of B's top 8 lies in A's top 8,
@@ -29,11 +30,21 @@ def clustered(d, text):
     return mean, se
 
 
-def score(base, others):
+def score(base, others, split=None):
+    if split is None: return score1(base, others, None)
+    for name, sel in (("all", None), (f"texts 0..{split - 1}", lambda t: t < split), (f"texts {split}..", lambda t: t >= split)):
+        print(f"-- {name}"); score1(base, others, sel)
+
+
+def score1(base, others, sel):
     t0, p0, n0, h0, k0 = read_score(base)
+    keep = sel(t0) if sel else np.ones(len(t0), bool)
+    t0, p0, n0, h0, k0 = t0[keep], p0[keep], n0[keep], h0[keep], k0[keep]
     print(f"base {base}: {len(n0)} positions, {len(np.unique(t0))} texts, mean nll {n0.mean():.6f}, hit {h0.mean():.4f}")
     for o in others:
         t, p, n, h, k = read_score(o)
+        keep = sel(t) if sel else np.ones(len(t), bool)
+        t, p, n, h, k = t[keep], p[keep], n[keep], h[keep], k[keep]
         if not (np.array_equal(t, t0) and np.array_equal(p, p0)): raise SystemExit(f"refused: {o} scores other positions")
         d = n - n0
         m, se = clustered(d, t)
@@ -78,6 +89,7 @@ def census(a, b=None):
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    if a[:1] == ["score"] and len(a) >= 3: score(a[1], a[2:])
+    if a[:2] and a[0] == "score" and a[1] == "--split" and len(a) >= 5: score(a[3], a[4:], int(a[2]))
+    elif a[:1] == ["score"] and len(a) >= 3: score(a[1], a[2:])
     elif a[:1] == ["census"] and len(a) in (2, 3): census(*a[1:])
     else: raise SystemExit(__doc__)
