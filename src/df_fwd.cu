@@ -1322,6 +1322,34 @@ KERNEL k_gdn_ab_b(const df_dev *g, const df_dlayer *l, int nslot, u64 slab, u64 
         if (j0 + r < S && s + 32 * q < S) st[(u64)(j0 + r) * S + s + 32 * q] = rv[r][q];
 }
 
+/* The same for the positions of a short pass (at most DF_GW; an MTP verify pass), in order, in one
+   launch (g is its first): k_gdn_ab's warp per state row and its arithmetic for each position, the
+   row held in registers from one position to the next and the next position's inputs read ahead;
+   with sd, the snapshots after every position but the last. In a short pass k_gdn_ab_b's fewer warps
+   each wait on DF_GR rows times the positions. */
+KERNEL k_gdn_ab_w(const df_dev *g, const df_dlayer *l, int nslot, u64 slab, u64 sd, u64 ss) {
+    const int t = tid(), w = t >> 5, s = t & 31, S = g->S, h = w / S, js = w % S;
+    if (h >= g->nvh) return;
+    const int kd = S * g->nk, ko = (h % g->nk) * S;
+    float *row = MF(l->st) + ((u64)h * S + js) * S, r[DF_GQ], kn[DF_GQ], qn[DF_GQ], vn, en, bn;
+    UNROLL_ALL for (int q = 0; q < DF_GQ; q++) { kn[q] = qn[q] = 0.0f; r[q] = s + 32 * q < S ? row[s + 32 * q] : 0.0f; }
+    GDN_IN(kn, qn, vn, en, bn, 0);
+    LOOP1 for (int b = 0; b < nslot; b++) {
+        float kq[DF_GQ], qv[DF_GQ], d[DF_GQ], acc = 0.0f;
+        const float vj = vn, eg = en, be = bn;
+        UNROLL_ALL for (int q = 0; q < DF_GQ; q++) { kq[q] = kn[q]; qv[q] = qn[q]; }
+        if (b + 1 < nslot) GDN_IN(kn, qn, vn, en, bn, b + 1);
+        UNROLL_ALL for (int q = 0; q < DF_GQ; q++) if (s + 32 * q < S) { d[q] = r[q] * eg; acc = FMA(d[q], kq[q], acc); }
+        const float dj = (vj - wsum(acc, s)) * be;
+        acc = 0.0f;
+        UNROLL_ALL for (int q = 0; q < DF_GQ; q++) if (s + 32 * q < S) { r[q] = FMA(kq[q], dj, d[q]); acc = FMA(r[q], qv[q], acc); }
+        const float o = wsum(acc, s);
+        if (s == 0) MF(g->b + (u64)b * slab)[h * S + js] = o * g->isn;
+        if (sd && b + 1 < nslot) UNROLL_ALL for (int q = 0; q < DF_GQ; q++) if (s + 32 * q < S) SNAP(float *, row, b)[s + 32 * q] = r[q];
+    }
+    UNROLL_ALL for (int q = 0; q < DF_GQ; q++) if (s + 32 * q < S) row[s + 32 * q] = r[q];
+}
+
 #ifdef DF_PACKED
 /* A coded step uses one warp per run. Each of those warps computes
    the same norm of the head. A pass uses one warp per head. */

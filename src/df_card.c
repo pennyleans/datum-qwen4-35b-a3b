@@ -205,7 +205,7 @@ struct df_card {
          k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route, k_ffn_out, k_ffn_out_qk8, k_mv_gt, k_ffn_out_gt8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
          k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64, k_act64r;
     cu_ptr xr;                  /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
-    void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b, *f_qsa_valc, *f_softmax1, *f_qsa_logit_s;
+    void *f_gdn_hist_b, *f_gdn_ab_w, *f_ple_hist_b, *f_mvf_b, *f_in_b, *f_qsa_valc, *f_softmax1, *f_qsa_logit_s;
     /* The recurrent state of every layer (GDN st and cs, the n-gram history ph) in one region, so a
        snapshot of it is one block and goes back in one copy. */
     cu_ptr rec, rec_n;          /* the region; its bytes */
@@ -850,6 +850,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     c->f_ple_hist_b = kget(c, "k_ple_hist_b", &BXW, 0).f;
     c->f_in_b = kget(c, "k_in_b", &BXW, 0).f;
     c->f_gdn_hist_b = kget(c, "k_gdn_hist_b", &BXW, 0).f;
+    c->f_gdn_ab_w = kget(c, "k_gdn_ab_w", &BXW, 0).f;
     c->f_mvf_b = kget(c, "k_mvf_b", &BXW, 0).f;
     c->f_qsa_valc = kget(c, "k_qsa_valc", &BXW, 0).f;
     c->f_softmax1 = kget(c, "k_softmax1", &BXW, 0).f;
@@ -1185,7 +1186,8 @@ static void linear(df_card *c, clayer *L) {
         cu_ptr sd = c->snap_on ? c->sd : 0;
         void *h[] = {&G, &L->L, &c->nb, &c->slab, &sd, &c->rec_n};
         fire(c, c->f_gdn_hist_b, (size_t)(2 * g->nk + g->nvh) * g->S, BXW, h);
-        fire(c, c->k_gdn_ab.b, (size_t)g->nvh * (size_t)((g->S + DF_GR - 1) / DF_GR) * 32, 256, h);     /* a warp takes DF_GR rows; shared memory is laid out for blocks of 256 threads */
+        if (c->nb <= DF_GW && g->S <= 32 * DF_GQ) fire(c, c->f_gdn_ab_w, (size_t)g->nvh * g->S * 32, BXW, h);       /* a warp a state row */
+        else fire(c, c->k_gdn_ab.b, (size_t)g->nvh * (size_t)((g->S + DF_GR - 1) / DF_GR) * 32, 256, h);     /* a warp takes DF_GR rows; shared memory is laid out for blocks of 256 threads */
     } else kick(c, c->k_gdn_ab, (size_t)g->nvh * g->S * 32, a, 2);
 #ifdef DF_PACKED
     /* Only a step with a coded output product and whole 32-element runs per head. */
