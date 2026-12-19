@@ -105,12 +105,14 @@ static int fits(void *fn, int threads) {
 
 typedef struct { void *f, *b, *m; const unsigned *bx; int bar; void *t; } kern;   /* a kernel, its prefill twin, its tensor-core form if it has one, its threads per block; bar: the driver takes it in blocks of 32 warps; t: its short-pass form (name_t) if it has one */
 static const unsigned BX32W = 1024;
+static const unsigned BXS = 256;    /* k_mv_q8_split: a row a block of 8 warps */
 typedef struct {
     cu_ptr jobs;
     int n, rows, deep, fam, qw, tiles, m_ok, riders, picks;
     cu_ptr rjobs;
     int rrows, ftiles;
     cu_ptr cnt;                 /* a few-row stage: a count per run of 32 outputs for the codes of a step (last_code) */
+    int split;                  /* a few-row stage of Q8_0 rows a step splits across 8 warps a row (k_mv_q8_split) */
 #ifndef DF_INFERENCE
     const char *tag;
 #endif
@@ -201,7 +203,7 @@ struct df_card {
     void *gdep[8], *gbase[8], *gnew[8];            /* recording: what the next launch waits for; inside a group of launches that
                                                       do not depend on each other, what the group waits for and its members */
     int n_gdep, n_gbase, n_gnew, par;
-    kern k_act32, k_mv, k_mv_q8, k_mv_qk, k_mv_q6, k_mv_iq4, k_mv_deep, k_mv_q8_deep, k_rms, k_out_res, k_out_res_q8, k_up_mix, k_up_mix_q6,
+    kern k_act32, k_mv, k_mv_q8, k_mv_qk, k_mv_q6, k_mv_iq4, k_mv_deep, k_mv_q8_deep, k_mv_q8_split, k_rms, k_out_res, k_out_res_q8, k_up_mix, k_up_mix_q6,
          k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route, k_ffn_out, k_ffn_out_qk8, k_mv_gt, k_ffn_out_gt8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
          k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64, k_act64r;
     cu_ptr xr;                  /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
@@ -490,6 +492,11 @@ static stage_t stage(df_card *c, const char *tag, int deep) {
         s.fam = s.fam == -2 || s.fam == f ? f : -1;
     }
     if (s.fam == -2) s.fam = -1;
+    /* a step splits a few-row stage of Q8_0 rows across warps (k_mv_q8_split) when no row has a pick or a
+       second row, and every row has codes and 1024 to 16384 inputs in multiples of 1024 */
+    s.split = deep && nJ > 0;
+    for (int i = 0; i < nJ && s.split; i++)
+        s.split = JB[i].type == 8 && !JB[i].pick && JB[i].post != DF_POST_SWIGLU && JB[i].xq && JB[i].n_in % 1024 == 0 && JB[i].n_in <= 16384;
     /* a tensor-core launch takes the stage's rows of a coded type that have codes, no pick and at most
        8192 inputs (a block stages a tile's weights in up to 4 parts of 64 runs); rows held as binary32 or
        BF16 are left to a launch over a table of their own; any other job keeps the stage off it */
@@ -823,6 +830,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     KM(k_act32, BXW);
 #endif
     KM(k_mv, BXF); KM(k_mv_q8, BXF); KM(k_mv_qk, BXF); K(k_mv_q6, BXW); KM(k_mv_iq4, BXF); K(k_mv_deep, BXD); K(k_mv_q8_deep, BXD);
+    c->k_mv_q8_split = kget(c, "k_mv_q8_split", &BXS, 0);
     KM(k_out_res, BXF); KM(k_out_res_q8, BXF); K(k_ffn_out, BXF); K(k_ffn_out_qk8, BXF);
     K(k_rms, BXW); KM(k_up_mix, BXW); KM(k_up_mix_q6, BXW); K(k_finite, BXW); K(k_gdn_conv, BXW); K(k_gdn_ab, BXW);
 #ifdef DF_PACKED
@@ -1100,7 +1108,8 @@ static void mv_only(df_card *c, stage_t s, int at_pos) {     /* at_pos: the outp
     DIAG(c->tag = s.tag);
     if (s.deep && !c->nb) {     /* a few-row launch of a step: the codes of its first job's outputs too, if the next stage reads them */
         if (!at_pos) xq = made(c, 2, j->y, j->n_out);
-        kick(c, k, (size_t)s.rows * 32, a, 6);
+        if (s.split) kick(c, c->k_mv_q8_split, (size_t)s.rows * BXS, a, 6);
+        else kick(c, k, (size_t)s.rows * 32, a, 6);
         wrote(c, xq, j->y, j->n_out);
         return;
     }
