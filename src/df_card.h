@@ -14,7 +14,7 @@ typedef struct df_card df_card;
 /* Shared command-line defaults for m3 and ask. */
 enum {
     DF_CARD_BLOCK = 64, DF_CARD_WIDE = 256, DF_CARD_DEEP = 256,
-    DF_CARD_F32_DOWN = 0, DF_CARD_PAR = 1, DF_CARD_FUSE = 15, DF_CARD_MMA_MIN = 9, DF_CARD_SHORT = 0, DF_CARD_SHORT_KINDS = 127,
+    DF_CARD_F32_DOWN = 0, DF_CARD_PAR = 1, DF_CARD_FUSE = 15, DF_CARD_MMA_MIN = 9, DF_CARD_SHORT = 8, DF_CARD_SHORT_KINDS = 12,
     DF_CARD_BATCH = 64, DF_CARD_GRAPH = 1
 };
 
@@ -75,7 +75,7 @@ int df_card_mma_min(int n);
 /* A pass of at most n positions (0 to 8; DF_CARD_SHORT unless set; 0: never) not on the tensor cores
    reads each row of a product with no pick once for all its positions. Same bytes. Any time. */
 int df_card_short(int n);
-/* Which products such a pass reads that way, bits (DF_CARD_SHORT_KINDS unless set: all): rows of
+/* Which products such a pass reads that way, bits (DF_CARD_SHORT_KINDS unless set; 127 all): rows of
    1 any type without its own kernel, 2 Q8_0, 4 Q4_K, 8 Q6_K, 16 IQ4_XS; the output products with the
    residual add, 32 of any type, 64 of Q8_0. Same bytes. Any time. */
 int df_card_short_kinds(int bits);

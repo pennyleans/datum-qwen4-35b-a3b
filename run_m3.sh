@@ -15,8 +15,9 @@
 # The card tests put the matching m3 beside them. PACKED_DIR points to that directory.
 # PACKED_QSA=1 builds the packed attention value kernels and their matching host in OUT.
 set -eu
-# passes of at most 8 positions name --short 8, so the _t kernels (off by default) stay tested
-short_of() { if [ "$1" -le 8 ]; then echo "--short 8"; fi; }
+# passes of at most 8 positions name --short 8 --short-kinds 127, so every _t kernel stays tested
+# (by default only the Q4_K and Q6_K ones run)
+short_of() { if [ "$1" -le 8 ]; then echo "--short 8 --short-kinds 127"; fi; }
 here=$(cd "$(dirname "$0")" && pwd)
 m2=${1:-${TMPDIR:-/tmp}/datum-m2}
 if [ "${ED:-2}" != 2 ]; then echo "The card runs edition 2 only." >&2; exit 2; fi
