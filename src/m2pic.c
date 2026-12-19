@@ -9,15 +9,47 @@
  * --mtp: the MTP block follows the trunk (a picture cell's row stands for its token's embedding); same digest.
  * --gen N D: then N tokens by df_generate with D drafts a pass (needs --mtp for D > 0); the next token and the
  * digest do not depend on D.
+ * --card PTX: the card's pass (df_card.h; a build with DF_CUDA, PTX none under DF_EMU) in place of the CPU's; same digests.
  * --dump NAME FILE: every intermediate vector NAME (df_ctx_tap) to FILE, a line "cell NAME-layer n" then n binary32.
  * Prints one SHA-256 over the logits of every cell, the cells and the next text position. */
 #define _CRT_SECURE_NO_WARNINGS 1
 #include "df_model.h"
+#ifdef DF_CUDA
+#include "df_card.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct { char kind; int a, b; } item;
+
+/* the CPU context, or with --card (a build with DF_CUDA) the card's: the same calls */
+static df_ctx *cx;
+#ifdef DF_CUDA
+static df_card *cd;
+#define E_(cpu, card) (cd ? (card) : (cpu))
+#else
+#define E_(cpu, card) (cpu)
+#endif
+static int e_step(int32_t t, float *lg) { return E_(df_step(cx, t, lg), df_card_step(cd, t, lg)); }
+static int e_prefill(const int32_t *t, int T, df_logits_fn fn, void *u) { return E_(df_prefill(cx, t, T, 0, fn, u), df_card_prefill(cd, t, T, 0, fn, u)); }
+static int e_picture(const float *r, int nx, int ny, df_logits_fn fn, void *u) { return E_(df_feed_picture(cx, r, nx, ny, fn, u), df_card_feed_picture(cd, r, nx, ny, fn, u)); }
+static int e_pos(void) { return E_(df_ctx_pos(cx), df_card_pos(cd)); }
+static int e_rpos(void) { return E_(df_ctx_rpos(cx), df_card_rpos(cd)); }
+static int e_keep(int n) { return E_(df_ctx_keep(cx, n), df_card_keep(cd, n)); }
+static int e_save(int k) { return E_(df_ctx_save(cx, k), df_card_save(cd, k)); }
+static size_t e_stash_bytes(int p) { return E_(df_ctx_stash_bytes(cx, p), df_card_stash_bytes(cd, p)); }
+static int e_stash_out(int k, void *h) { return E_(df_ctx_stash_out(cx, k, h), df_card_stash_out(cd, k, h)); }
+static int e_stash_in(const void *h, const int32_t *ids, int p) { return E_(df_ctx_stash_in(cx, h, ids, 0, p), df_card_stash_in(cd, h, ids, 0, p)); }
+static void e_reset(void) {
+#ifdef DF_CUDA
+    if (cd) { df_card_reset(cd); return; }
+#endif
+    df_ctx_reset(cx);
+}
+static int e_generate(int32_t y, int n, int D, df_pick_fn fn, void *u, int32_t *next, df_mtp_stats *st) {
+    return E_(df_generate(cx, y, n, D, fn, u, next, st), df_card_generate(cd, y, n, D, fn, u, next, st));
+}
 static const char *dump_name; static FILE *dumpf;
 static void tap(void *user, const char *name, int layer, const float *x, int n) {
     if (!strcmp(name, dump_name)) { fprintf(dumpf, "%d %s-%d %d\n", df_ctx_pos((df_ctx *)user), name, layer, n); fwrite(x, 4, (size_t)n, dumpf); fputc('\n', dumpf); }
@@ -35,7 +67,7 @@ static void sink(void *user, int pos, const float *lg) {
 }
 static int pick(void *user, int pos, const float *lg) { sink(user, pos, lg); return 0; }
 /* items [i0, i1): text runs by df_step or df_prefill, pictures by df_feed_picture; k counts picture rows */
-static int feed(df_ctx *c, const df_model *m, const item *it, int i0, int i1, int prefill, long *k, sink_t *s, float *lg) {
+static int feed(const df_model *m, const item *it, int i0, int i1, int prefill, long *k, sink_t *s, float *lg) {
     int E = m->n_embd;
     for (int i = i0; i < i1;) {
         if (it[i].kind == 'p') {
@@ -44,7 +76,7 @@ static int feed(df_ctx *c, const df_model *m, const item *it, int i0, int i1, in
             if (!rows) return 1;
             for (int r = 0; r < n; r++, (*k)++)
                 for (int d = 0; d < E; d++) rows[(size_t)r * E + d] = (float)((*k * 131 + (long)d * 71) % 257 - 128) / 256.0f;
-            int bad = df_feed_picture(c, rows, it[i].a, it[i].b, sink, s);
+            int bad = e_picture(rows, it[i].a, it[i].b, sink, s);
             free(rows);
             if (bad) return 1;
             i++;
@@ -56,13 +88,13 @@ static int feed(df_ctx *c, const df_model *m, const item *it, int i0, int i1, in
             int32_t *t = (int32_t *)malloc((size_t)(j - i) * sizeof(int32_t));
             if (!t) return 1;
             for (int q = i; q < j; q++) t[q - i] = it[q].a;
-            int bad = df_prefill(c, t, j - i, 0, sink, s);
+            int bad = e_prefill(t, j - i, sink, s);
             free(t);
             if (bad) return 1;
         } else {
             for (int q = i; q < j; q++) {
-                if (df_step(c, it[q].a, lg)) return 1;
-                sink(s, df_ctx_pos(c) - 1, lg);
+                if (e_step(it[q].a, lg)) return 1;
+                sink(s, e_pos() - 1, lg);
             }
         }
         i = j;
@@ -71,7 +103,7 @@ static int feed(df_ctx *c, const df_model *m, const item *it, int i0, int i1, in
 }
 
 int main(int argc, char **argv) {
-    const char *backend = "ref", *script = NULL, *lout = NULL, *paths[8];
+    const char *backend = "ref", *script = NULL, *lout = NULL, *card = NULL, *paths[8];
     int np = 0, threads = 1, prefill = 0, stash = -1, mtp = 0, gen = 0, drafts = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--backend") && i + 1 < argc) backend = argv[++i];
@@ -79,6 +111,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--script") && i + 1 < argc) script = argv[++i];
         else if (!strcmp(argv[i], "--logits") && i + 1 < argc) lout = argv[++i];
         else if (!strcmp(argv[i], "--stash") && i + 1 < argc) stash = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--card") && i + 1 < argc) card = argv[++i];
         else if (!strcmp(argv[i], "--prefill")) prefill = 1;
         else if (!strcmp(argv[i], "--mtp")) mtp = 1;
         else if (!strcmp(argv[i], "--gen") && i + 2 < argc) { gen = atoi(argv[++i]); drafts = atoi(argv[++i]); }
@@ -111,35 +144,51 @@ int main(int argc, char **argv) {
     char err[256];
     df_model *m = df_model_load(paths, np, err, sizeof err);
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 1; }
-    df_ctx *c = df_ctx_new(m, K, cells + 8 + gen, threads);
-    if (dumpf) df_ctx_tap(c, tap, c);
-    if (mtp && df_ctx_mtp(c, 1)) { fprintf(stderr, "refused: no MTP block\n"); return 1; }
-    float *lg = (float *)malloc((size_t)m->n_vocab * sizeof(float));
+    float *lg = NULL;
+    if (card) {
+#ifdef DF_CUDA
+        char name[128]; uint8_t sha[32];
+        if (dumpf) { fprintf(stderr, "refused: --dump is CPU only\n"); return 2; }
+        df_card_slots(prefill ? 64 : drafts + 1);
+        cd = df_card_new(m, cells + 8 + gen, card, name, (int)sizeof name, sha);
+        if (mtp && df_card_mtp(cd, 1)) { fprintf(stderr, "refused: no MTP block\n"); return 1; }
+        lg = df_card_logits(cd);
+        K = NULL;
+#else
+        fprintf(stderr, "refused: --card needs a build with DF_CUDA\n");
+        return 3;
+#endif
+    } else {
+        cx = df_ctx_new(m, K, cells + 8 + gen, threads);
+        if (dumpf) df_ctx_tap(cx, tap, cx);
+        if (mtp && df_ctx_mtp(cx, 1)) { fprintf(stderr, "refused: no MTP block\n"); return 1; }
+        lg = (float *)malloc((size_t)m->n_vocab * sizeof(float));
+    }
     last = (float *)malloc((size_t)m->n_vocab * sizeof(float));
     sink_t s = {{0}, lout ? fopen(lout, "wb") : NULL, m->n_vocab, NULL, 0};
     if (stash >= 0) s.all = (float *)malloc((size_t)cells * (size_t)m->n_vocab * sizeof(float));
     long k = 0;
-    int ks = stash >= 0 && stash < n_it ? stash + 1 : n_it, bad = df_ctx_keep(c, 1);
-    bad = bad || feed(c, m, it, 0, ks, prefill, &k, &s, lg);
-    int pos_k = df_ctx_pos(c); long k_k = k, n_k = s.n;
+    int ks = stash >= 0 && stash < n_it ? stash + 1 : n_it, bad = e_keep(1);
+    bad = bad || feed(m, it, 0, ks, prefill, &k, &s, lg);
+    int pos_k = e_pos(); long k_k = k, n_k = s.n;
     void *host = NULL;
     if (!bad && stash >= 0) {
-        host = malloc(df_ctx_stash_bytes(c, pos_k));
-        bad = !host || df_ctx_save(c, 0) || df_ctx_stash_out(c, 0, host);
+        host = malloc(e_stash_bytes(pos_k));
+        bad = !host || e_save(0) || e_stash_out(0, host);
     }
-    bad = bad || feed(c, m, it, ks, n_it, prefill, &k, &s, lg);
+    bad = bad || feed(m, it, ks, n_it, prefill, &k, &s, lg);
     if (!bad && gen > 0) {   /* greedy after the script: the argmax of the last cell first */
         int32_t y = 0, next;
         for (int j = 1; j < m->n_vocab; j++) if (last[j] > last[y]) y = j;
         df_mtp_stats st = {0, 0, 0};
         s.all = NULL;
-        bad = df_generate(c, y, gen, drafts, pick, &s, &next, &st);
+        bad = e_generate(y, gen, drafts, pick, &s, &next, &st);
         if (!bad) printf("generated %d after the script with %d drafts a pass: next %d, %ld passes, %ld of %ld drafts kept\n", gen, drafts, next, st.passes, st.accepted, st.drafted);
     }
-    if (bad) { fprintf(stderr, "refused at cell %d\n", df_ctx_pos(c)); return 1; }
+    if (bad) { fprintf(stderr, "refused at cell %d\n", e_pos()); return 1; }
     uint8_t d[32]; char hex[65];
     memcpy(d, s.chain, 32); df_hex(d, 32, hex);
-    printf("backend %s, %d cells, next position %d, logits digest %s\n", K->name, df_ctx_pos(c), df_ctx_rpos(c), hex);
+    printf("backend %s, %d cells, next position %d, logits digest %s\n", K ? K->name : "card", e_pos(), e_rpos(), hex);
     if (stash >= 0) {
         /* again from the stash: a fresh context state, the stash in, the rest fed */
         int32_t *ids = (int32_t *)calloc((size_t)pos_k + 1, sizeof(int32_t));
@@ -148,15 +197,15 @@ int main(int argc, char **argv) {
             if (it[i].kind == 't') ids[cell++] = it[i].a;
             else for (int r = 0; r < it[i].a * it[i].b; r++, kk++) ids[cell++] = (int32_t)m->ple_img;
         }
-        df_ctx_reset(c);
+        e_reset();
         float *again = s.all; long first = n_k;
         sink_t s2 = {{0}, NULL, m->n_vocab, s.all + (size_t)n_k * (size_t)m->n_vocab, 0};
         s2.all = (float *)malloc((size_t)(cells - n_k + 1) * (size_t)m->n_vocab * sizeof(float));
         k = k_k;
-        bad = df_ctx_stash_in(c, host, ids, 0, pos_k) || feed(c, m, it, ks, n_it, prefill, &k, &s2, lg);
+        bad = e_stash_in(host, ids, pos_k) || feed(m, it, ks, n_it, prefill, &k, &s2, lg);
         int same = !bad && s2.n == s.n - first &&
                    !memcmp(s2.all, again + (size_t)first * (size_t)m->n_vocab, (size_t)s2.n * (size_t)m->n_vocab * sizeof(float));
-        printf("stash after item %d (cell %d, next position %d): %s\n", stash, pos_k, df_ctx_rpos(c), same ? "same bytes" : "DIFFER");
+        printf("stash after item %d (cell %d, next position %d): %s\n", stash, pos_k, e_rpos(), same ? "same bytes" : "DIFFER");
         if (!same) return 1;
     }
     if (s.lo) fclose(s.lo);

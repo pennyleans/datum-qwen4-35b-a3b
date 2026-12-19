@@ -438,6 +438,20 @@ elif [ "$card" = 1 ]; then
                 note FAIL "card: MTP synthetic model differs (logs: $out/card-mtp.log, $out/card-mtp-oracle.log)"
             fi
         fi
+        if [ -n "$pic_logits" ] && [ "$card_be" = cuda ]; then
+            $cc $base $fl $omp -DDF_CUDA "$here/src/m2pic.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/m2pic-card"
+            ok=1; ps="$here/fixtures/pic.script"
+            for run in "" "--prefill" "--mtp" "--stash 3" "--stash 7 --prefill --mtp" "--gen 12 0" "--mtp --gen 12 3" "--mtp --prefill --gen 12 7"; do
+                case "$run" in *--gen*) want=$(pin tiny_pic_gen) ;; *) want=$pic_logits ;; esac
+                # shellcheck disable=SC2086
+                "$out/m2pic-card" --card "$mod_file" $run --script "$ps" "$mtpf" "$tiny" > "$out/card-pic.log" 2>&1 || ok=0
+                d=$(awk '/logits digest/ {print $NF}' "$out/card-pic.log")
+                [ "$d" = "$want" ] && ! grep -q DIFFER "$out/card-pic.log" || { tail -3 "$out/card-pic.log"; note FAIL "card: picture cells, $run, gave $d"; ok=0; }
+            done
+            [ $ok = 1 ] && note PASS "card: picture cells equal the CPU's (steps, layer by layer, MTP, stash, greedy with D 0, 3, 7)"
+        elif [ -n "$pic_logits" ]; then
+            note SKIP "card: picture cells on Metal not built yet (VISION.md)"
+        fi
         if [ "$card_be" = cuda ]; then
             $cc $base $fl $omp -DDF_CUDA "$here/src/gtcal.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/gtcal"
             if check_card_taps "$out/card-taps.log" 0,3,5 7 "$tiny" &&

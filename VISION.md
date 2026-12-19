@@ -98,7 +98,7 @@ Commands: `tools/stock_vis.cpp` (stock's rows from a PPM), `src/vis.c` (ours; PN
 - With `VISION=mmproj-BF16.gguf`: the file is pinned (`vis_file`), and the 30 rows of `fixtures/vis.png` are
   pinned (`vis_rows`), from the build's vector kernels and again from the reference kernels.
 
-## The trunk side (step 3: CPU path built, card paths next)
+## The trunk side (step 3: CPU and CUDA built, Metal next)
 
 Stock (llama.cpp 60caf033b: `mtmd-helper`, `llama-batch.cpp`, `llama-kv-cache.cpp`, `llama-memory-hybrid-idx.cpp`,
 `models/qwen4exp.cpp`) and Datum (`df_feed_picture` in `src/df_model.c`):
@@ -130,6 +130,13 @@ Relative L2 against stock, per cell:
 The text-only baseline of this tiny model against stock is of the same size (stock quantizes activations), so
 the positions, the pools and the n-gram rows agree. `check.sh` step 2c' pins the digest and checks token by
 token against layer by layer, the MTP block, the stash after each picture and greedy drafts after the script.
+
+The card (`df_card_feed_picture` in `src/df_card.c`) changes only its host side: the per-cell `[t, y, x]`
+feed the 128-float RoPE tables, a picture row replaces the token row in the host input and in the MTP block's
+input, and checkpoints and the stash carry the positions. No kernel changes. `m2pic --card PTX` runs the same
+script on the card; under the CUDA emulator (`DF_EMU`) every run gives the CPU's pinned digests, and
+`check.sh`'s card section repeats them on an NVIDIA card. `df_metal.m` keeps its own host side and is the
+next mirror; until then the Metal leg shows SKIP.
 
 ## LAW additions (draft; the wording is l's)
 
