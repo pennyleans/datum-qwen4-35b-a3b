@@ -34,8 +34,8 @@
  * --short-kinds N which products such a pass reads that way, bits (12 unless given; 127 all): rows of
  *            1 other types, 2 Q8_0, 4 Q4_K, 8 Q6_K (the head), 16 IQ4_XS; output products with the
  *            residual add, 32 of other types, 64 of Q8_0. On the 3090 Ti MTP 3 on p1 ran 190.4 tok/s
- *            with 12 against 182.8 with no short passes (W3s); with all of them 145.2 against 151.8
- *            (W3g). The same bytes.
+ *            with 12 against 182.8 with no short passes; with all of them 145.2 against 151.8.
+ *            The same bytes.
  * --attn N   a step's attention kernels, bits (3 unless given): 1 the softmax a block a head,
  *            2 the value sums a block per (two heads, 32 elements), 4 the logits in a pass's form;
  *            a bit not set keeps the earlier warp-per-item form. The same bytes.
@@ -83,7 +83,7 @@
 #include <string.h>
 #include <time.h>
 
-/* Seconds on a clock that only moves forward (a W3k step on the wall clock read -546 ms) */
+/* Seconds on a clock that only moves forward (one step timed on the wall clock read -546 ms) */
 static double now(void) {
     struct timespec t;
 #if defined(_WIN32)
