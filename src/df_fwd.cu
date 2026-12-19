@@ -654,9 +654,9 @@ KERNEL k_act64r(const df_job *jobs, int njobs, int nrot) { act64_body(tid(), job
    a run: the warp that stores element i counts itself into its group of 64 (cnt), and the warp that
    counts a group's 64th reads the group back from L2 and does k_fwht64's or k_act64r's work on it,
    then sets the count to 0 for the next launch. The values are the stored ones: the same bytes. */
-DEV int last_of_64(int *cnt, int s) {
+DEV int last_of(int *cnt, int n, int s) {
     int last = 0;
-    if (s == 0) { fence_gpu(); last = count_up(cnt) == 63; }
+    if (s == 0) { fence_gpu(); last = count_up(cnt) == n - 1; }
     if (wget(last ? 1.0f : 0.0f, s, 0) == 0.0f) return 0;
     fence_gpu();
     return 1;
@@ -664,7 +664,7 @@ DEV int last_of_64(int *cnt, int s) {
 /* --fuse 16: element i of x stored (k_up_mix's FFN input); y = k_fwht64's turn of x, yq its codes (0: none) */
 DEV void last_turn(const float *x, float *y, u8 *yq, int n, int *cnt, int i, int s) {
     const int w = i >> 6;
-    if (i >= n || !last_of_64(cnt + w, s)) return;
+    if (i >= n || !last_of(cnt + w, 64, s)) return;
     float v0 = ld_l2(x + 64 * w + s), v1 = ld_l2(x + 64 * w + 32 + s);
     fwht64_pair(&v0, &v1, s);
     y[64 * w + s] = v0;
@@ -688,7 +688,7 @@ DEV void last_act64(const float *y, const df_job *dj, int nrot, int *cnt, int s)
     while (d < nrot && !(y >= CF(dj[d].x) && y < CF(dj[d].x) + dj[d].n_in)) d++;
     if (d == nrot) return;
     const int k = (int)(y - CF(dj[d].x)) >> 6 << 1, w = (dj[d].q0 + k) >> 1;
-    if (!last_of_64(cnt + w, s)) return;
+    if (!last_of(cnt + w, 64, s)) return;
     act64_runs(dj + d, k, s, 1, 1);
     if (s == 0) cnt[w] = 0;
 }
@@ -816,9 +816,25 @@ DEV void mv_body(int t, const df_job *jobs, int njobs, const int *pp, int deep, 
     (void)mv_row(t, jobs, njobs, pp, deep, T);
     if (xq) last_code(CF(jobs[0].y), xq, n, cnt, t >> 5, t & 31);
 }
+/* --fuse 64 (a step; rj < 0: none): job rj of the launch is the router's product, the input of
+   k_route_group. The warp that stores a router row counts itself into *rcnt, and the warp that counts
+   the last row reads the logits back from L2 and picks the experts (route_last), then sets the count
+   to 0 for the next launch: the step has no launch of k_route_group. */
+DEV void route_last(const df_dev *g, const float *x, int n, int s);
+DEV void mv_route(int t, const df_job *jobs, int njobs, const int *pp, int deep, int T, int rj, const df_dev *g, int *rcnt) {
+    (void)mv_row(t, jobs, njobs, pp, deep, T);
+    if (rj < 0) return;
+    const df_job *b = jobs + rj;
+    const int r = (t >> 5) - b->row0, s = t & 31;
+    if (r < 0 || r >= b->n_out) return;
+    if (!last_of(rcnt, b->n_out, s)) return;
+    route_last(g, CF(b->y) + (u64)*pp * (u64)b->y_step, b->n_out, s);
+    if (s == 0) *rcnt = 0;
+}
 #define K_MV(name, deep, T) \
-    KERNEL name(const df_job *jobs, int njobs, const int *pp) { mv_body(tid(), jobs, njobs, pp, deep, T, 0, 0); } \
-    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { SLOT_OPEN_W; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), deep, T, 0, 0); }
+    KERNEL name(const df_job *jobs, int njobs, const int *pp, int rj, const df_dev *g, int *rcnt) { mv_route(tid(), jobs, njobs, pp, deep, T, rj, g, rcnt); } \
+    KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, int rj, const df_dev *g, int *rcnt, SLOT_ARGS) { \
+        SLOT_OPEN_W; (void)rj; (void)g; (void)rcnt; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), deep, T, 0, 0); }
 K_MV(k_mv, 0, -1) K_MV(k_mv_q8, 0, 8) K_MV(k_mv_qk, 0, 12) K_MV(k_mv_q6, 0, 14) K_MV(k_mv_iq4, 0, 23)
 /* GT1_XS and GT2_XS rows: the block fills its table first, before any thread can leave */
 /* dj (a step, --fuse 32; 0: none): the down stage's jobs, whose inputs below nrot this launch writes;
@@ -1243,7 +1259,24 @@ KERNEL k_gdn_hist_b(const df_dev *g, const df_dlayer *l, int nslot, u64 slab, u6
 
 /* Warp per state row (h, j): delta = (v - (decayed row . k)) * beta; row = decayed row + k * delta;
    out = (row . q) / sqrt(S). The row is written after the second reduction. */
-KERNEL k_gdn_ab(const df_dev *g, const df_dlayer *l) {
+#ifdef DF_PACKED
+/* --fuse 128 (a step, xq the output product's codes): head h's norm and its codes (k_gdn_norm_code's
+   work) by the warp that stores the head's last row output, from the stored outputs in L2 */
+DEV void gdn_norm_last(const df_dev *g, const df_dlayer *l, u8 *xq, int *cnt, int h, int s) {
+    const int S = g->S;
+    if (!last_of(cnt + h, S, s)) return;
+    const float *o = CF(g->b) + h * S, *z = CF(g->a) + (2 * g->nk + g->nvh) * S + h * S, *nw = CF(l->ssm_norm);
+    float acc = 0.0f;
+    for (int i = s; i < S; i += 32) { const float v = ld_l2(o + i); acc = FMA(v, v, acc); }
+    const float rr = 1.0f / SQRT(wsum(acc, s) / (float)S + g->eps);
+    for (int r = 0; r < S / 32; r++) {
+        const int i = 32 * r + s;
+        act32_run(((ld_l2(o + i) * rr) * nw[i]) * sigmoid1(z[i]), xq, g->nvh * S, h * S / 32 + r, s);
+    }
+    if (s == 0) cnt[h] = 0;
+}
+#endif
+KERNEL k_gdn_ab(const df_dev *g, const df_dlayer *l, u8 *xq, int *cnt) {
     int t = tid(), w = t >> 5, s = t & 31, S = g->S, h = w / S, j = w % S;
     if (h >= g->nvh) return;
     int kd = S * g->nk;
@@ -1257,6 +1290,11 @@ KERNEL k_gdn_ab(const df_dev *g, const df_dlayer *l) {
     float o = wsum(acc, s);
     for (int i = s; i < S; i += 32) row[i] = FMA(kh[i], dj, row[i] * eg);
     if (s == 0) MF(g->b)[h * S + j] = o * g->isn;
+#ifdef DF_PACKED
+    if (xq) gdn_norm_last(g, l, xq, cnt, h, s);
+#else
+    (void)xq; (void)cnt;
+#endif
 }
 /* The same for the positions of a prefill launch, in order, in one launch (g is its first): a row
    depends on the row before it, so a warp keeps DF_GR rows of a head in registers from one position
@@ -2384,6 +2422,34 @@ DEV int am_before(float v, float j, float bv, float bj) { return v > bv || (v ==
     for (int l_ = 0; l_ < 32; l_++) { const float v_ = WAT(amv, bv, l_), j_ = WAT(amj, bj, l_); if (am_before(v_, j_, cv_, cj_)) { cv_ = v_; cj_ = j_; } } \
     bv = cv_; bj = cj_; \
 } while (0)
+/* The experts route_body picks, by one warp from the n router logits at x (n <= 256): the same
+   probabilities in the same order of operations, then the U largest one at a time, each the first in
+   route_body's rank order (the larger probability, the lower index between equal ones), into pick and
+   pw at its rank. */
+DEV void route_last(const df_dev *g, const float *x, int n, int s) {
+    float m = bits_f32(0xFF800000u), acc = 0.0f, e[8];
+    UNROLL_ALL for (int q = 0; q < 8; q++) { const int k = s + 32 * q; e[q] = k < n ? ld_l2(x + k) : m; }
+    UNROLL_ALL for (int q = 0; q < 8; q++) if (s + 32 * q < n && e[q] > m) m = e[q];
+    m = wmax(m, s);
+    UNROLL_ALL for (int q = 0; q < 8; q++) if (s + 32 * q < n) { e[q] = exp1(e[q] - m); acc = acc + e[q]; }
+    const float sum = wsum(acc, s);
+    UNROLL_ALL for (int q = 0; q < 8; q++) if (s + 32 * q < n) e[q] = e[q] / sum;
+    int taken = 0;
+    for (int a = 0; a < g->n_used; a++) {
+        float bv = -__builtin_inff(), bj = 0x1p24f;
+        UNROLL_ALL for (int q = 0; q < 8; q++) {
+            const float j = (float)(s + 32 * q);
+            if (s + 32 * q < n && !(taken >> q & 1) && am_before(e[q], j, bv, bj)) { bv = e[q]; bj = j; }
+        }
+        for (int h = 16; h; h >>= 1) {
+            const float ov = wget(bv, s, s ^ h), oj = wget(bj, s, s ^ h);
+            if (am_before(ov, oj, bv, bj)) { bv = ov; bj = oj; }
+        }
+        const int k = (int)bj;
+        if (s == 0) { MI(g->pick)[a] = k; MF(g->pw)[a] = bv; }
+        if ((k & 31) == s) taken |= 1 << (k >> 5);
+    }
+}
 /* DF_AM_W warps a slot (slot b's logits at lg + b lstride): warp w scans ids w chunk .. (w + 1) chunk - 1,
    lane s every 32nd from w chunk + s, in order; out: its (value, id) at am[2 (b DF_AM_W + w)]. Ids are
    below 2^24, exact as binary32. A value that is not finite sets the flag (L-1) and takes no part. */

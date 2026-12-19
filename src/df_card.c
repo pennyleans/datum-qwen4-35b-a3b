@@ -35,7 +35,8 @@ static int opt_regs;        /* a measurement: a cap on the registers of the tens
 static int opt_fuse;        /* in a step the kernel that writes a vector writes its L-5 codes too: 1 the mixer's norm, 2 its down product, 4 its up product,
                                8 the edition 3 turns (k_fwht64 codes H_64 cur; k_act64r turns the picked experts' vectors and codes the down inputs),
                                16 the FFN input's turn in the mixer's launch (no k_fwht64), 32 the down inputs' turns and codes in the
-                               experts' gate and up launch (no k_act64r) */
+                               experts' gate and up launch (no k_act64r), 64 the experts' picks by the router's launch (no k_route),
+                               128 the GDN norm and its codes by the state rows' launch (no k_gdn_norm_code) */
 static int opt_last;
 static int opt_slots = 1;   /* positions a prefill pass can hold */
 static int opt_tensor = 1;  /* a prefill pass runs its coded products on the integer tensor cores (_m kernels) where the card has them */
@@ -203,6 +204,10 @@ struct df_card {
     void *f_am_part, *f_am_pick;    /* L-7 on the card (pick_on_card) */
     cu_ptr am, am_tok;          /* their candidates [DF_MTP_MAX + 1][DF_AM_W][2] and picks [DF_MTP_MAX + 1] */
     cu_ptr turn_cnt, act_cnt;   /* --fuse 16 and 32: counts of stored elements per 64 (each launch leaves them 0) */
+    cu_ptr route_cnt;           /* --fuse 64: the router rows stored (each launch leaves it 0) */
+    cu_ptr gdn_cnt;             /* --fuse 128: the state rows stored per value head (the same) */
+    cu_ptr route_y;             /* --fuse 64, while ffn() launches its input stage: the router's logits (0: none) */
+    int routed;                 /* ... and a launch of that stage picked the experts */
 #ifndef DF_INFERENCE
     df_draft_fn draft; void *draft_user;
     df_ffn_tap_fn ffn_tap; void *ffn_tap_user;     /* converter taps (df_card_ffn_tap) */
@@ -839,7 +844,8 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     if (m->mtp) { c->f_copy = kget(c, "k_copy", &BXW, 0).f; c->f_mtp_pair = kget(c, "k_mtp_pair_b", &BXW, 0).f; }
     c->f_am_part = kget(c, "k_am_part", &BXW, 0).f; c->f_am_pick = kget(c, "k_am_pick", &BXW, 0).f;
     c->am = floats(c, 2 * (size_t)DF_AM_W * (DF_MTP_MAX + 1)); c->am_tok = floats(c, DF_MTP_MAX + 1);
-    c->turn_cnt = room(c, 4 * (size_t)(m->n_embd / 64 + 1)); c->act_cnt = room(c, 4 * (size_t)DF_ACT_CNT);
+    c->turn_cnt = room(c, 4 * (size_t)(m->n_embd / 64 + 1)); c->act_cnt = room(c, 4 * (size_t)DF_ACT_CNT); c->route_cnt = room(c, 4);
+    c->gdn_cnt = room(c, 4 * (size_t)(m->ssm_v_heads > 0 ? m->ssm_v_heads : 1));
     c->f_ffn_cnt = kget_m(c, "k_ffn_cnt"); c->f_ffn_grp = kget_m(c, "k_ffn_grp");
     c->f_ffx = kget_m(c, "k_ffx"); c->f_ffd = kget_m(c, "k_ffd");
 #ifdef DF_PACKED_EXPERT
@@ -1075,9 +1081,13 @@ static void codes(df_card *c, stage_t s) {
 static void mv_only(df_card *c, stage_t s, int at_pos) {     /* at_pos: the outputs go to the caches at the position */
     const df_job *j = jobs_of(c, s);
     cu_ptr jobs = at(c, s.jobs), pp = at(c, c->step + 4 * (cu_ptr)(at_pos ? DF_ST_POS : DF_ST_ZERO)), xq = 0;
-    cu_ptr none = 0;
-    int zero = 0;
-    void *a[] = {&jobs, &s.n, &pp, &xq, (void *)&j->n_out, &s.cnt}, *gt[] = {&jobs, &s.n, &pp, &none, &zero, &zero, &none};     /* k_mv_gt: no down codes */
+    cu_ptr none = 0, G = at(c, c->G), rcnt = c->route_cnt;
+    int zero = 0, rj = -1;
+    if (c->route_y && !c->nb && !at_pos && !s.deep && c->g.n_expert <= 256 && c->g.n_used <= 32)     /* --fuse 64: this launch picks the experts */
+        for (int i = 0; i < s.n && rj < 0; i++) if (j[i].y == c->route_y && j[i].n_out == c->g.n_expert && j[i].row0 >= 0) rj = i;
+    if (rj >= 0 && s.fam != 1001) c->routed = 1; else rj = -1;
+    void *a[] = {&jobs, &s.n, &pp, &xq, (void *)&j->n_out, &s.cnt}, *gt[] = {&jobs, &s.n, &pp, &none, &zero, &zero, &none},     /* k_mv_gt: no down codes */
+         *mr[] = {&jobs, &s.n, &pp, &rj, &G, &rcnt};    /* the other k_mv kinds */
     kern k = s.deep ? (s.fam == 8 ? c->k_mv_q8_deep : c->k_mv_deep) : s.fam == 8 ? c->k_mv_q8 : s.fam == 12 ? c->k_mv_qk : s.fam == 14 ? c->k_mv_q6 :
              s.fam == 23 ? c->k_mv_iq4 : s.fam == 1001 ? c->k_mv_gt : c->k_mv;
     DIAG(c->tag = s.tag);
@@ -1100,7 +1110,7 @@ static void mv_only(df_card *c, stage_t s, int at_pos) {     /* at_pos: the outp
     if (c->nb && !s.deep && s.riders == s.n) kick_f(c, s.ftiles, a);     /* a pass, every row binary32 or BF16 */
     else if (short_pass(c, s, k)) kick_t(c, k, (size_t)s.rows * 32, a, 3);
     else if (!s.deep && s.fam == 1001) kick(c, k, (size_t)s.rows * 32, gt, 7);
-    else kick(c, k, (size_t)s.rows * 32, a, s.deep ? 6 : 3);
+    else kick(c, k, (size_t)s.rows * 32, s.deep ? a : mr, 6);
 }
 static void mv(df_card *c, stage_t s, int at_pos) { codes(c, s); mv_only(c, s, at_pos); }
 /* The launches of one stage read the same input and write different outputs. With --par a recorded
@@ -1162,8 +1172,20 @@ static void hc_mix(df_card *c, stage_t down, stage_t up, cu_ptr turn) {
 
 static void linear(df_card *c, clayer *L) {
     const df_dev *g = &c->g;
-    cu_ptr G = at(c, c->G);
+    cu_ptr G = at(c, c->G), none = 0, gcnt = c->gdn_cnt;
     void *a[] = {&G, &L->L};
+#ifdef DF_PACKED
+    /* Only a step with a coded output product and whole 32-element runs per head. */
+    const df_job *out = jobs_of(c, L->attn_out);
+    const int vd = g->nvh * g->S;
+    cu_ptr xq = (opt_fuse & 1) && !c->nb && !(g->S % 32) && out->x == g->b && out->n_in == vd &&
+                L->attn_out.qw == vd / 32 && out->q0 == 0 ? out->xq : 0;
+    const int folded = xq && (opt_fuse & 128);     /* the norm and its codes ride in the state rows' launch */
+#else
+    cu_ptr xq = 0;
+    const int folded = 0;
+#endif
+    void *ab[] = {&G, &L->L, folded ? (void *)&xq : (void *)&none, &gcnt};
     mvs(c, &L->attn_in, 0);
     kick(c, c->k_gdn_conv, (size_t)(2 * g->nk + g->nvh) * 32, a, 2);
     if (c->nb) {    /* a pass: the history moves once, after every position's conv; one launch takes each state row through the positions in order */
@@ -1171,15 +1193,10 @@ static void linear(df_card *c, clayer *L) {
         void *h[] = {&G, &L->L, &c->nb, &c->slab, &sd, &c->rec_n};
         fire(c, c->f_gdn_hist_b, (size_t)(2 * g->nk + g->nvh) * g->S, BXW, h);
         fire(c, c->k_gdn_ab.b, (size_t)g->nvh * (size_t)((g->S + DF_GR - 1) / DF_GR) * 32, 256, h);     /* a warp takes DF_GR rows; shared memory is laid out for blocks of 256 threads */
-    } else kick(c, c->k_gdn_ab, (size_t)g->nvh * g->S * 32, a, 2);
+    } else kick(c, c->k_gdn_ab, (size_t)g->nvh * g->S * 32, ab, 4);
 #ifdef DF_PACKED
-    /* Only a step with a coded output product and whole 32-element runs per head. */
-    const df_job *out = jobs_of(c, L->attn_out);
-    const int vd = g->nvh * g->S;
-    cu_ptr xq = (opt_fuse & 1) && !c->nb && !(g->S % 32) && out->x == g->b && out->n_in == vd &&
-                L->attn_out.qw == vd / 32 && out->q0 == 0 ? out->xq : 0;
     void *norm[] = {&G, &L->L, &xq};
-    kick(c, c->k_gdn_norm, (size_t)(xq ? vd / 32 : g->nvh) * 32, norm, 3);
+    if (!folded) kick(c, c->k_gdn_norm, (size_t)(xq ? vd / 32 : g->nvh) * 32, norm, 3);
     wrote(c, xq, g->b, vd);
 #else
     kick(c, c->k_gdn_norm, (size_t)g->nvh * 32, a, 2);
@@ -1365,13 +1382,17 @@ static void ffn(df_card *c, clayer *L) {
     const df_dev *g = &c->g;
     cu_ptr G = at(c, c->G), lg = at(c, g->a), np = at(c, c->step + 4 * (cu_ptr)DF_ST_NEXP), jobs = at(c, L->ffn_down.jobs);
     void *r[] = {&G, &lg, &np}, *o[] = {&G, &jobs};
+    c->route_y = !c->nb && (opt_fuse & 64) ? lg : 0; c->routed = 0;
     mvs(c, &L->ffn_in, 0);
+    c->route_y = 0;
+    if (!c->routed) {
 #ifdef DF_PACKED
-    const int per_warp = c->nb ? 8 : 1;
-    kick(c, c->k_route, (size_t)((g->n_expert + per_warp - 1) / per_warp) * 32, r, 3);
+        const int per_warp = c->nb ? 8 : 1;
+        kick(c, c->k_route, (size_t)((g->n_expert + per_warp - 1) / per_warp) * 32, r, 3);
 #else
-    kick(c, c->k_route, (size_t)g->n_expert * 32, r, 3);
+        kick(c, c->k_route, (size_t)g->n_expert * 32, r, 3);
 #endif
+    }
     if (mpass(c) && L->ffn_m && !TAPPED(c, L)) {     /* the pass's (position, pick) pairs expert by expert: a tile's weights serve up to 32 of them */
         int gmax = (c->nb * g->n_used + 31) / 32 + g->n_expert, perx = (g->F + 15) / 16 * 32, perd = (g->E + 15) / 16 * 32;
         cu_ptr xj = at(c, L->ffn_exp.jobs), qa0 = at(c, g->qa);
