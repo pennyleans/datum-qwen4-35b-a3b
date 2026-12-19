@@ -4,6 +4,7 @@
 #      pictures decoded and resized, and the vision tower when VISION is set
 #   2. the forward pass on the small synthetic model                   (needs tiny.gguf, see below),
 #      the same with edition 3 experts and n-gram table (fixtures/tiny_gt*.gguf), and the L-8b refusals;
+#      picture cells (fixtures/pic.script);
 #      datum (chat and serve): one context across prompts, JSON mode, the server's APIs (python3)
 #   3. the same on this machine's NVIDIA card, from the committed PTX  (when the driver library is present)
 #   4. the real model, when its two files are given: the tokenizer, the CPU, then the card; the stock pair
@@ -252,6 +253,30 @@ if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ]; then
     fi
 fi
 
+# ---- 2c'. picture cells: fixtures/pic.script (text, a 5 x 3 picture, text, a 2 x 4 picture, text) ----
+# Picture rows in place of token embeddings at M-RoPE positions [t, y, x] (VISION.md, trunk side). Token by token
+# and layer by layer, ref and this machine's kernels, the MTP block on, a stash taken after each picture and
+# restored into a reset context, and greedy tokens with drafts after the script: one digest.
+pic_logits=""
+if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ] && [ "$(sum "$mtpf")" = "$(pin tiny_mtp_file)" ]; then
+    $cc $base $fl $omp "$here/src/m2pic.c" $fwd $extra -lm -o "$out/m2pic"
+    ok=1; ps="$here/fixtures/pic.script"
+    pic_logits=$("$out/m2pic" --backend $be --script "$ps" "$tiny" | awk '/logits digest/ {print $NF}')
+    [ "$pic_logits" = "$(pin tiny_pic_logits)" ] || { note FAIL "picture cells gave $pic_logits, pinned $(pin tiny_pic_logits)"; ok=0; }
+    for run in "--backend ref" "--prefill" "--threads $threads --prefill" "--mtp" "--stash 3" "--stash 7 --prefill --mtp"; do
+        # shellcheck disable=SC2086
+        "$out/m2pic" --backend $be $run --script "$ps" "$mtpf" "$tiny" > "$out/pic-run.log" 2>&1 || ok=0
+        d=$(awk '/logits digest/ {print $NF}' "$out/pic-run.log")
+        [ "$d" = "$pic_logits" ] && ! grep -q DIFFER "$out/pic-run.log" || { cat "$out/pic-run.log"; note FAIL "picture cells, $run, gave $d"; ok=0; }
+    done
+    for run in "--gen 12 0" "--mtp --gen 12 3" "--mtp --prefill --gen 12 7"; do
+        # shellcheck disable=SC2086
+        d=$("$out/m2pic" --backend $be $run --script "$ps" "$mtpf" "$tiny" | awk '/logits digest/ {print $NF}')
+        [ "$d" = "$(pin tiny_pic_gen)" ] || { note FAIL "picture cells then greedy, $run, gave $d, pinned $(pin tiny_pic_gen)"; ok=0; }
+    done
+    [ $ok = 1 ] && note PASS "picture cells: logits digest $pic_logits (steps and layer by layer, MTP on, stash after each picture, then greedy with D 0, 3, 7)"
+fi
+
 # ---- 2d. converter: gtcal table (C) writes the n-gram table bytes of tools/quant_gt.py table (numpy) ----
 # A seeded Q8_0 table of 20,000 rows of 128 (one all-zero row), converted to GT1, GT2 and GT4_E128 both ways.
 if python3 -c "import numpy" 2>/dev/null; then
@@ -483,6 +508,7 @@ commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/
     printf ' "synthetic": {"file_sha256": "%s", "logits": "%s"},\n' "$tiny_sha" "$tiny_logits"
     printf ' "edition3": {"synthetic_logits": "%s", "synthetic_e2_logits": "%s", "synthetic_e4_logits": "%s", "refusals": %s},\n' "$gt_logits" "$gt_e2_logits" "$gt_e4_logits" "$gt_refused"
     printf ' "mtp": {"synthetic_logits": "%s"},\n' "$mtp_logits"
+    printf ' "pictures": {"synthetic_logits": "%s"},\n' "$pic_logits"
     printf ' "card": {"device": "%s", "backend": "%s", "ptx_sha256": "%s", "ptx80_sha256": "%s", "metal_sha256": "%s", "tensor_module": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "prefill_grid_root": "%s", "synthetic_gt_logits": "%s", "synthetic_mtp_logits": "%s", "model_logits": "%s"},\n' "$device" "$card_be" "$ptx_sha" "$ptx80_sha" "$metal_sha" "$tensor" "$card_logits" "$card_root" "$prefill_root" "$card_gt" "$card_mtp" "$model_card"
     printf ' "vision": {"pixels": "%s", "file_sha256": "%s", "rows": "%s"},\n' "$vis_px" "$vis_sha" "$vis_rows"
     printf ' "tokenizer": {"cases_sha256": "%s", "ids": "%s", "bytes": "%s"},\n' "$(pin tok_cases)" "$tok_ids" "$tok_bytes"

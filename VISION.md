@@ -98,16 +98,38 @@ Commands: `tools/stock_vis.cpp` (stock's rows from a PPM), `src/vis.c` (ours; PN
 - With `VISION=mmproj-BF16.gguf`: the file is pinned (`vis_file`), and the 30 rows of `fixtures/vis.png` are
   pinned (`vis_rows`), from the build's vector kernels and again from the reference kernels.
 
-## The trunk side (step 3, not built)
+## The trunk side (step 3: CPU path built, card paths next)
 
-- Prompt: `<|vision_start|>` (248053), the picture's rows as embeddings, `<|vision_end|>` (248054).
-- Positions `[t, y, x, z]` of row `i` of a picture starting at `p0`, `nx` rows across: `t = p0`,
-  `y = p0 + i / nx`, `x = p0 + i % nx`, `z = 0`. The next text position is `p0 + max(nx, ny)`.
-  Today `df_rope_table` takes one position, text `[p, p, p, 0]`.
-- PLE: every picture position reads the n-gram rows as token 248056 (`ple_image_token_id`), and later text
-  sees 248056 as its predecessors.
-- Open: how the sparse layers' pools cover picture cells (more cells than positions) and what `y(p0)`, `x(p0)`
-  are for a pool that starts inside a picture. Read `llama-memory-hybrid-idx.cpp` before building.
+Stock (llama.cpp 60caf033b: `mtmd-helper`, `llama-batch.cpp`, `llama-kv-cache.cpp`, `llama-memory-hybrid-idx.cpp`,
+`models/qwen4exp.cpp`) and Datum (`df_feed_picture` in `src/df_model.c`):
+
+- Prompt: `<|vision_start|>` (248053), the picture's rows in place of token embeddings, `<|vision_end|>` (248054).
+- Positions: RoPE type IMROPE, sections [11, 11, 10, 0] in GT1: pair `i` reads section `i % 3` (t, y, x) while
+  `i < 3 * count`, each section its own binary32 chain. Row `i` of a picture starting at text position `p0`,
+  `nx` rows across: `[p0, p0 + i / nx, p0 + i % nx]`. The next text position is `p0 + max(nx, ny)`. Text is
+  `[p, p, p]`, the same chain as before, so text bytes do not move.
+- A cell's position stops being its index: the context keeps `[t, y, x]` per cell and the next text position;
+  checkpoints and the stash carry both.
+- Sparse layers: pools of `kpool` consecutive cells in order (`indexer_kpool_by_order` is true for qwen4exp),
+  each rotated at its first cell's `[t, y, x]`, as stock's `new_pool_pos`.
+- n-gram rows: a picture cell reads token `ple.image_token_id` (248056 in GT1; `ple.eos_token_id` if absent), and
+  later cells see it as a predecessor, in cell order. Stock reads predecessors of a picture cell in ubatch order,
+  so a picture split over ubatches reads others; one picture in one ubatch (mtmd's usual case) matches.
+- MTP: the block's input for a picture cell is the picture row in place of the token's embedding.
+
+Witness: `tools/stock_mm.cpp` (stock, one picture a decode) and `src/m2pic.c` on `fixtures/tiny.gguf` with
+`fixtures/pic.script` (3 text, a 5 x 3 picture, 3 text, a 2 x 4 picture, 4 text; 33 cells, next position 19).
+Relative L2 against stock, per cell:
+
+| | text cells | picture cells and text after them |
+|---|---|---|
+| rotated K, layer 3 | 0.02 to 0.05 | 0.02 to 0.13 |
+| pooled indexer keys, layer 3 (8 pools) | 0.03 | 0.02 to 0.08 |
+| the same keys with text positions on the picture | | 0.17 to 0.77 |
+
+The text-only baseline of this tiny model against stock is of the same size (stock quantizes activations), so
+the positions, the pools and the n-gram rows agree. `check.sh` step 2c' pins the digest and checks token by
+token against layer by layer, the MTP block, the stash after each picture and greedy drafts after the script.
 
 ## LAW additions (draft; the wording is l's)
 
