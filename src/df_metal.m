@@ -983,6 +983,12 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             c->mp = m->mtp ? off : 0; off += m->mtp ? (8 * (size_t)hcd + 255) & ~(size_t)255 : 0;
             c->pr = opt_slots > 1 ? off : 0; off += opt_slots > 1 ? (4 * (size_t)hcd + 255) & ~(size_t)255 : 0;
             c->slab = (off + 4095) & ~(size_t)4095;
+            if (getenv("DF_SLAB")) {   /* the per-slot bytes, buffer by buffer (a pass holds n_slot of them) */
+#define X(f, n) fprintf(stderr, "slab %-8s %10zu\n", #f, 4 * (size_t)(n));
+                SLOT_BUFS(X)
+#undef X
+                fprintf(stderr, "slab jobs+dev %10zu\nslab total %10zu (n_ctx %d, slots %d)\n", (size_t)c->head, (size_t)c->slab, n_ctx, c->n_slot);
+            }
             c->slab0 = dev_alloc((size_t)c->n_slot * c->slab);
             dev_zero(c->slab0, (size_t)c->n_slot * c->slab);
             DIAG(c->bytes += (size_t)c->n_slot * c->slab);
