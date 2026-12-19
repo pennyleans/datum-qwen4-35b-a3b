@@ -98,7 +98,10 @@ int df_gen(df_run *r, const int32_t *prompt, int n, const int *marks, int n_mark
         int64_t pos = df_run_pos(r);
         int32_t id = o->allow ? pick_allowed(o, lg, V, pos, cand, ok) : df_sample(&o->s, lg, V, pos);
         if (id < 0) { out->finish = o->allow ? DF_FIN_DEAD : DF_FIN_REFUSED; break; }
-        if (thinking && (id == o->think_close || ++n_think >= o->think_max)) { id = o->think_close; thinking = 0; }   /* the budget closes it */
+        if (thinking && (id == o->think_close || ++n_think >= o->think_max)) {   /* the model closes it, or the budget does */
+            if (id != o->think_close) out->think_capped = 1;
+            id = o->think_close; thinking = 0;
+        }
         out->ids[out->n++] = id;
         if (o->on_id && o->on_id(o->user, id)) { out->finish = DF_FIN_STOP; break; }
         if (out->n == cap || df_run_pos(r) == df_run_ctx(r)) break;

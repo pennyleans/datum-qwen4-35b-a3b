@@ -593,3 +593,43 @@ int df_chat_call(const char *s, size_t n, const dj *tools, db *name, db *args) {
     db_s(args, "}");
     return 0;
 }
+
+static int tool_named(const dj *tools, const char *nm, size_t nn) {
+    for (const dj *t = tools && tools->t == DJ_ARR ? tools->kid : NULL; t; t = t->next) {
+        const dj *f = dj_get(t, "function") ? dj_get(t, "function") : t, *fn = dj_get(f, "name");
+        if (fn && fn->t == DJ_STR && fn->n == nn && !memcmp(fn->s, nm, nn)) return 1;
+    }
+    return 0;
+}
+static int ends_with(const char *r, size_t e, const char *w) { size_t L = strlen(w); return e >= L && !memcmp(r + e - L, w, L); }
+
+int df_chat_tail_calls(const char *r, size_t n, const dj *tools, size_t *cut, size_t *at, size_t *to, int max) {
+    size_t a[16], b[16];
+    int k = 0;
+    size_t e = rstrip(r, n);
+    *cut = n;
+    if (max > 16) max = 16;
+    while (k < max) {
+        size_t x = e;
+        if (ends_with(r, x, "</tool_call>")) x = rstrip(r, x - 12);
+        if (!ends_with(r, x, "</function>")) break;
+        size_t s0 = x - 11;                     /* the last "<function=" at the start of a line before it */
+        int found = 0;
+        while (s0 > 0) {
+            s0--;
+            if (s0 + 10 <= x && !memcmp(r + s0, "<function=", 10) && (s0 == 0 || r[s0 - 1] == '\n')) { found = 1; break; }
+        }
+        if (!found) break;
+        db m = {0}, nm = {0}, ar = {0};
+        db_s(&m, "\n"); db_put(&m, r + s0, x - s0); db_s(&m, "\n");
+        int ok = !df_chat_call(m.p, m.n, tools, &nm, &ar) && nm.n && tool_named(tools, nm.p, nm.n);
+        db_free(&m); db_free(&nm); db_free(&ar);
+        if (!ok) break;
+        a[k] = s0; b[k] = x; k++;
+        e = rstrip(r, s0);
+        if (ends_with(r, e, "<tool_call>")) e = rstrip(r, e - 11);
+        *cut = e;
+    }
+    for (int i = 0; i < k; i++) { at[i] = a[k - 1 - i]; to[i] = b[k - 1 - i]; }
+    return k;
+}

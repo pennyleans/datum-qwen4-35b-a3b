@@ -490,13 +490,31 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     int ran = !j.failed;
     if (ran) df_gen(s->r, ids, n, marks, nm, &o, &g);
     df_stream_end(j.st);
+    /* A call written in the reasoning, with the think block never closed: the turn would end with no answer and
+       no call, and an agent would take that as done. The call goes out as a call. */
+    int taken = 0;
+    if (ran && !j.failed && j.has_tools && !j.n_calls && !j.text.n && j.reasoning.n && g.finish == DF_FIN_STOP) {
+        size_t at[16], to[16], cut;
+        taken = df_chat_tail_calls(j.reasoning.p, j.reasoning.n, j.tools, &cut, at, to, 16);
+        for (int i = 0; i < taken; i++) {
+            db m = {0};
+            db_s(&m, "\n"); db_put(&m, j.reasoning.p + at[i], to[i] - at[i]); db_s(&m, "\n");
+            emit(&j, DF_PART_CALL, m.p, m.n);
+            db_free(&m);
+        }
+        if (taken) { j.reasoning.n = cut; j.reasoning.p[cut] = 0; }
+    }
     db rc = {0};
     datum_receipt(&rc, s->cfg, df_run_device(s->r), &p.s, p.effort, o.think_max, &g);
     if (ran) write_receipt(s, &j, q, &rc, ids, n, &g);
     int n_st, restored; size_t st_bytes;
     df_run_stash_stats(s->r, &n_st, &st_bytes, &restored);
-    fprintf(stderr, "datum: %s %s: prompt %d ids (%d reused%s), answer %d ids in %.2f s, %s; %d set aside (%zu MiB)\n", q->path, j.id, n, n - g.fed,
-            restored ? ", from the stash" : "", g.n, g.t_feed + g.t_gen, !ran ? "client gone before its turn" : j.failed ? "client gone" : datum_finish(g.finish), n_st, st_bytes >> 20);
+    char flags[128] = "";                       /* what an agent would not see: worth a line in the log */
+    if (ran && !j.failed) snprintf(flags, sizeof flags, "%s%s%s", g.think_capped ? "; the think budget closed the reasoning" : "",
+                                   taken ? "; a call taken from the reasoning" : "", !j.text.n && !j.n_calls ? "; no text and no call" : "");
+    fprintf(stderr, "datum: %s %s: prompt %d ids (%d reused%s), answer %d ids in %.2f s, %s%s; %d set aside (%zu MiB)\n", q->path, j.id, n, n - g.fed,
+            restored ? ", from the stash" : "", g.n, g.t_feed + g.t_gen, !ran ? "client gone before its turn" : j.failed ? "client gone" : datum_finish(g.finish),
+            flags, n_st, st_bytes >> 20);
     pthread_mutex_lock(&s->mu);
     s->serving++;
     pthread_cond_broadcast(&s->cv);

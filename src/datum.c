@@ -60,6 +60,7 @@ void datum_receipt(db *b, const datum_cfg *cfg, const char *device, const df_sam
     db_s(b, "],\"device\":"); db_str(b, device, strlen(device));
     db_s(b, ",\"effort\":"); db_str(b, effort, strlen(effort));
     if (think_max) db_printf(b, ",\"think_max\":%d", think_max);     /* the cap this answer ran under, if any */
+    if (g->think_capped) db_s(b, ",\"think_capped\":true");          /* the cap ended the reasoning, not the model */
     db_printf(b, ",\"sampler\":{\"temp\":%.6f,\"top_k\":%d,\"top_p\":%.6f,\"seed\":%llu}", (double)s->temp, s->top_k,
               (double)s->top_p / 1e6, (unsigned long long)s->seed);
     db_printf(b, ",\"prompt_ids\":%d,\"prompt_sha256\":\"%s\",\"reused_ids\":%d,\"answer_ids\":%d,\"answer_sha256\":\"%s\",\"finish\":\"%s\"}",

@@ -27,6 +27,7 @@ typedef struct {
     int n_prompt, fed, n;       /* prompt ids, prompt ids fed (the rest reused), answer ids */
     int32_t *ids;               /* the answer ids (malloc'd) */
     int finish;                 /* DF_FIN_* */
+    int think_capped;           /* 1: the think budget closed the reasoning (think_max reached before the model closed it) */
     double t_feed, t_gen;       /* seconds feeding the prompt, drawing the answer */
     char prompt_sha[65], answer_sha[65];
 } df_gen_out;
