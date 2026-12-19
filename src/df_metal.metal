@@ -1844,55 +1844,6 @@ kernel void name##_b(constant u64 &g [[buffer(0)]], constant u64 &jobs [[buffer(
 DEF_K_FFN_OUT(k_ffn_out, -1, -1)
 DEF_K_FFN_OUT(k_ffn_out_qk8, 12, 8)
 
-/* A step's FFN output, two rows a simdgroup: on the grouped path (as ffn_out_body takes it) each lane's
-   code stripe of a job serves both rows; each row sums, scales and adds its terms in ffn_out_body's order.
-   Otherwise both rows go through ffn_out_body. */
-#define FFN_ADDV(acc, a, y) do { \
-        if ((a) == U) acc = acc + (y) * CF(g->sg)[0]; \
-        else { \
-            float w = precise::divide(pw[a], ws); \
-            if (g->expert_scale != 0.0f && g->expert_scale != 1.0f) w = w * g->expert_scale; \
-            acc = (a) == 0 ? (y) * w : acc + (y) * w; \
-        } } while (0)
-static inline void ffn_out_body2(int t, device const df_dev *g, device const df_job *jobs, int TE, int TS) {
-    const int i = 2 * (t >> 5), s = t & 31, U = g->n_used;
-    if (i >= g->E) return;
-    const int nt = (jobs[0].n_in > jobs[U].n_in ? jobs[0].n_in : jobs[U].n_in) / 32;
-    const int te = TYPE_OF(jobs, TE), ts = TYPE_OF(jobs + U, TS);
-    if (i + 1 >= g->E || !(TE >= 0 || (CODED(te) && CODED(ts) && nt <= 16)) || te == 23 || ts == 23) {
-        ffn_out_body(32 * i + s, g, jobs, TE, TS);
-        ffn_out_body(32 * (i + 1) + s, g, jobs, TE, TS);
-        return;
-    }
-    device const float *pw = CF(g->pw);
-    float ws = PW2(0) + PW2(1), acc0 = 0.0f, acc1 = 0.0f;
-    if (ws < 6.103515625e-5f) ws = 6.103515625e-5f;
-    const int L = GRP_L(nt), G = 32 / L;
-    for (int a0 = 0; a0 <= U; a0 += G) {
-        const int a = a0 + (s >> (L == 8 ? 3 : 4));
-        float y[2] = {0.0f, 0.0f};
-        if (a <= U) {
-            device const df_job *b = jobs + a;
-            u64 row = (u64)i;
-            if (b->pick) row += (u64)CI(b->pick)[b->pick_i] * (u64)b->pick_rows;
-            device const u8 *r = CU8(b->w) + row * (u64)b->rb;
-            lane_rows<2, false>(a == U ? ts : te, r, r, (u64)b->rb, (int)b->pl, CU8(b->xq), b->n_in, s & (L - 1), y);
-        }
-        const float y0 = grp_sum(y[0], L, s), y1 = grp_sum(y[1], L, s);
-        for (int q = 0; q < G && a0 + q <= U; q++) {
-            const float x0 = WAT(yy, y0, q * L), x1 = WAT(yy, y1, q * L);
-            FFN_ADDV(acc0, a0 + q, x0); FFN_ADDV(acc1, a0 + q, x1);
-        }
-    }
-    if (s == 0) { res_add(g, i, acc0); res_add(g, i + 1, acc1); }
-}
-#define DEF_K_FFN_OUT2(name, TE, TS) \
-kernel void name(constant u64 &g [[buffer(0)]], constant u64 &jobs [[buffer(1)]], uint gid [[thread_position_in_grid]]) { \
-    ffn_out_body2((int)gid, reinterpret_cast<device const df_dev *>(g), reinterpret_cast<device const df_job *>(jobs), TE, TS); \
-}
-DEF_K_FFN_OUT2(k_ffn_out2, -1, -1)
-DEF_K_FFN_OUT2(k_ffn_out2_qk8, 12, 8)
-
 /* ---- Sparse Attention (QSA) ---- */
 
 static inline void norm_rope(device const float *x, device const float *nw, device float *y, int n, float eps, device const float *cs, int s) {
