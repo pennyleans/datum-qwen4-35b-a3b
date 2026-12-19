@@ -1,5 +1,5 @@
 /* M3 harness: the forward pass on an NVIDIA card under the law, with the CPU pass as referee.
- * usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid]
+ * usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid [--cells-out F] [--cells-ref F]]
  *           [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph]
  *           [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par|--no-par] [--fuse N] [--prefill] [--batch N]
  *           [--tensor 0|1] [--place 0|1] [--host-release 0|1] [--step-first K] [--mtp D [--oracle FILE]] [--seqs] MODEL.gguf [MORE.gguf ...]
@@ -44,6 +44,11 @@
  * --grid     one SHA-256 per (position, layer) of the residual streams (a cell), chained into
  *            "state digest"; "grid root" is the RFC 6962 Merkle tree hash over the cell digests,
  *            position by position and layer by layer within a position
+ * --cells-out FILE  with --grid: writes every (position, layer) cell digest, position by position, then
+ *            every position's logits digest (zeros where none), 32 bytes each
+ * --cells-ref FILE  with --grid: compare with such a file from another build (same ids and flags) and
+ *            name the first position that differs and, within it, the first layer (or the logits).
+ *            Two card builds compare at every layer of every position in one run, without a CPU referee
  * --check    run the CPU pass beside the card and compare bytes: the logits of every position, and
  *            with --grid every (position, layer) state. Stops at the first difference and names it.
  * --profile  wait after every group of launches and print where the time goes
@@ -188,7 +193,7 @@ static void on_logits(void *user, int pos, const float *lg) {
 }
 
 int main(int argc, char **argv) {
-    const char *ptx = NULL, *ids = NULL, *lout = NULL, *check = NULL, *dry = NULL, *paths[DF_MAX_MOD + 2];
+    const char *ptx = NULL, *ids = NULL, *lout = NULL, *check = NULL, *dry = NULL, *paths[DF_MAX_MOD + 2], *c_out = NULL, *c_ref = NULL;
     int threads = 1, n_ctx = 0, last = 0, greedy = 0, np = 0, grid = 0, profile = 0, kernels = 0, lflags = 0;
 #ifdef DF_EMU
     int graph = 0;      /* host emulation records launches only with --graph */
@@ -214,6 +219,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--check") && i + 1 < argc) check = argv[++i];
         else if (!strcmp(argv[i], "--last")) last = 1;
         else if (!strcmp(argv[i], "--grid")) grid = 1;
+        else if (!strcmp(argv[i], "--cells-out") && i + 1 < argc) c_out = argv[++i];
+        else if (!strcmp(argv[i], "--cells-ref") && i + 1 < argc) c_ref = argv[++i];
         else if (!strcmp(argv[i], "--profile")) profile = 1;
         else if (!strcmp(argv[i], "--kernels")) kernels = 1;
         else if (!strcmp(argv[i], "--dry") && i + 1 < argc) dry = argv[++i];
@@ -275,10 +282,11 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "refused: more than 8 files\n"); return 2; }
     }
     if (!ptx || !ids || np == 0) {
-        fprintf(stderr, "usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid] [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph] [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par|--no-par] [--fuse N] [--prefill] [--batch N] [--tensor 0|1] [--step-first K] [--mtp D [--oracle FILE]] MODEL.gguf [MORE.gguf]\n");
+        fprintf(stderr, "usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid [--cells-out FILE] [--cells-ref FILE]] [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph] [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par|--no-par] [--fuse N] [--prefill] [--batch N] [--tensor 0|1] [--step-first K] [--mtp D [--oracle FILE]] MODEL.gguf [MORE.gguf]\n");
         return 2;
     }
     if (pickc && (check || lout || seqs)) { fprintf(stderr, "refused: --pick-card takes none of --check, --logits, --seqs\n"); return 2; }
+    if ((c_out || c_ref) && !grid) { fprintf(stderr, "refused: --cells-out and --cells-ref take --grid\n"); return 2; }
 #ifdef DF_METAL
     if (pickc) { fprintf(stderr, "refused: --pick-card is not on Metal yet\n"); return 2; }
 #endif
@@ -511,6 +519,33 @@ int main(int argc, char **argv) {
         df_sha256(ib, 4 * (size_t)(total - n_tok + 1), d);
         free(ib);
         df_hex(d, 32, hex); printf("ids digest %s (%d picks)\n", hex, total - n_tok + 1);
+    }
+    if (grid && (c_out || c_ref)) {
+        const size_t nc = (size_t)total * (size_t)n_layer;
+        if (c_out) {
+            FILE *f = fopen(c_out, "wb");
+            if (!f || fwrite(cells, 32, nc, f) != nc || fwrite(lsha, 32, (size_t)total, f) != (size_t)total || fclose(f)) {
+                fprintf(stderr, "refused: cannot write %s\n", c_out); return 3;
+            }
+        }
+        if (c_ref) {
+            FILE *f = fopen(c_ref, "rb");
+            uint8_t *rc = (uint8_t *)malloc(32 * (nc + (size_t)total + 1));
+            if (!f || !rc) { fprintf(stderr, "refused: cannot read %s\n", c_ref); return 3; }
+            const size_t got = fread(rc, 32, nc + (size_t)total + 1, f);
+            fclose(f);
+            if (got != nc + (size_t)total) { printf("cells: %s holds %zu digests, this run %zu (other ids or model)\n", c_ref, got, nc + (size_t)total); return 1; }
+            int bad = 0;
+            for (int i = 0; i < total && !bad; i++) {
+                for (int il = 0; il < n_layer; il++) if (memcmp(rc + 32 * ((size_t)i * (size_t)n_layer + (size_t)il), cells + 32 * ((size_t)i * (size_t)n_layer + (size_t)il), 32)) {
+                    printf("CELLS DIFFER: position %d, layer %d first (of %d positions x %d layers)\n", i, il, total, n_layer); bad = 1; break;
+                }
+                if (!bad && memcmp(rc + 32 * (nc + (size_t)i), lsha + 32 * (size_t)i, 32)) { printf("CELLS DIFFER: position %d, logits only (every layer equal)\n", i); bad = 1; }
+            }
+            free(rc);
+            if (bad) return 1;
+            printf("cells: equal to %s at %d positions x %d layers and the logits\n", c_ref, total, n_layer);
+        }
     }
     if (grid) {
         df_hex(state, 32, hex); printf("state digest %s (%d positions x %d layers)\n", hex, total, n_layer);
