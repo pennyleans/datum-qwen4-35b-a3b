@@ -1001,65 +1001,71 @@ kernel void name##_b(constant u64 &jobs [[buffer(0)]], constant int &njobs [[buf
     (void)mv_row(t, AT(device const df_job *, jobs), njobs, AT(device const int *, pp), deep, T); \
 }
 
-/* Two rows a simdgroup (a step's non-deep stage): each lane's code stripes are read once and serve both
-   rows (and, for DF_POST_SWIGLU, both rows of w2). Every row folds its terms exactly as mv_row does: lane
-   s takes k = s, s + 32, ... in order, then wsum. A pair that straddles two jobs, or a job lane_int does
+/* RW rows a simdgroup (a step's non-deep stage): each lane's code stripes are read once and serve every
+   row (and, for DF_POST_SWIGLU, the rows of w2). Every row folds its terms exactly as mv_row does: lane
+   s takes k = s, s + 32, ... in order, then wsum. A group that straddles two jobs, or a job lane_int does
    not take this way, goes row by row through mv_row. */
-template<int R>
-static inline void lane_rows(int type, device const u8 *r0, device const u8 *r1, device const u8 *r2, device const u8 *r3,
+template<int RW, bool SW>
+static inline void lane_rows(int type, device const u8 *wa, device const u8 *va, u64 rb,
                              int pl, device const u8 *xq, int n, int s, thread float *acc) {
     const int nt = n / 32, j = s & 7;
-    UNROLL_ALL for (int i = 0; i < R; i++) acc[i] = 0.0f;
+    UNROLL_ALL for (int i = 0; i < 2 * RW; i++) acc[i] = 0.0f;
     for (int k = s; k < nt; k += 32) {
         const xs_t X = x_load(type, xq, n, k);
         run_t Q;
-        run_load(type, r0, pl, k, j, &Q); acc[0] = x_term(type, &Q, X, acc[0]);
-        run_load(type, r1, pl, k, j, &Q); acc[1] = x_term(type, &Q, X, acc[1]);
-        if (R == 4) {
-            run_load(type, r2, pl, k, j, &Q); acc[2] = x_term(type, &Q, X, acc[2]);
-            run_load(type, r3, pl, k, j, &Q); acc[3] = x_term(type, &Q, X, acc[3]);
+        UNROLL_ALL for (int i = 0; i < RW; i++) { run_load(type, wa + (u64)i * rb, pl, k, j, &Q); acc[i] = x_term(type, &Q, X, acc[i]); }
+        if (SW) {
+            UNROLL_ALL for (int i = 0; i < RW; i++) { run_load(type, va + (u64)i * rb, pl, k, j, &Q); acc[RW + i] = x_term(type, &Q, X, acc[RW + i]); }
         }
     }
 }
 
-static inline void mv_row2(int t, device const df_job *jobs, int njobs, device const int *pp, int T) {
-    const int w = t >> 5, s = t & 31, r0 = 2 * w;
+template<int RW>
+static inline void mv_rows(int t, device const df_job *jobs, int njobs, device const int *pp, int T) {
+    const int w = t >> 5, s = t & 31, r0 = RW * w;
     int j = 0;
     while (j < njobs && r0 >= jobs[j].row0 + jobs[j].n_out) j++;
     if (j == njobs) return;
     device const df_job *b = jobs + j;
     const int ra = r0 - b->row0, ty = TYPE_OF(b, T);
-    if (ra + 1 >= b->n_out || b->type == 0 || !CODED(ty) || ty == 23) {
-        (void)mv_row(32 * r0 + s, jobs, njobs, pp, 0, T);
-        (void)mv_row(32 * (r0 + 1) + s, jobs, njobs, pp, 0, T);
+    if (ra + RW > b->n_out || b->type == 0 || !CODED(ty) || ty == 23) {
+        UNROLL_ALL for (int i = 0; i < RW; i++) (void)mv_row(32 * (r0 + i) + s, jobs, njobs, pp, 0, T);
         return;
     }
     const int p = *pp;
     u64 row = (u64)ra;
     if (b->pick) row += (u64)CI(b->pick)[b->pick_i] * (u64)b->pick_rows;
     device const u8 *wa = CU8(b->w) + row * (u64)b->rb;
-    float acc[4];
+    float acc[2 * RW];
     if (b->post == DF_POST_SWIGLU) {
-        device const u8 *va = CU8(b->w2) + row * (u64)b->rb;
-        lane_rows<4>(ty, wa, wa + b->rb, va, va + b->rb, (int)b->pl, CU8(b->xq), b->n_in, s, acc);
-        const float g0 = wsum(acc[0], s), g1 = wsum(acc[1], s), u0 = wsum(acc[2], s), u1 = wsum(acc[3], s);
-        if (s == 0) { (void)mv_put(b, ra, p, silu1(g0) * u0); (void)mv_put(b, ra + 1, p, silu1(g1) * u1); }
+        lane_rows<RW, true>(ty, wa, CU8(b->w2) + row * (u64)b->rb, (u64)b->rb, (int)b->pl, CU8(b->xq), b->n_in, s, acc);
+        UNROLL_ALL for (int i = 0; i < RW; i++) {
+            const float g = wsum(acc[i], s), u = wsum(acc[RW + i], s);
+            if (s == 0) (void)mv_put(b, ra + i, p, silu1(g) * u);
+        }
     } else {
-        lane_rows<2>(ty, wa, wa + b->rb, wa, wa, (int)b->pl, CU8(b->xq), b->n_in, s, acc);
-        const float v0 = wsum(acc[0], s), v1 = wsum(acc[1], s);
-        if (s == 0) { (void)mv_put(b, ra, p, v0); (void)mv_put(b, ra + 1, p, v1); }
+        lane_rows<RW, false>(ty, wa, wa, (u64)b->rb, (int)b->pl, CU8(b->xq), b->n_in, s, acc);
+        UNROLL_ALL for (int i = 0; i < RW; i++) {
+            const float v = wsum(acc[i], s);
+            if (s == 0) (void)mv_put(b, ra + i, p, v);
+        }
     }
 }
-#define DEF_K_MV2(name, T) \
+#define DEF_K_MVR(name, T, RW) \
 kernel void name(constant u64 &jobs [[buffer(0)]], constant int &njobs [[buffer(1)]], constant u64 &pp [[buffer(2)]], \
                  uint gid [[thread_position_in_grid]]) { \
-    mv_row2((int)gid, reinterpret_cast<device const df_job *>(jobs), njobs, CI(pp), T); \
+    mv_rows<RW>((int)gid, reinterpret_cast<device const df_job *>(jobs), njobs, CI(pp), T); \
 }
-DEF_K_MV2(k_mv2_q8, 8)
-DEF_K_MV2(k_mv2_qk, 12)
-DEF_K_MV2(k_mv2_q6, 14)
-DEF_K_MV2(k_mv2_gt1, 1001)
-DEF_K_MV2(k_mv2_gt2, 1002)
+DEF_K_MVR(k_mv2_q8, 8, 2)
+DEF_K_MVR(k_mv2_qk, 12, 2)
+DEF_K_MVR(k_mv2_q6, 14, 2)
+DEF_K_MVR(k_mv2_gt1, 1001, 2)
+DEF_K_MVR(k_mv2_gt2, 1002, 2)
+DEF_K_MVR(k_mv4_q8, 8, 4)
+DEF_K_MVR(k_mv4_qk, 12, 4)
+DEF_K_MVR(k_mv4_q6, 14, 4)
+DEF_K_MVR(k_mv4_gt1, 1001, 4)
+DEF_K_MVR(k_mv4_gt2, 1002, 4)
 
 DEF_K_MV(k_mv, 0, -1)
 DEF_K_MV(k_mv_q8, 0, 8)
