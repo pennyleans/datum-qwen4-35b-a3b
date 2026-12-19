@@ -1242,8 +1242,40 @@ K_GL(k_gdn_norm, gdn_norm_body)
 #endif
 
 /* ---- softmax, warp per vector: max, pinned exp, L-4 sum, divide ---- */
+/* Vector w of nvec, a block of DF_SMW warps (t: the thread's place among the launch's vectors). The
+   softmax of one warp: lane s adds exp1(x[k] - m) for k = s, s + 32, .. in order, then the L-4 tree,
+   and y[k] = exp1(x[k] - m) / sum, m the largest value (its share of each thread, then the warps').
+   The exponentials are taken side by side by every warp into the block's shared memory (into y
+   past its 32 KiB), then warp 0 adds them in that order and every warp divides its share. Same
+   bytes as one warp: max is exact, and the sign of a zero m does not reach exp1. */
 DEV void softmax_body(int t, const float *x, float *y, const int *np, int nvec, int stride) {
-    int w = t >> 5, s = t & 31, n = *np;
+    const int w = t / (32 * DF_SMW), q = (t >> 5) % DF_SMW, s = t & 31, n = *np;
+    if (w >= nvec) return;      /* whole blocks: a block is one vector */
+    x += (u64)w * stride; y += (u64)w * stride;
+    float *sb = SM_BLOCK(), *e = n <= 1024 * DF_SMW ? SM_WARP() - 1024 * q : y;
+    float m = bits_f32(0xFF800000u);
+    for (int k = 32 * q + s; k < n; k += 32 * DF_SMW) if (x[k] > m) m = x[k];
+    m = wmax(m, s);
+    if (s == 0) sb[q] = m;
+    BSYNC();
+    m = sb[0];
+    for (int i = 1; i < DF_SMW; i++) if (sb[i] > m) m = sb[i];
+    for (int k = 32 * q + s; k < n; k += 32 * DF_SMW) e[k] = exp1(x[k] - m);
+    BSYNC();
+    if (q == 0) {
+        float acc = 0.0f;
+        for (int k = s; k < n; k += 32) acc = acc + e[k];
+        const float sum = wsum(acc, s);
+        if (s == 0) sb[DF_SMW] = sum;
+    }
+    BSYNC();
+    const float sum = sb[DF_SMW];
+    for (int k = 32 * q + s; k < n; k += 32 * DF_SMW) y[k] = e[k] / sum;
+}
+KERNEL k_softmax(const float *x, float *y, const int *np, int nvec, int stride) { softmax_body(tid(), x, y, np, nvec, stride); }
+/* The one-warp form a vector (--attn 0). */
+KERNEL k_softmax1(const float *x, float *y, const int *np, int nvec, int stride) {
+    int w = tid() >> 5, s = tid() & 31, n = *np;
     if (w >= nvec) return;
     x += (u64)w * stride; y += (u64)w * stride;
     float m = bits_f32(0xFF800000u), acc = 0.0f;
@@ -1253,7 +1285,6 @@ DEV void softmax_body(int t, const float *x, float *y, const int *np, int nvec, 
     float sum = wsum(acc, s);
     for (int k = s; k < n; k += 32) y[k] = exp1(x[k] - m) / sum;
 }
-KERNEL k_softmax(const float *x, float *y, const int *np, int nvec, int stride) { softmax_body(tid(), x, y, np, nvec, stride); }
 KERNEL k_softmax_b(const float *x, float *y, const int *np, int nvec, int stride, SLOT_ARGS) {
     SLOT_OPEN; softmax_body(t, AT(const float *, x), AT(float *, y), AT(const int *, np), nvec, stride);
 }
@@ -1726,14 +1757,16 @@ DEV void qsa_logit1_body(int t, const df_dev *g, const df_dlayer *l) {
 }
 KERNEL k_qsa_logit(const df_dev *g, const df_dlayer *l) { qsa_logit1_body(tid(), g, l); }
 #if defined(DF_PACKED) && !defined(DF_SM80)
+/* swz: the query was stored with lane s's stripe of head h at row h ^ (s >> 2) (a pass's k_qsa_norm_b
+   with R = 8), else at row h (k_qsa_norm), and the lane reads row r ^ (s >> 2): the same values. */
 DEV void qsa_logits(const df_dev *g, const df_dlayer *l, int nk, int R, int hd, int gk,
-                    int n, int ident, int a0, int s) {
+                    int n, int ident, int a0, int s, int swz) {
     const u64 step = (u64)nk * hd;
     const float *kc = CF(l->kc) + gk * hd + s, *qh = CF(g->qh) + gk * R * hd + s;
     const int *cells = MI(g->cells);
     float q[8][8];
     UNROLL_ALL for (int r = 0; r < 8; r++) {
-        const int u = R == 8 ? r : r ^ (s >> 2);
+        const int u = swz ? r : r ^ (s >> 2);
         UNROLL_ALL for (int j = 0; j < 8; j++)
             q[r][j] = u < R && 32 * j < hd ? qh[u * hd + 32 * j] : 0.0f;
     }
@@ -1767,12 +1800,54 @@ KERNEL k_qsa_logit_b(const df_dev *g0, const df_dlayer *l, SLOT_ARGS) {
     const int nk = g->n_head_kv, R = g->n_head / nk, hd = g->head_dim;
     const int a0 = 32 * (w / nk), gk = w % nk;
     if (a0 >= n) return;
-    if (R == 8 && hd == 256) qsa_logits(g, l, nk, 8, 256, gk, n, ident, a0, s);
-    else qsa_logits(g, l, nk, R, hd, gk, n, ident, a0, s);
+    if (R == 8 && hd == 256) qsa_logits(g, l, nk, 8, 256, gk, n, ident, a0, s, 1);
+    else qsa_logits(g, l, nk, R, hd, gk, n, ident, a0, s, R == 8);
+}
+/* A step's logits in the same form (--attn 4), a warp per (KV head, 32 cells): the query as k_qsa_norm
+   leaves it. Blocks of 256 threads. */
+KERNEL k_qsa_logit_s(const df_dev *g, const df_dlayer *l) {
+    const int t = tid(), s = t & 31, w = t >> 5;
+    const int n = DF_STEP(g)[DF_ST_KEEP], ident = DF_STEP(g)[DF_ST_IDENT];
+    const int nk = g->n_head_kv, R = g->n_head / nk, hd = g->head_dim;
+    const int a0 = 32 * (w / nk), gk = w % nk;
+    if (a0 >= n) return;
+    if (R == 8 && hd == 256) qsa_logits(g, l, nk, 8, 256, gk, n, ident, a0, s, 0);
+    else qsa_logits(g, l, nk, R, hd, gk, n, ident, a0, s, 0);
 }
 #else
 KERNEL k_qsa_logit_b(const df_dev *g, const df_dlayer *l, SLOT_ARGS) { SLOT_OPEN; qsa_logit_body(t, AT(const df_dev *, g), l); }
+KERNEL k_qsa_logit_s(const df_dev *g, const df_dlayer *l) { qsa_logit_body(tid(), g, l); }
 #endif
+
+/* The value sums of a step (k_qsa_val4's, k_qsa_val's), laid out for the cache's rows: a block of 32 warps per (DF_VH query heads of
+   one KV head, 32 elements). Warp q holds lane q's chains (cells a = q, q + 32, .., in order) and
+   thread s one element, so a warp reads 128 consecutive bytes of a cell; then warp r < DF_VH adds head
+   r's 32 chains of each element in the L-4 tree, the sum wsum gives. Same bytes. */
+KERNEL k_qsa_valc(const df_dev *g, const df_dlayer *l) {
+    const int t = tid(), q = (t >> 5) & 31, s = t & 31, hd = g->head_dim, ng = hd >> 5;
+    const int h0 = DF_VH * ((t >> 10) / ng), e = 32 * ((t >> 10) % ng) + s;
+    if (h0 >= g->n_head) return;
+    const int n_keep = DF_STEP(g)[DF_ST_KEEP], ident = DF_STEP(g)[DF_ST_IDENT];
+    const int gk = h0 / (g->n_head / g->n_head_kv);
+    const u64 cell_sz = (u64)g->n_head_kv * hd;
+    const float *vc = CF(l->vc) + gk * hd + e, *aw = CF(g->aw) + (u64)h0 * g->max_sel;
+    const int *cells = MI(g->cells);
+    float acc[DF_VH];
+    UNROLL_ALL for (int r = 0; r < DF_VH; r++) acc[r] = 0.0f;
+    for (int a = q; a < n_keep; a += 32) {
+        const float v = vc[(u64)(ident ? a : cells[a]) * cell_sz];
+        UNROLL_ALL for (int r = 0; r < DF_VH; r++) acc[r] = FMA(aw[(u64)r * g->max_sel + a], v, acc[r]);
+    }
+    float *sm = SM_WARP() - 1024 * q;       /* the block's [head][chain][element] */
+    UNROLL_ALL for (int r = 0; r < DF_VH; r++) sm[(r * 32 + q) * 32 + s] = acc[r];
+    BSYNC();
+    if (q < DF_VH) {
+        float p[32];
+        UNROLL_ALL for (int j = 0; j < 32; j++) p[j] = sm[(q * 32 + j) * 32 + s];
+        const int h = h0 + q;
+        MF(g->att)[h * hd + e] = tree32r(p) * sigmoid1(CF(g->qf)[h * 2 * hd + hd + e]);
+    }
+}
 
 #ifdef DF_PACKED_QSA
 static_assert(DF_VR == 4, "the packed value grid counts groups of four heads");

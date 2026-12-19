@@ -36,6 +36,8 @@ static int opt_slots = 1;   /* positions a prefill pass can hold */
 static int opt_tensor = 1;  /* a prefill pass runs its coded products on the integer tensor cores (_m kernels) where the card has them */
 static int opt_mma_min = DF_CARD_MMA_MIN; /* ... when it holds at least this many positions (fewer: each position's step bodies, the _b twins) */
 static int opt_short = DF_CARD_SHORT;     /* a pass of at most this many positions reads each row with no pick once for all of them (the _t kernels; 0: never) */
+static int opt_attn = 3;    /* a step's attention: 1 the softmax a block a head (else a warp), 2 the value sums a block per (two heads, 32 elements)
+                               (else a warp per 4 elements), 4 the logits as a pass takes them, a warp per (KV head, 32 cells) (else per (head, cell)) */
 #ifdef DF_EMU
 void *df_fwd_emu_lookup(const char *name);
 void df_fwd_emu_launch(void *fn, unsigned threads, unsigned bx, void **params);
@@ -169,7 +171,7 @@ struct df_card {
          k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route, k_ffn_out, k_ffn_out_qk8, k_mv_gt, k_ffn_out_gt8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
          k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64, k_act64r;
     cu_ptr xr;                  /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
-    void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b;
+    void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b, *f_qsa_valc, *f_softmax1, *f_qsa_logit_s;
     /* The recurrent state of every layer (GDN st and cs, the n-gram history ph) in one region, so a
        snapshot of it is one block and goes back in one copy. */
     cu_ptr rec, rec_n;          /* the region; its bytes */
@@ -793,6 +795,9 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     c->f_in_b = kget(c, "k_in_b", &BXW, 0).f;
     c->f_gdn_hist_b = kget(c, "k_gdn_hist_b", &BXW, 0).f;
     c->f_mvf_b = kget(c, "k_mvf_b", &BXW, 0).f;
+    c->f_qsa_valc = kget(c, "k_qsa_valc", &BXW, 0).f;
+    c->f_softmax1 = kget(c, "k_softmax1", &BXW, 0).f;
+    c->f_qsa_logit_s = kget(c, "k_qsa_logit_s", &BXW, 0).f;
     if (m->mtp) { c->f_copy = kget(c, "k_copy", &BXW, 0).f; c->f_mtp_pair = kget(c, "k_mtp_pair_b", &BXW, 0).f; }
     c->f_am_part = kget(c, "k_am_part", &BXW, 0).f; c->f_am_pick = kget(c, "k_am_pick", &BXW, 0).f;
     c->am = floats(c, 2 * (size_t)DF_AM_W * (DF_MTP_MAX + 1)); c->am_tok = floats(c, DF_MTP_MAX + 1);
@@ -868,6 +873,7 @@ int df_card_tensor(int on) {
 }
 int df_card_mma_min(int n) { if (n < 1 || n > 4096) return 1; opt_mma_min = n; return 0; }
 int df_card_short(int n) { if (n < 0 || n > 8) return 1; opt_short = n; return 0; }
+int df_card_attn(int bits) { if (bits < 0 || bits > 7) return 1; opt_attn = bits; return 0; }
 #ifndef DF_INFERENCE
 int df_card_tensor_on(const df_card *c, uint8_t sha[32]) {
     if (c->mma) memcpy(sha, c->sha80, 32);
@@ -1176,8 +1182,17 @@ static void sparse(df_card *c, clayer *L) {
             /* recorded: the grid of the tier of the pass's last position (every pass with that key fits; the warps stop at their own counts) */
             int kg = c->gmode ? tier_of(c, selects(m, p0 + n - 1) ? m->idx_top_k / m->kpool * m->kpool + m->kpool - 1 : keep) : keep;
             kick(c, kl, (size_t)hw * (size_t)((kg + 31) / 32) * 32, a, 2);
-        } else kick(c, c->k_qsa_logit, (size_t)hw * (size_t)(c->gmode ? tier_of(c, selects(m, p0) ? keep - keep % m->kpool + m->kpool - 1 : keep) : keep) * 32, a, 2);
-        kick(c, c->k_softmax, (size_t)nh * 32, s, 5);
+        } else {
+            int kg = c->gmode ? tier_of(c, selects(m, p0) ? keep - keep % m->kpool + m->kpool - 1 : keep) : keep;
+            if ((opt_attn & 4) && nh / g->n_head_kv <= 8 && g->head_dim <= 256 && g->head_dim % 32 == 0)     /* the pass's form over one position */
+                fire(c, c->f_qsa_logit_s, (size_t)g->n_head_kv * (size_t)((kg + 31) / 32) * 32, 256, a);
+            else kick(c, c->k_qsa_logit, (size_t)hw * (size_t)kg * 32, a, 2);
+        }
+        static const unsigned bx_sm = 32 * DF_SMW;
+        kern ksm = c->k_softmax;
+        ksm.bx = &bx_sm;        /* a block a vector */
+        if (!c->nb && !(opt_attn & 1)) fire(c, c->f_softmax1, (size_t)nh * 32, BXW, s);
+        else kick(c, ksm, (size_t)nh * 32 * DF_SMW, s, 5);
         /* Elements per warp. A pass shares the reads across DF_VR heads. */
 #ifdef DF_PACKED_QSA
         const int elements = c->nb ? 8 : 4;
@@ -1185,7 +1200,10 @@ static void sparse(df_card *c, clayer *L) {
         const int elements = c->nb ? 32 : 1;
 #endif
         size_t groups = c->nb ? (size_t)hw * ((nh / hw + DF_VR - 1) / DF_VR) : (size_t)nh;
-        kick(c, c->k_qsa_val, groups * (g->head_dim / elements) * 32, a, 2);
+        if (!c->nb && (opt_attn & 2) && (nh / g->n_head_kv) % DF_VH == 0 && g->head_dim % 32 == 0) {
+            DIAG(c->tag = "qsa_valc");
+            fire(c, c->f_qsa_valc, (size_t)(nh / DF_VH) * (size_t)(g->head_dim / 32) * 1024, 1024, a);     /* a block per (DF_VH heads, 32 elements) */
+        } else kick(c, c->k_qsa_val, groups * (g->head_dim / elements) * 32, a, 2);
     }
     out_res(c, L->attn_out);
     mark(c, P_SPARSE);

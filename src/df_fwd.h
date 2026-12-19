@@ -49,6 +49,8 @@ enum { DF_ST_POS = 0, DF_ST_KEEP, DF_ST_IDENT, DF_ST_ZERO, DF_ST_NEXP, DF_ST_NV,
 #define DF_GQ 4              /* elements of a state row a lane holds there: ssm state size <= 32 DF_GQ */
 #define DF_VR 4              /* query heads a warp of the value kernel serves in a prefill pass */
 #define DF_AM_W 256          /* warps a slot of k_am_part: the greedy pick on the card (L-7) */
+#define DF_SMW 8             /* warps of k_softmax a vector takes (a block of 32 DF_SMW threads) */
+#define DF_VH 2              /* query heads a block of k_qsa_valc serves (a step's value sums) */
 
 /* Buffers and constants of one context. */
 typedef struct {

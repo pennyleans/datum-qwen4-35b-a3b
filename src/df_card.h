@@ -66,6 +66,11 @@ int df_card_mma_min(int n);
 /* A pass of at most n positions (0 to 8; DF_CARD_SHORT unless set; 0: never) not on the tensor cores
    reads each row of a product with no pick once for all its positions. Same bytes. Any time. */
 int df_card_short(int n);
+/* A step's attention kernels, bits (3 unless set): 1 the softmax a block a head (else a warp),
+   2 the value sums a block per (two heads, 32 elements) (else a warp per 4 elements), 4 the logits
+   in the form a pass takes them, a warp per (KV head, 32 cells) (else a warp per (head, cell)).
+   Same bytes. Any time. */
+int df_card_attn(int bits);
 /* Record a step once per shape and replay it with one driver call. Traced and profiled
  * steps stay queued. Nonzero if graph entry points are unavailable. */
 int df_card_graph(df_card *c, int on);

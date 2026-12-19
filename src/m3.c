@@ -31,6 +31,9 @@
  *            14.5 ms this way against 47.7 on the tensor cores; 1: every pass on them; same bytes)
  * --short N  a pass of at most N positions off the tensor cores reads each row of a product with no
  *            pick once for all of them (8 unless given; 0: never). The same bytes.
+ * --attn N   a step's attention kernels, bits (3 unless given): 1 the softmax a block a head,
+ *            2 the value sums a block per (two heads, 32 elements), 4 the logits in a pass's form;
+ *            a bit not set keeps the earlier warp-per-item form. The same bytes.
  * --grid     one SHA-256 per (position, layer) of the residual streams (a cell), chained into
  *            "state digest"; "grid root" is the RFC 6962 Merkle tree hash over the cell digests,
  *            position by position and layer by layer within a position
@@ -199,6 +202,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--short") && i + 1 < argc) {
 #ifndef DF_METAL
             if (df_card_short(atoi(argv[++i]))) { fprintf(stderr, "refused: --short takes 0 to 8\n"); return 2; }
+#else
+            ++i;
+#endif
+        }
+        else if (!strcmp(argv[i], "--attn") && i + 1 < argc) {
+#ifndef DF_METAL
+            if (df_card_attn(atoi(argv[++i]))) { fprintf(stderr, "refused: --attn takes 0 to 7\n"); return 2; }
 #else
             ++i;
 #endif
