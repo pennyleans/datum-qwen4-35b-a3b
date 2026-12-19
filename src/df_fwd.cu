@@ -313,6 +313,10 @@ DEV void pt5_four(u32 w, u32 *e, u32 *o) {
 }
 /* Bytes p .. p + 3 of the words a, b at p mod 4 = s (bytes 0..3 of a, then of b). */
 DEV u32 bytes_at(u32 a, u32 b, int s) { return (u32)(((u64)b << 32 | a) >> (8 * s)); }
+/* Bits 2 o .. 2 o + 63 of the 96 bits top:mid:lo, o at most 4: two funnel shifts, no branch on o. */
+DEV u64 gt_window(u32 lo, u32 mid, u32 top, int o) {
+    return (u64)(u32)(((u64)top << 32 | mid) >> (2 * o)) << 32 | (u32)(((u64)mid << 32 | lo) >> (2 * o));
+}
 /* Edition 3 (L-2b): the 32 trits of run j of a PT5 plane q (52 bytes, five trits a byte, weight i
    in trit i mod 5 of byte i / 5) as base-4 digits t + 1, two bits each, element e at bits 2e. The
    run starts at trit o = 32 j mod 5 of byte 32 j / 5 and reaches at most 7 bytes on: byte 51 is the
@@ -326,22 +330,44 @@ DEV u64 gt_run(const u8 *q, int j) {
     u32 e0, o0, e1, o1;
     pt5_four(bytes_at(w0, w1, s), &e0, &o0);
     pt5_four(bytes_at(w1, w2, s), &e1, &o1);
-    const u64 lo = (u64)(e0 & 1023) | (u64)(o0 & 1023) << 10 | (u64)(e0 >> 16) << 20 | (u64)(o0 >> 16) << 30
-                 | (u64)(e1 & 1023) << 40 | (u64)(o1 & 1023) << 50 | (u64)(e1 >> 16) << 60;
-    const u64 hi = (e1 >> 16) >> 4 | (u64)(o1 >> 16) << 6;
-    return o ? lo >> (2 * o) | hi << (64 - 2 * o) : lo;
+    const u32 lo = (e0 & 1023) | (o0 & 1023) << 10 | (e0 >> 16) << 20 | (o0 >> 16) << 30;
+    const u32 mid = (o0 >> 16) >> 2 | (e1 & 1023) << 8 | (o1 & 1023) << 18 | (e1 >> 16) << 28;
+    const u32 top = (e1 >> 16) >> 4 | (o1 >> 16) << 6;
+    return gt_window(lo, mid, top, o);
 }
 /* Signed bytes v - k from bytes v >= 0 of at most 8, k = 1 or 4: no borrow crosses a byte. */
 DEV u32 minus_k(u32 x, u32 k) { return ((x | 0x80808080u) - k * 0x01010101u) ^ 0x80808080u; }
-/* The words of run j of a GT1_XS or GT2_XS block: w = t, or 3 t_hi + t_lo; the sub-block scale ls. */
-DEV void gt_words(int type, const u8 *blk, int j, u32 *A, u32 *B) {
-    const u64 lo = gt_run(blk + 12, j), hi = type == 1002 ? gt_run(blk + 64, j) : 0;
-    UNROLL_ALL for (int c = 0; c < 4; c++) {
-        u32 a = spread2((u32)(lo >> (8 * c)) & 255), b = spread2((u32)(lo >> (32 + 8 * c)) & 255);
-        if (type == 1002) {
-            a += 3 * spread2((u32)(hi >> (8 * c)) & 255); b += 3 * spread2((u32)(hi >> (32 + 8 * c)) & 255);
-            A[c] = minus_k(a, 4); B[c] = minus_k(b, 4);
-        } else { A[c] = minus_k(a, 1); B[c] = minus_k(b, 1); }
+/* Bytes of a (0..3) and b (4..7) picked by the nibbles of sel, each below 8 (PTX prmt.b32, default mode). */
+DEV u32 prmt(u32 a, u32 b, u32 sel) {
+#ifdef DF_EMU
+    const u64 data = ((u64)b << 32) | a;
+    u32 out = 0;
+    for (int j = 0; j < 4; j++) out |= (u32)(data >> (8 * ((sel >> (4 * j)) & 7u)) & 255u) << (8 * j);
+    return out;
+#else
+    u32 out;
+    asm("prmt.b32 %0, %1, %2, %3;" : "=r"(out) : "r"(a), "r"(b), "r"(sel));
+    return out;
+#endif
+}
+/* Sixteen 2-bit digits (digit 4c + i at bits 8c + 2i of h) as four words of bytes, word c digits 4c .. 4c + 3:
+   what spread2 gives a byte at a time, here as four masks and a transpose of 4 by 4 bytes. */
+DEV void digits16(u32 h, u32 *w) {
+    const u32 d0 = h & 0x03030303u, d1 = h >> 2 & 0x03030303u, d2 = h >> 4 & 0x03030303u, d3 = h >> 6 & 0x03030303u;
+    const u32 a = prmt(d0, d1, 0x5140u), b = prmt(d0, d1, 0x7362u), c = prmt(d2, d3, 0x5140u), d = prmt(d2, d3, 0x7362u);
+    w[0] = prmt(a, c, 0x5410u); w[1] = prmt(a, c, 0x7632u); w[2] = prmt(b, d, 0x5410u); w[3] = prmt(b, d, 0x7632u);
+}
+/* The words of run j of a GT1_XS or GT2_XS block as digits: t + 1 (GT1_XS, 0..2) or 3 t_hi + t_lo + 4
+   (GT2_XS, 0..8), the weights plus 1 or 4; run_term takes 1 or 4 times the run's sum of codes (L-5) off
+   the integer. */
+DEV void gt_digits(int type, const u8 *blk, int j, u32 *A, u32 *B) {
+    const u64 lo = gt_run(blk + 12, j);
+    digits16((u32)lo, A); digits16((u32)(lo >> 32), B);
+    if (type == 1002) {
+        const u64 hi = gt_run(blk + 64, j);
+        u32 ha[4], hb[4];
+        digits16((u32)hi, ha); digits16((u32)(hi >> 32), hb);
+        UNROLL_ALL for (int c = 0; c < 4; c++) { A[c] += 3 * ha[c]; B[c] += 3 * hb[c]; }
     }
 }
 /* For the tensor-core words: plane bytes p and p + 1 (A) and q and q + 1 (B) of a PT5 plane, a byte each.
@@ -393,9 +419,9 @@ DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j
         R->dw = W_HALF(h & 65535); R->dmin = W_HALF(h >> 16);
     } else if (type == 1001 || type == 1002) {          /* edition 3: s = ls * sum(w * q), the same integer as df_int_block */
         const u8 *blk = row + (type == 1002 ? 116 : 64) * b;
-        gt_words(type, blk, j, R->A, R->B);
+        gt_digits(type, blk, j, R->A, R->B);
         R->sa = R->sb = (int)(i8)blk[4 + j];
-        R->dw = W_HALF(rd16(blk));
+        R->dw = W_HALF(ld32(blk) & 65535);
     } else {                                            /* 14 */
         const u8 *blk = row + 224 * b;                  /* blocks start at multiples of 16 bytes */
         const v4u cw = ld16(blk + 16 * j);
@@ -416,12 +442,15 @@ DEV float run_term(int type, const run_t *R, const u8 *xq, int n, int k, float a
     const float fx = ((const float *)(xq + n))[k];
     int ta = 0, tb = 0;
     UNROLL_ALL for (int c = 0; c < 4; c++) { ta = dp4(R->A[c], qa[c], ta); tb = dp4(R->B[c], qb[c], tb); }
+    /* GT digits (gt_digits): sa = sb, so sa ta + sb tb is sa (ta + tb), and the weights' sum is the digits'
+       less 1 or 4 times the sum of the codes */
+    if (type == 1001 || type == 1002) { ta += tb - (type == 1002 ? 4 : 1) * ((const int *)(xq + n + 4 * (n / 32)))[k]; tb = 0; }
     acc = FMA((float)(R->sa * ta + R->sb * tb), R->dw * fx, acc);
     if (type == 12 || type == 13) acc = FMA(-(float)(R->mn * ((const int *)(xq + n + 4 * (n / 32)))[k]), R->dmin * fx, acc);
     return acc;
 }
 /* Stripe s of a coded row against the codes xq of one input vector. */
-DEV float lane_int(int type, const u8 *row, const float *ws, int pl, const u8 *xq, int n, int s) {
+DEV float lane_runs(int type, const u8 *row, const float *ws, int pl, const u8 *xq, int n, int s) {
     const int nt = n / 32, j = s & 7;                      /* a lane's runs all have the same place j in their 256 block */
     float acc = 0.0f;
     for (int k = s; k < nt; k += 32) {
@@ -430,6 +459,13 @@ DEV float lane_int(int type, const u8 *row, const float *ws, int pl, const u8 *x
         acc = run_term(type, &R, xq, n, k, acc);
     }
     return acc;
+}
+/* GT1_XS and GT2_XS each get a loop of their own: a kernel of the family 1001 takes both (TYPE_OF), and
+   one loop for both tests the type in every run. */
+DEV float lane_int(int type, const u8 *row, const float *ws, int pl, const u8 *xq, int n, int s) {
+    if (type == 1001) return lane_runs(1001, row, ws, pl, xq, n, s);
+    if (type == 1002) return lane_runs(1002, row, ws, pl, xq, n, s);
+    return lane_runs(type, row, ws, pl, xq, n, s);
 }
 
 /* The codes of the inputs of a stage (L-5), warp per run of 32 elements, lane e its element e. A job
@@ -2360,7 +2396,7 @@ DEV void word_make(int type, const wraw_t *W, int j, int c, word_t *R) {
         R->B = minus32(((w >> 4) & 0x0F0F0F0Fu) | (spread2((u32)(hw >> (32 + 8 * c)) & 255) << 4));
         R->sa = (int)(i8)(u8)scw; R->sb = (int)(i8)(u8)(scw >> 8);
         R->dw = W->f;
-    } else if (type == 1001 || type == 1002) {    /* the words gt_words gives, four trits at a time */
+    } else if (type == 1001 || type == 1002) {    /* the weights t or 3 t_hi + t_lo as signed bytes, four trits at a time */
         const int oa = (32 * j + 4 * c) % 5, ob = (32 * j + 16 + 4 * c) % 5;
         u32 a, b;
         gt_four(W->w, oa, ob, &a, &b);
