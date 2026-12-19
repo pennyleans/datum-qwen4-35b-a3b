@@ -33,6 +33,13 @@ grades of the answers tools/think.sh draws with the L-7 sampler. Python standard
       thinking closed at its first, second or third paragraph break that follows a named letter and opens a
       doubt (train_think.py's close rule without the reference), the letter named last there taken as the
       answer; OUT/BENCH.first-close.json. An estimate of what a mod that learned the rule could gain.
+  think.py diverge TOK MODEL BASE_OUT NEW_OUT BENCH...
+      Two runs of the same prompts and seeds (e.g. the base and a mod): per answer the first id where they part
+      (the L-7 key is the absolute position and prefill bytes are step bytes, so every id before it is the one a
+      replay of the base answer under the new model draws, and a run that resumes there is byte-identical), the
+      text around it, whether it falls on a paragraph break, inside the thinking, and on </think>; the shared ids
+      against all of the new run's ids (the decode a divergence prefilter skips); grades side by side when both
+      runs have BENCH.grade.json. NEW_OUT/BENCH.diverge.json.
 A slice is fixed by the dataset's bytes alone: each stratum takes its share of the slice (largest remainder), and
 within a stratum rows go round robin over its sub-strata, each in the order of SHA-256(SALT, id). TOK is the
 tokenizer driver (src/tok.c). Never train or tune on these questions (the Mods' scrub list holds all of them).
@@ -309,6 +316,71 @@ def first_close(tool, model, out, names):
             print(f"{bench} {'as drawn' if key == 'drawn' else 'close at stop ' + key}: {v['correct']}/{N}, think ids mean {v['think_ids_mean']:.0f}")
 
 
+def lookup(src, y, j, D, g=3):
+    """Replay of y from id j with drafts looked up in src (the prompt and the base answer) and in y's own past: at
+    each turn the D ids after the latest earlier place where y's last g ids appear, checked in one pass. Exact for a
+    run that draws y, since a checked id is kept only when it is the id drawn there (the L-7 key is the position).
+    Returns the passes with drafts, the plain steps, and the ids the drafted passes kept."""
+    seen = {}
+    def add(seq, a, b):
+        for t in range(max(a, g), b): seen[tuple(seq[t - g:t])] = (seq, t)
+    add(src, 0, len(src)); add(y, 0, j)
+    i, passes, steps, kept = j, 0, 0, 0
+    while i < len(y):
+        hit = seen.get(tuple(y[i - g:i])) if i >= g else None
+        if hit:
+            seq, t = hit
+            d = seq[t:min(t + D, i if seq is y else len(seq))]; a = 0     # only ids drawn by now
+            while a < len(d) and i + a < len(y) and d[a] == y[i + a]: a += 1
+            passes += 1; kept += a; step = a + 1
+        else:
+            steps += 1; step = 1
+        add(y, i, min(len(y), i + step)); i += step
+    return dict(drafted_passes=passes, plain_steps=steps, drafted_kept=kept)
+
+def diverge(tool, model, base, new, names):
+    """first divergence of two runs over the same prompts and seeds; no model runs"""
+    A = Answers(tool, model)
+    brk = {i for i, p in enumerate(A.pieces) if p.strip(b"\n") == b"" and p.count(b"\n") >= 2}
+    ids = lambda out, b: [[int(x) for x in l.split()] for l in open(os.path.join(out, b + ".answers")) if l.strip()]
+    def grades(out, b):
+        p = os.path.join(out, b + ".grade.json")
+        return [t.get("grade") for t in json.load(open(p))["tasks"]] if os.path.exists(p) else None
+    for bench in names:
+        X, Y = ids(base, bench), ids(new, bench)
+        pp = os.path.join(base, bench + ".ids")
+        P = [[int(v) for v in l.split()] for l in open(pp) if l.strip()] if os.path.exists(pp) else [[] for _ in X]
+        if len(X) != len(Y): raise SystemExit(f"refused: {bench}: {len(X)} base answers, {len(Y)} new")
+        gx, gy = grades(base, bench), grades(new, bench)
+        rows = []
+        for n, (x, y) in enumerate(zip(X, Y)):
+            j = next((i for i, (u, v) in enumerate(zip(x, y)) if u != v), min(len(x), len(y)))
+            same = x == y
+            k = x.index(A.close) if A.close in x else len(x)
+            row = dict(line=n + 1, first=None if same else j, base_ids=len(x), new_ids=len(y), shared=j,
+                       in_think=j < k, at_break=j > 0 and x[j - 1] in brk, base_tok=A.text(x[j:j + 1]) if j < len(x) else "(end)",
+                       new_tok=A.text(y[j:j + 1]) if j < len(y) else "(end)", new_closes=j < len(y) and y[j] == A.close,
+                       before=A.text(x[max(0, j - 24):j])[-80:], base_after=A.text(x[j:j + 16])[:60], new_after=A.text(y[j:j + 16])[:60])
+            if gx and gy: row.update(base_grade=gx[n], new_grade=gy[n])
+            row["lookup"] = {str(D): lookup(P[n] + x, y, j, D) for D in (4, 8, 16)}
+            rows.append(row)
+        d = sorted(r["shared"] for r in rows if r["first"] is not None)
+        tot = dict(answers=len(rows), identical=sum(r["first"] is None for r in rows), shared_ids=sum(r["shared"] for r in rows),
+                   new_ids=sum(r["new_ids"] for r in rows), base_ids=sum(r["base_ids"] for r in rows),
+                   first_min=d[0] if d else None, first_median=statistics.median(d) if d else None,
+                   first_mean=sum(d) / len(d) if d else None, first_max=d[-1] if d else None,
+                   first_under_64=sum(v < 64 for v in d), in_think=sum(r["in_think"] for r in rows if r["first"] is not None),
+                   at_break=sum(r["at_break"] for r in rows if r["first"] is not None),
+                   new_closes_there=sum(r["new_closes"] for r in rows if r["first"] is not None))
+        tot["skippable_fraction"] = tot["shared_ids"] / max(1, tot["new_ids"])
+        for D in ("4", "8", "16"):
+            L = [r["lookup"][D] for r in rows]
+            tot[f"lookup_{D}"] = {k: sum(v[k] for v in L) for k in L[0]}
+        if gx and gy:
+            tot["grade_changes"] = sum(r["base_grade"] != r["new_grade"] for r in rows)
+        with open(os.path.join(new, bench + ".diverge.json"), "w") as f: json.dump(dict(totals=tot, answers=rows), f, indent=1)
+        print(bench, json.dumps(tot))
+
 def benches(out, suffix=".answers"):
     return sorted(f[: -len(suffix)] for f in os.listdir(out) if f.endswith(suffix) and not f[: -len(suffix)].endswith("-judge")
                   and f[: -len(suffix)].split("-")[0] in ("omni", "math", "gpqa", "osci"))
@@ -401,4 +473,5 @@ if __name__ == "__main__":
     elif pos[:1] == ["judge"] and len(pos) == 5: judge(*pos[1:])
     elif pos[:1] == ["grade"] and len(pos) == 5: grade(*pos[1:])
     elif pos[:1] == ["first-close"] and len(pos) >= 5: first_close(pos[1], pos[2], pos[3], pos[4:])
+    elif pos[:1] == ["diverge"] and len(pos) >= 6: diverge(pos[1], pos[2], pos[3], pos[4], pos[5:])
     else: raise SystemExit(__doc__)
