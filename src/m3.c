@@ -46,7 +46,7 @@
  *            every position's logits digest (zeros where none), 32 bytes each
  * --cells-ref FILE  with --grid: compare with such a file from another build (same ids and flags) and
  *            name the first position that differs and, within it, the first layer (or the logits).
- *            Two card builds compared at every layer of every position in one run, with no CPU referee
+ *            Two card builds compare at every layer of every position in one run, with no CPU referee
  * --check    run the CPU pass beside the card and compare bytes: the logits of every position, and
  *            with --grid every (position, layer) state. Stops at the first difference and names it.
  * --profile  wait after every group of launches and print where the time goes
