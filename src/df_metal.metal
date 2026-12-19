@@ -2672,9 +2672,19 @@ struct tt_col { float fx; int xs; };
    measured slower (k_mvt4 attn_out +0.12 ms/pos), JM 8 would not fit 32 KB. */
 #define TT_HX(JM) ((JM) <= 2)
 #define TT_XS(JM) (32 * (JM) + 8)
+#ifndef DF_TTX
+#define DF_TTX 0   /* the host defines it only for a measurement: 1 no products, 2 no device reads in staging,
+                           4 no per-stripe fold (scales, fma), 8 operand loads without the MMA (binary16 staging only),
+                           64 B operands loaded at kk 0 only, 128 A operands at kk 0 only (both: products kept, threadgroup
+                           reads cut by 3/4), 256 no barriers in a chain round (races: timing only);
+                           exact variant on trial: 512 A operands staged as binary16 too (TT_WH), one simdgroup_load each */
+#endif
+/* TT_WH(JM): the rows' codes are staged as binary16 as well, so A is one simdgroup_load like B. */
+#define TT_WH(JM) ((DF_TTX & 512) && TT_HX(JM))
 template<int JM, int NM = 1>
 struct tt_share {
-    uchar4 w[NM * TT_ROWS][JM * 8];
+    uchar4 w[NM * TT_ROWS][TT_WH(JM) ? 1 : JM * 8];
+    half wh[TT_WH(JM) ? NM * TT_ROWS : 1][TT_WH(JM) ? TT_XS(JM) : 1];
     uchar4 x[TT_COLS][TT_HX(JM) ? 1 : JM * 8];
     half xh[TT_COLS][TT_HX(JM) ? TT_XS(JM) : 1];
     tt_row rs[JM][NM * TT_ROWS];
@@ -2699,12 +2709,6 @@ static inline thread half2 &tt_elh(thread simdgroup_half8x8 &m) { return reinter
 /* SPLIT: two accumulators a stripe (sa on its first 16 terms, sb on the last 16), Q6_K only. Every
    other coded type has sa == sb, so one accumulator d over all 32 terms gives sa * d, the same integer
    (|sa * d| < 2^24) and so the same float as sa * da + sb * db. */
-#ifndef DF_TTX
-#define DF_TTX 0   /* the host defines it only for a measurement: 1 no products, 2 no device reads in staging,
-                           4 no per-stripe fold (scales, fma), 8 operand loads without the MMA (binary16 staging only),
-                           64 B operands loaded at kk 0 only, 128 A operands at kk 0 only (both: products kept, threadgroup
-                           reads cut by 3/4), 256 no barriers in a chain round (races: timing only) */
-#endif
 template<int JM, bool SPLIT, int NM>
 static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
                              int ty, int n, int pl, int ncf, int t, thread float *out) {
@@ -2732,8 +2736,13 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                 run_t R;
                 if (wp) run_load(ty, CU8(wp), pl, k, k & 7, &R);
                 else { UNROLL_ALL for (int c = 0; c < 4; c++) { R.A[c] = 0u; R.B[c] = 0u; } R.sa = R.sb = R.mn = 0; R.dw = R.dmin = 0.0f; }
-                threadgroup uchar4 *d = sh.w[rr] + 8 * jj;
-                UNROLL_ALL for (int c = 0; c < 4; c++) { d[c] = as_type<uchar4>(R.A[c]); d[4 + c] = as_type<uchar4>(R.B[c]); }
+                if (TT_WH(JM)) {
+                    threadgroup half4 *d = reinterpret_cast<threadgroup half4 *>(&sh.wh[rr][32 * jj]);
+                    UNROLL_ALL for (int c = 0; c < 4; c++) { d[c] = half4(as_type<char4>(R.A[c])); d[4 + c] = half4(as_type<char4>(R.B[c])); }
+                } else {
+                    threadgroup uchar4 *d = sh.w[rr] + 8 * jj;
+                    UNROLL_ALL for (int c = 0; c < 4; c++) { d[c] = as_type<uchar4>(R.A[c]); d[4 + c] = as_type<uchar4>(R.B[c]); }
+                }
                 tt_row h; h.sa = R.sa; h.sb = R.sb; h.mn = R.mn; h.dw = R.dw; h.dmin = R.dmin;
                 sh.rs[jj][rr] = h;
             } else {
@@ -2772,6 +2781,9 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                 if (TT_HX(JM)) UNROLL_ALL for (int kk = 0; kk < 4; kk++) {
                     simdgroup_half8x8 A[NM];
                     UNROLL_ALL for (int m = 0; m < NM; m++) {
+#if (DF_TTX & 512)
+                        simdgroup_load(A[m], &sh.wh[TT_ROWS * m + r][32 * jj + 8 * kk], TT_XS(JM));   /* A[r][k] = code k of row r */
+#else
                         threadgroup const uchar4 *wr = sh.w[TT_ROWS * m + r + q.fm] + 8 * jj;
 #if (DF_TTX & 128)
                         if (kk == 0) tt_elh(Ah[m]) = half2(as_type<char2>(reinterpret_cast<threadgroup const ushort *>(wr)[q.fn >> 1]));
@@ -2779,6 +2791,7 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
 #else
                         /* the two codes (fn even) as one 16-bit word, converted as a pair (-1.3% prefill on the M4) */
                         tt_elh(A[m]) = half2(as_type<char2>(reinterpret_cast<threadgroup const ushort *>(wr)[4 * kk + (q.fn >> 1)]));
+#endif
 #endif
                     }
                     UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
