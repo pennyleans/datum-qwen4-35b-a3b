@@ -25,6 +25,8 @@ enum { BXP = 256 };         /* threads per block of a prefill pass's launches (m
 static int opt_f32_down;    /* hyper-connection down weights held decoded (binary32) on the card */
 static int opt_par;         /* launches of one stage as graph nodes that do not wait for each other */
 static int opt_place = 1;
+static int opt_host_release;   /* each weight's host pages go back to the system right after its upload (df_card_host_release) */
+static size_t host_released;
 #ifndef DF_INFERENCE
 static int opt_regs;        /* a measurement: a cap on the registers of the tensor-core module (df_card_regs) */
 #endif
@@ -231,6 +233,8 @@ static cu_ptr put(df_card *c, const void *host, size_t bytes) {
     return p;
 }
 static cu_ptr fvec(df_card *c, const float *v, size_t n) { return v ? put(c, v, 4 * n) : 0; }
+/* The bytes [p, p + n) of the model's files are on the card now: their whole pages can go. */
+static void drop(const df_card *c, const uint8_t *p, size_t n) { if (opt_host_release) host_released += df_model_release_span(c->m, p, n); }
 /* The next n floats of the recurrent state's region (c->rec), rounded up to 256 bytes as room gives them. */
 static cu_ptr carve(df_card *c, size_t *off, size_t n) { cu_ptr p = c->rec + *off; *off += (4 * n + 255) & ~(size_t)255; return p; }
 
@@ -314,6 +318,7 @@ static cu_ptr tensor(df_card *c, const df_tensor *t, int pl) {
         seen[n_seen].p = put(c, h, (size_t)nb * cb);
         free(h);
     }
+    drop(c, data, t->bytes);
     return seen[n_seen++].p;
 }
 
@@ -334,6 +339,7 @@ static int q8_card(df_card *c, const df_tensor *t, int n_in) {
     }
     q8[n_q8].t = t; q8[n_q8].q = put(c, q, rows * nb * 32); q8[n_q8].sc = put(c, sc, 4 * rows * nb);
     free(q); free(sc);
+    drop(c, t->data, rows * nb * 34);
     return n_q8++;
 }
 
@@ -375,6 +381,7 @@ static df_job *job(df_card *c, const df_tensor *t, size_t first_row, int n_in, i
         for (int r = 0; r < n_out; r++) df_row_decode(t->type, t->data + (first_row + (size_t)r) * rb, n_in, h + (size_t)r * (size_t)n_in);
         j->w = put(c, h, 4 * (size_t)n_out * (size_t)n_in);
         free(h);
+        drop(c, t->data + first_row * rb, (size_t)n_out * rb);
         j->type = 0; j->rb = 4 * n_in;
     } else if (t->type == 8) {
         int i = q8_card(c, t, n_in);
@@ -863,6 +870,8 @@ int df_card_last_slots(int n) {
     return 0;
 }
 int df_card_place(int on) { opt_place = on != 0; return on != 0 && on != 1; }
+int df_card_host_release(int on) { opt_host_release = on != 0; return on != 0 && on != 1; }
+size_t df_card_host_released(void) { return host_released; }
 #ifndef DF_INFERENCE
 int df_card_regs(int n) { opt_regs = n; return n < 0 || n > 255; }
 #endif

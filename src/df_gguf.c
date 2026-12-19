@@ -1,4 +1,7 @@
 /* GGUF reader. The header is parsed from the mapping; nothing is copied but names. */
+#if !defined(_WIN32) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE     /* madvise and MADV_PAGEOUT: a -std=c17 build hides them otherwise */
+#endif
 #include "df_gguf.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -113,25 +116,44 @@ static void advise(const uint8_t *lo, const uint8_t *hi, size_t pg, size_t *done
     (void)lo; (void)hi; (void)pg; (void)done;
 #endif
 }
+#ifndef _WIN32
+/* The whole pages of [at, end) outside the nk kept ranges (rounded out to whole pages). */
+static size_t release_in(const uint8_t *at, const uint8_t *end, const uint8_t *const *keep, const size_t *keep_n, int nk, size_t pg) {
+    size_t done = 0;
+    while (at < end) {      /* the next kept range at or after `at` */
+        const uint8_t *klo = end, *khi = end;
+        for (int k = 0; k < nk; k++) {
+            if (!keep[k] || keep[k] + keep_n[k] <= at || keep[k] >= end) continue;
+            const uint8_t *lo = keep[k] < at ? at : keep[k];
+            if (lo < klo) { klo = lo; khi = keep[k] + keep_n[k]; }
+        }
+        advise(at, klo, pg, &done);
+        at = khi;
+    }
+    return done;
+}
+#endif
 size_t df_gguf_release(const df_gguf *g, const uint8_t *const *keep, const size_t *keep_n, int nk) {
     size_t done = 0;
 #ifndef _WIN32
     const size_t pg = (size_t)sysconf(_SC_PAGESIZE);
-    for (int i = 0; i < g->n_map; i++) {
-        const uint8_t *at = g->map[i], *end = g->map[i] + g->map_n[i];
-        while (at < end) {      /* the next kept range at or after `at` in this mapping */
-            const uint8_t *klo = end, *khi = end;
-            for (int k = 0; k < nk; k++) {
-                if (!keep[k] || keep[k] + keep_n[k] <= at || keep[k] >= end) continue;
-                const uint8_t *lo = keep[k] < at ? at : keep[k];
-                if (lo < klo) { klo = lo; khi = keep[k] + keep_n[k]; }
-            }
-            advise(at, klo, pg, &done);
-            at = khi;
-        }
-    }
+    for (int i = 0; i < g->n_map; i++) done += release_in(g->map[i], g->map[i] + g->map_n[i], keep, keep_n, nk, pg);
 #else
     (void)g; (void)keep; (void)keep_n; (void)nk;
+#endif
+    return done;
+}
+size_t df_gguf_release_span(const df_gguf *g, const uint8_t *p, size_t n, const uint8_t *const *keep, const size_t *keep_n, int nk) {
+    size_t done = 0;
+#ifndef _WIN32
+    const size_t pg = (size_t)sysconf(_SC_PAGESIZE);
+    for (int i = 0; i < g->n_map; i++) {
+        const uint8_t *lo = p > g->map[i] ? p : g->map[i], *hi = g->map[i] + g->map_n[i];
+        if (p + n < hi) hi = p + n;
+        if (lo < hi) done += release_in(lo, hi, keep, keep_n, nk, pg);
+    }
+#else
+    (void)g; (void)p; (void)n; (void)keep; (void)keep_n; (void)nk;
 #endif
     return done;
 }

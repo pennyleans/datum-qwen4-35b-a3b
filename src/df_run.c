@@ -65,6 +65,9 @@ df_run *df_run_open(const char *target, const char **paths, int n_paths, int n_c
     char name[128];
     if (df_card_options(DF_CARD_BLOCK, DF_CARD_WIDE, DF_CARD_DEEP, DF_CARD_F32_DOWN, DF_CARD_PAR, DF_CARD_FUSE) ||
         df_card_last_slots(df_card_prompt_batch(n_ctx))) { snprintf(err, (size_t)cap, "invalid card defaults"); df_run_close(r); return NULL; }
+#ifdef DF_CUDA
+    df_card_host_release(1);
+#endif
     r->c = df_card_new(r->m, n_ctx, target, name, (int)sizeof name, NULL);
     int queued = df_card_graph(r->c, DF_CARD_GRAPH);
 #ifdef DF_CUDA

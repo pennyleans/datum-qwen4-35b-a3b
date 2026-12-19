@@ -59,6 +59,13 @@ int df_card_last_slots(int n);
  * keeps a warp per (output, position). The bytes are the same. */
 /* 1: the expert tensors are stored place by place on the card (same bytes out). Before df_card_new. */
 int df_card_place(int on);
+/* CUDA: 1, each weight's host pages go back to the system right after its upload (df_model_release_span),
+   not only at the end (df_model_release_host): the load never holds the whole of the files in host
+   memory. For a run with no CPU pass over the weights. Before df_card_new. A page read later comes
+   back from its file. */
+int df_card_host_release(int on);
+/* The bytes so released. */
+size_t df_card_host_released(void);
 int df_card_tensor(int on);
 /* A pass of fewer than n positions runs each position's step bodies (the _b twins), not the tensor
    cores (DF_CARD_MMA_MIN unless set: an MTP trunk pass of up to 8 rows; 1: every pass; same bytes either way). Any time. */

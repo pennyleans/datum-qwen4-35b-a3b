@@ -31,6 +31,9 @@ void df_gguf_close(df_gguf *g);
  * For a run whose weights now live on a card. Returns the bytes advised (0 where the system has
  * no such advice). */
 size_t df_gguf_release(const df_gguf *g, const uint8_t *const *keep, const size_t *keep_n, int nk);
+/* The same for the whole pages inside [p, p + n) only (a pointer into the mappings, such as the bytes
+ * of one tensor just copied to a card). */
+size_t df_gguf_release_span(const df_gguf *g, const uint8_t *p, size_t n, const uint8_t *const *keep, const size_t *keep_n, int nk);
 
 const df_tensor *df_gguf_tensor(const df_gguf *g, const char *name);
 int df_gguf_n_tensors(const df_gguf *g);

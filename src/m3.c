@@ -2,7 +2,7 @@
  * usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid]
  *           [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph]
  *           [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par|--no-par] [--fuse N] [--prefill] [--batch N]
- *           [--tensor 0|1] [--place 0|1] [--step-first K] [--mtp D [--oracle FILE]] [--seqs] MODEL.gguf [MORE.gguf ...]
+ *           [--tensor 0|1] [--place 0|1] [--host-release 0|1] [--step-first K] [--mtp D [--oracle FILE]] [--seqs] MODEL.gguf [MORE.gguf ...]
  * --seqs     with --prefill: each line of the ids file is a text of its own, fed from position 0 on a
  *            fresh context (df_card_reset) with the weights loaded once; the logits rows go out text by
  *            text, and each text gets its own "logits digest" line, the one a run on that line alone
@@ -50,6 +50,8 @@
  * --block-deep the same for the few-row launches (hyper-connection down products)
  * --place N  1: the experts' gate and up tensors (IQ4_XS) lie on the card place by place, the order
  *            a pass's tile kernels read them in (1 unless given); 0: block by block; same bytes out
+ * --host-release N  1: each weight's host pages of the model files go back to the system right after
+ *            its upload (1 unless given, with no --check); 0: all at once once the card holds them
  * --regs N   a measurement: the driver's compiler gives a thread of the tensor-core kernels at most
  *            N registers and spills the rest (more warps fit a multiprocessor); same bytes out
  * --fuse N   in a step a kernel that writes a vector writes its L-5 codes too, in place of a launch
@@ -159,7 +161,7 @@ int main(int argc, char **argv) {
 #endif
     int block = DF_CARD_BLOCK, block_wide = DF_CARD_WIDE, block_deep = DF_CARD_DEEP;
     int f32_down = DF_CARD_F32_DOWN, par = DF_CARD_PAR, fuse = DF_CARD_FUSE;
-    int place = -1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1, seqs = 0, pickc = 0;
+    int place = -1, hrel = 1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1, seqs = 0, pickc = 0;
     for (int i = 1; i < argc; i++) {
         if ((!strcmp(argv[i], "--ptx") || !strcmp(argv[i], "--metal")) && i + 1 < argc) ptx = argv[++i];
         else if (!strcmp(argv[i], "--threads") && i + 1 < argc) threads = atoi(argv[++i]);
@@ -188,6 +190,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--batch") && i + 1 < argc) batch = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--tensor") && i + 1 < argc) tensor = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--place") && i + 1 < argc) place = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--host-release") && i + 1 < argc) hrel = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--regs") && i + 1 < argc) { if (df_card_regs(atoi(argv[++i]))) { fprintf(stderr, "refused: --regs takes 0 to 255\n"); return 2; } }
         else if (!strcmp(argv[i], "--step-first") && i + 1 < argc) first = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--mtp") && i + 1 < argc) mtp = atoi(argv[++i]);
@@ -293,6 +296,10 @@ int main(int argc, char **argv) {
     if (mtp > 0 && !prefill) df_card_slots(mtp + 1);
     if (place >= 0 && df_card_place(place)) { fprintf(stderr, "refused: --place takes 0 or 1\n"); return 2; }
     if (tensor >= 0 && df_card_tensor(tensor)) { fprintf(stderr, "refused: --tensor takes 0 or 1\n"); return 2; }
+    if (hrel != 0 && hrel != 1) { fprintf(stderr, "refused: --host-release takes 0 or 1\n"); return 2; }
+#ifdef DF_CUDA
+    df_card_host_release(hrel && !K);     /* on only when no CPU pass reads the weights */
+#endif
     df_card *c = df_card_new(m, n_ctx, ptx, name, (int)sizeof name, sha);
     if (mtp >= 0 && df_card_mtp(c, 1)) { fprintf(stderr, "refused: --mtp needs a model with an MTP block\n"); return 3; }
     df_hex(sha, 32, hex);
@@ -305,7 +312,10 @@ int main(int argc, char **argv) {
     printf("weights on the card in %.1f s\n", now() - t0);
     df_ctx *cpu = K ? df_ctx_new(m, K, n_ctx, threads) : NULL;
 #ifdef DF_CUDA
-    if (!cpu) printf("host pages of the model files released: %.2f GiB\n", (double)df_model_release_host(m) / 1073741824.0);
+    if (!cpu) {
+        const double up = (double)df_card_host_released() / 1073741824.0;     /* bytes advised: the sweep covers the files again */
+        printf("host pages of the model files released: %.2f GiB as the weights went up, then a sweep of %.2f GiB\n", up, (double)df_model_release_host(m) / 1073741824.0);
+    }
 #endif
     if (grid) df_card_trace(c, on_card, NULL);
     if (cpu && grid) df_ctx_tap(cpu, on_cpu, NULL);

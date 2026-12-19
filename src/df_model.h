@@ -68,6 +68,8 @@ void df_model_free(df_model *m);
  * system, all but the tables read per token (tok_embd, the n-gram table); a page read later comes
  * back from its file. Bytes advised. Not for a card that reads the mapping itself (Metal). */
 size_t df_model_release_host(const df_model *m);
+/* The same for the whole pages inside [p, p + bytes) only: the bytes of a tensor the card now holds. */
+size_t df_model_release_span(const df_model *m, const uint8_t *p, size_t bytes);
 
 /* A context holds the caches for n_ctx positions. threads <= 1 runs single-threaded; the result
  * does not depend on the thread count. */

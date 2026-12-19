@@ -326,6 +326,11 @@ size_t df_model_release_host(const df_model *m) {
     const size_t n[2] = {m->tok_embd->bytes, m->ple_table ? m->ple_table->bytes : 0};
     return df_gguf_release(m->g, keep, n, 2);
 }
+size_t df_model_release_span(const df_model *m, const uint8_t *p, size_t bytes) {
+    const uint8_t *keep[2] = {m->tok_embd->data, m->ple_table ? m->ple_table->data : NULL};
+    const size_t n[2] = {m->tok_embd->bytes, m->ple_table ? m->ple_table->bytes : 0};
+    return df_gguf_release_span(m->g, p, bytes, keep, n, 2);
+}
 void df_model_free(df_model *m) {
     if (!m) return;
     for (int i = 0; i < m->n_own; i++) free(m->own[i]);
