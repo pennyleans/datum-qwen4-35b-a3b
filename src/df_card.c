@@ -1616,10 +1616,12 @@ static int step_core(df_card *c, int32_t token, float *logits, int32_t *next) {
     }
     wait_all();
     mark(c, P_HEAD);
+    int strict = 1;
+    DIAG(strict = !c->dry);     /* --dry: empty kernels leave values that are not the model's; the step is timed, not checked */
     dtoh(&flag, g->flag, 4);
-    if (flag) return c->bad = 1;
-    if (logits) { dtoh(logits, g->logits, 4 * (size_t)m->n_vocab); if (df_nonfinite(logits, (size_t)m->n_vocab)) return c->bad = 1; }   /* L-1: the head's own weights */
-    if (next) dtoh(next, c->am_tok, 4);
+    if (flag && strict) return c->bad = 1;
+    if (logits) { dtoh(logits, g->logits, 4 * (size_t)m->n_vocab); if (strict && df_nonfinite(logits, (size_t)m->n_vocab)) return c->bad = 1; }   /* L-1: the head's own weights */
+    if (next) { dtoh(next, c->am_tok, 4); if (!strict && (*next < 0 || *next >= m->n_vocab)) *next = 0; }
     mark(c, P_IO);
     c->pos++; DIAG(c->steps++);
     return 0;
@@ -1686,11 +1688,13 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
         c->nb = 0;
         wait_all();
         mark(c, P_HEAD);
+        int strict = 1;
+        DIAG(strict = !c->dry);     /* as in step_core */
         dtoh(&flag, g->flag, 4);
-        if (flag) return c->bad = 1;
+        if (flag && strict) return c->bad = 1;
         for (int b = w0; b < n; b++) {
             dtoh(c->logits, g->logits + (c->last_only ? 0 : (cu_ptr)b * c->slab), 4 * (size_t)m->n_vocab);
-            if (df_nonfinite(c->logits, (size_t)m->n_vocab)) return c->bad = 1;
+            if (strict && df_nonfinite(c->logits, (size_t)m->n_vocab)) return c->bad = 1;
             fn(user, c->pos + b, c->logits);
         }
         mark(c, P_IO);
