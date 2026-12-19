@@ -15,7 +15,8 @@
  *   a difference is counted and named. --out gets "ROUTE1 n_layer n_expert 16 texts" and then, text
  *   after text and position by position, per trunk layer 16 expert ids (uint8) and their probabilities
  *   (binary32, little-endian), 80 bytes a layer. Positions before A - 1 are written too.
- * --experts K (score only) routes each token to K experts (1 to 32) in place of the file's count. */
+ * --experts K (score only) routes each token to K experts (1 to 32) in place of the file's count.
+ * --tensor 0|1 as m3: a pass's coded products on the integer tensor cores (1 unless given) or not; same bytes. */
 #define _CRT_SECURE_NO_WARNINGS 1
 #include "df_model.h"
 #include "df_card.h"
@@ -129,11 +130,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--experts") && i + 1 < argc) experts = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--batch") && i + 1 < argc) batch = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) outp = argv[++i];
+        else if (!strcmp(argv[i], "--tensor") && i + 1 < argc) { if (df_card_tensor(atoi(argv[++i]))) { fprintf(stderr, "refused: --tensor takes 0 or 1\n"); return 2; } }
         else break;
     }
     int census = !strcmp(mode, "census");
     if ((!census && strcmp(mode, "score")) || !ptx || argc - i < 2 || (census && (!outp || experts))) {
-        fprintf(stderr, "usage: route_probe score|census --ptx PTX [--experts K] [--batch N] [--out FILE] TEXTS MODEL.gguf [MORE.gguf ...]\n");
+        fprintf(stderr, "usage: route_probe score|census --ptx PTX [--experts K] [--batch N] [--tensor 0|1] [--out FILE] TEXTS MODEL.gguf [MORE.gguf ...]\n");
         return 2;
     }
     int n_text, max_len;
