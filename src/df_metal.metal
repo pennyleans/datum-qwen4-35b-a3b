@@ -2670,25 +2670,29 @@ struct tt_col { float fx; int xs; };
 /* TT_HX(JM): the columns' codes are staged as binary16 (exact: |code| <= 127), so a simdgroup reads its
    8 x 8 B operand with one simdgroup_load in place of byte loads and converts. JM 1 and 2 only: JM 4
    measured slower (k_mvt4 attn_out +0.12 ms/pos), JM 8 would not fit 32 KB. */
-#define TT_HX(JM) ((JM) <= 2)
+#define TT_HX(JM) (TT_SR(JM) <= 2)
 #define TT_XS(JM) (32 * (JM) + 8)
 #ifndef DF_TTX
 #define DF_TTX 0   /* the host defines it only for a measurement: 1 no products, 2 no device reads in staging,
                            4 no per-stripe fold (scales, fma), 8 operand loads without the MMA (binary16 staging only),
                            64 B operands loaded at kk 0 only, 128 A operands at kk 0 only (both: products kept, threadgroup
-                           reads cut by 3/4), 256 no barriers in a chain round (races: timing only) */
+                           reads cut by 3/4), 256 no barriers in a chain round (races: timing only);
+                           exact variant on trial: 1024 JM 4 and 8 stage 2 stripes a sub-round (TT_SR) as binary16 */
 #endif
+/* TT_SR(JM): stripes staged a sub-round. A chain round of J stripes runs as ceil(J / TT_SR) sub-rounds in
+   increasing stripe order, so each chain's terms keep their order. */
+#define TT_SR(JM) (((DF_TTX & 1024) && (JM) > 2) ? 2 : (JM))
 /* TT_WH(JM): the rows' codes are staged as binary16 as well, so A is one simdgroup_load like B: on the M4
    -3.0% prefill GPU time with JM 2 (k_mvt2 -0.18 ms/pos, k_ffx_t2 -0.10); JM 1 measured slower (k_ffd_t1 +0.05). */
-#define TT_WH(JM) ((JM) == 2)
+#define TT_WH(JM) (TT_SR(JM) == 2)
 template<int JM, int NM = 1>
 struct tt_share {
-    uchar4 w[NM * TT_ROWS][TT_WH(JM) ? 1 : JM * 8];
-    half wh[TT_WH(JM) ? NM * TT_ROWS : 1][TT_WH(JM) ? TT_XS(JM) : 1];
-    uchar4 x[TT_COLS][TT_HX(JM) ? 1 : JM * 8];
-    half xh[TT_COLS][TT_HX(JM) ? TT_XS(JM) : 1];
-    tt_row rs[JM][NM * TT_ROWS];
-    alignas(16) tt_col cs[JM][TT_COLS];   /* 16-byte pairs: a thread's columns 8 cf + fn, fn + 1 (fn even) */
+    uchar4 w[NM * TT_ROWS][TT_WH(JM) ? 1 : TT_SR(JM) * 8];
+    half wh[TT_WH(JM) ? NM * TT_ROWS : 1][TT_WH(JM) ? TT_XS(TT_SR(JM)) : 1];
+    uchar4 x[TT_COLS][TT_HX(JM) ? 1 : TT_SR(JM) * 8];
+    half xh[TT_COLS][TT_HX(JM) ? TT_XS(TT_SR(JM)) : 1];
+    tt_row rs[TT_SR(JM)][NM * TT_ROWS];
+    alignas(16) tt_col cs[TT_SR(JM)][TT_COLS];   /* 16-byte pairs: a thread's columns 8 cf + fn, fn + 1 (fn even) */
 };
 struct tt_place { short fm, fn; };
 static inline tt_place tt_at(int s) {
@@ -2725,13 +2729,14 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
         const int J = ch < nt ? (nt - 1 - ch) / 32 + 1 : 0;
         float p[NM * 8];
         UNROLL_ALL for (int e = 0; e < NM * 8; e++) p[e] = 0.0f;
-        if (J) {
+        for (int j0 = 0; j0 < J; j0 += TT_SR(JM)) {
+            const int Jr = J - j0 < TT_SR(JM) ? J - j0 : TT_SR(JM);
             if (!(DF_TTX & 256)) threadgroup_barrier(mem_flags::mem_threadgroup);
             /* one loop over the row runs, then the column runs: the threads split the whole round (a pass of
                one stripe would leave half of them idle if rows and columns went one after the other) */
-            for (int u0 = t; u0 < (NM * TT_ROWS + TT_COLS) * J; u0 += TT_THREADS) if (u0 < NM * TT_ROWS * J) {
+            for (int u0 = t; u0 < (NM * TT_ROWS + TT_COLS) * Jr; u0 += TT_THREADS) if (u0 < NM * TT_ROWS * Jr) {
                 const int u = u0;
-                const int rr = (u & (TT_ROWS - 1)) + TT_ROWS * ((u >> 5) % NM), jj = (u >> 5) / NM, k = ch + 32 * jj;
+                const int rr = (u & (TT_ROWS - 1)) + TT_ROWS * ((u >> 5) % NM), jj = (u >> 5) / NM, k = ch + 32 * (j0 + jj);
                 const u64 wp = (DF_TTX & 2) ? 0 : wrow[rr];
                 run_t R;
                 if (wp) run_load(ty, CU8(wp), pl, k, k & 7, &R);
@@ -2746,8 +2751,8 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                 tt_row h; h.sa = R.sa; h.sb = R.sb; h.mn = R.mn; h.dw = R.dw; h.dmin = R.dmin;
                 sh.rs[jj][rr] = h;
             } else {
-                const int u = u0 - NM * TT_ROWS * J;
-                const int cc = u & (TT_COLS - 1), jj = u >> 5, k = ch + 32 * jj;
+                const int u = u0 - NM * TT_ROWS * Jr;
+                const int cc = u & (TT_COLS - 1), jj = u >> 5, k = ch + 32 * (j0 + jj);
                 const u64 xp = (DF_TTX & 2) ? 0 : xcol[cc];
                 tt_col h; h.fx = 0.0f; h.xs = 0;
                 uint4 a = uint4(0u), b = uint4(0u);
@@ -2769,7 +2774,7 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                 sh.cs[jj][cc] = h;
             }
             if (!(DF_TTX & 256)) threadgroup_barrier(mem_flags::mem_threadgroup);
-            for (int jj = 0; jj < ((DF_TTX & 1) ? 0 : J); jj++) {
+            for (int jj = 0; jj < ((DF_TTX & 1) ? 0 : Jr); jj++) {
                 simdgroup_float8x8 da[NM][4], db[NM][SPLIT ? 4 : 1];
                 UNROLL_ALL for (int m = 0; m < NM; m++) {
                     UNROLL_ALL for (int cf = 0; cf < 4; cf++) da[m][cf] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
@@ -2781,7 +2786,7 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                 if (TT_HX(JM)) UNROLL_ALL for (int kk = 0; kk < 4; kk++) {
                     simdgroup_half8x8 A[NM];
                     UNROLL_ALL for (int m = 0; m < NM; m++) {
-                        if (TT_WH(JM)) simdgroup_load(A[m], &sh.wh[TT_ROWS * m + r][32 * jj + 8 * kk], TT_XS(JM));   /* A[r][k] = code k of row r */
+                        if (TT_WH(JM)) simdgroup_load(A[m], &sh.wh[TT_ROWS * m + r][32 * jj + 8 * kk], TT_XS(TT_SR(JM)));   /* A[r][k] = code k of row r */
                         else {
                         threadgroup const uchar4 *wr = sh.w[TT_ROWS * m + r + q.fm] + 8 * jj;
 #if (DF_TTX & 128)
@@ -2796,10 +2801,10 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                     UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
                         simdgroup_half8x8 B;   /* B[k][c] = code k of column 8 cf + c */
 #if (DF_TTX & 64)
-                        if (kk == 0) simdgroup_load(Bh[cf], &sh.xh[8 * cf][32 * jj], TT_XS(JM), ulong2(0, 0), true);
+                        if (kk == 0) simdgroup_load(Bh[cf], &sh.xh[8 * cf][32 * jj], TT_XS(TT_SR(JM)), ulong2(0, 0), true);
                         B = Bh[cf];
 #else
-                        simdgroup_load(B, &sh.xh[8 * cf][32 * jj + 8 * kk], TT_XS(JM), ulong2(0, 0), true);
+                        simdgroup_load(B, &sh.xh[8 * cf][32 * jj + 8 * kk], TT_XS(TT_SR(JM)), ulong2(0, 0), true);
 #endif
                         UNROLL_ALL for (int m = 0; m < NM; m++) {
                             if (DF_TTX & 8) {   /* measurement: the operands' loads without the product */
