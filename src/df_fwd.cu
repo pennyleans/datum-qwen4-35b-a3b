@@ -27,6 +27,9 @@ typedef unsigned long long u64;
    w / nslot, so the slots' warps on one row of shared weights run side by side and the rows are
    read from memory once (L1, L2) for all slots. Only for bodies with no block-wide work. */
 #define SLOT_OPEN_W int t = tid(), sb = (t >> 5) % nslot; t = (t >> 5) / nslot * 32 + (t & 31); if (t >= per) return; const u64 so = (u64)sb * slab; (void)so
+/* The same a block of 32 warps at a time: block k of the launch serves slot k mod nslot, as that slot's
+   block k / nslot, for bodies with block-wide work (`per` a multiple of 1024). */
+#define SLOT_OPEN_B int t = tid(), sb = (t >> 10) % nslot; t = (t >> 10) / nslot * 1024 + (t & 1023); if (t >= per) return; const u64 so = (u64)sb * slab; (void)so
 /* Tensor-core launches (kernels named _m) serve the coded products of a prefill pass, a warp per
    (16 outputs, 32 positions): `per` threads for every 32 positions. AT_I is an address of the pass's
    first slot moved to slot i. */
@@ -1019,14 +1022,17 @@ DEV void up_mix_body(int t, const df_dev *g, const df_job *b, int T, u8 *xq) {
         MF(g->cur)[i] = v;
         if (i < g->hc) MF(g->injw)[i] = sigmoid1(CF(g->inj)[i]) * 2.0f;     /* the weights res_add uses after this block */
     }
-    if (xq) block_code(v, xq, E, i, s);     /* a step in blocks of 32 warps, E a multiple of 32: the codes of the mixed vector too */
+    if (xq) block_code(v, xq, E, i, s);     /* in blocks of 32 warps, E a multiple of 32: the codes of the mixed vector too */
 }
 #define K_GJ(name, body, ...) \
     KERNEL name(const df_dev *g, const df_job *b) { body(tid(), g, b, __VA_ARGS__); } \
     KERNEL name##_b(const df_dev *g, const df_job *b, SLOT_ARGS) { SLOT_OPEN_W; body(t, AT(const df_dev *, g), AT(const df_job *, b), __VA_ARGS__); }
 #define K_UP(name, T) \
     KERNEL name(const df_dev *g, const df_job *b, u8 *xq) { up_mix_body(tid(), g, b, T, xq); } \
-    KERNEL name##_b(const df_dev *g, const df_job *b, u8 *xq, SLOT_ARGS) { SLOT_OPEN_W; (void)xq; up_mix_body(t, AT(const df_dev *, g), AT(const df_job *, b), T, 0); }
+    KERNEL name##_b(const df_dev *g, const df_job *b, u8 *xq, SLOT_ARGS) { \
+        if (xq) { SLOT_OPEN_B; up_mix_body(t, AT(const df_dev *, g), AT(const df_job *, b), T, AT(u8 *, xq)); } \
+        else { SLOT_OPEN_W; up_mix_body(t, AT(const df_dev *, g), AT(const df_job *, b), T, 0); } \
+    }
 K_UP(k_up_mix, -1) K_UP(k_up_mix_q6, 14)
 
 /* An attention block's output product, warp per element i, straight into the residual streams. */

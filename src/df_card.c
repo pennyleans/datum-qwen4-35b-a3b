@@ -104,7 +104,7 @@ static int fits(void *fn, int threads) {
 }
 #endif
 
-typedef struct { void *f, *b, *m; const unsigned *bx; int bar; void *t; int tk; } kern;   /* a kernel, its prefill twin, its tensor-core form if it has one, its threads per block; bar: the driver takes it in blocks of 32 warps; t: its short-pass form (name_t) if it has one, tk its bit in --short-kinds */
+typedef struct { void *f, *b, *m; const unsigned *bx; int bar; void *t; int tk; } kern;   /* a kernel, its prefill twin, its tensor-core form if it has one, its threads per block; bar: the driver takes it in blocks of 32 warps (1 the step form, 2 the twin); t: its short-pass form (name_t) if it has one, tk its bit in --short-kinds */
 static const unsigned BX32W = 1024;
 typedef struct {
     cu_ptr jobs;
@@ -883,8 +883,8 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     memcpy(c->img, g, sizeof *g);
     slots_up(c);
     wait_all();
-    c->k_up_mix.bar = fits(c->k_up_mix.f, BX32W);
-    c->k_up_mix_q6.bar = fits(c->k_up_mix_q6.f, BX32W);
+    c->k_up_mix.bar = fits(c->k_up_mix.f, BX32W) | fits(c->k_up_mix.b, BX32W) << 1;
+    c->k_up_mix_q6.bar = fits(c->k_up_mix_q6.f, BX32W) | fits(c->k_up_mix_q6.b, BX32W) << 1;
     hbuf_free();
     return c;
 }
@@ -1062,11 +1062,11 @@ static void kick_f(df_card *c, int tiles, void **p) {
 static int mpass(const df_card *c) { return c->nb && c->nb >= opt_mma_min && c->mma && c->pq; }   /* a pass on the tensor cores */
 static int on_m(const df_card *c, stage_t s) { return mpass(c) && s.m_ok; }
 /* In a step the kernel that writes vector x of n elements can write its codes as well; in a pass off
-   the tensor cores the norm (1) and the turn (8) can, each position's in its slot. made: where (0: no
+   the tensor cores all but the few-row down (2) can, each position's in its slot. made: where (0: no
    job reads them, or they are left to a launch of their own); wrote, after that launch: the next
    stage that reads the codes of x alone needs no launch for them. */
 static cu_ptr made(const df_card *c, int which, cu_ptr x, int n) {
-    if ((c->nb && (mpass(c) || (which & ~9))) || !(opt_fuse & which) || n % 32) return 0;
+    if ((c->nb && (mpass(c) || (which & 2))) || !(opt_fuse & which) || n % 32) return 0;
     for (int i = 0; i < n_qreg; i++) if (qreg[i].x == x && qreg[i].n == n) return at(c, qreg[i].q);
     return 0;
 }
@@ -1161,8 +1161,8 @@ static void out_res(df_card *c, stage_t s) {
     else if (short_pass(c, s, k)) kick_t(c, k, (size_t)s.rows * 32, a, 2);
     else kick(c, k, (size_t)s.rows * 32, a, 2);
 }
-/* mixer: xn is ready; down, then up and mix in one launch (in a step the codes of the mixed vector
-   too, if the next stage reads them) */
+/* mixer: xn is ready; down, then up and mix in one launch (the codes of the mixed vector too, if the
+   next stage reads them, except on the tensor cores) */
 static void hc_mix(df_card *c, stage_t down, stage_t up) {
     const df_dev *g = &c->g;
     kern k = up.fam == 14 && g->lr <= 512 ? c->k_up_mix_q6 : c->k_up_mix;     /* k_up_mix_q6 takes rows of at most 16 runs */
@@ -1172,7 +1172,7 @@ static void hc_mix(df_card *c, stage_t down, stage_t up) {
     codes(c, up);
     DIAG(c->tag = up.tag);
     if (mpass(c) && up.n == 1 && jobs_of(c, up)->xq) { kick_m(c, k, (g->E + 15) / 16, a, 2); mark(c, P_HC); return; }
-    if (k.bar) xq = made(c, 4, g->cur, g->E);
+    if (k.bar & (c->nb ? 2 : 1)) xq = made(c, 4, g->cur, g->E);
     if (xq) k.bx = &BX32W;
     kick(c, k, (size_t)g->E * 32, a, 3);
     wrote(c, xq, g->cur, g->E);
@@ -2009,7 +2009,7 @@ void df_card_report(const df_card *c, FILE *f) {
     if (tot) fprintf(f, ", %.2f of %.2f GiB free on the card", (double)fr / 1073741824.0, (double)tot / 1073741824.0);
     fprintf(f, "\nlaunches per step %.1f; %ld of %ld steps ran as one recorded graph\n", c->steps ? (double)c->launches / (double)c->steps : 0.0, c->graphed, c->steps);
     if (c->sms) fprintf(f, "multiprocessors on the card: %d; threads per block %u in the large products, %u in the few-row launches, %u in the others\n", c->sms, BXF, BXD, BXW);
-    if (opt_fuse) fprintf(f, "--fuse %d; kernels the driver takes in blocks of 32 warps: k_up_mix %d, k_up_mix_q6 %d\n",
+    if (opt_fuse) fprintf(f, "--fuse %d; kernels the driver takes in blocks of 32 warps (1 in a step, 2 in a pass): k_up_mix %d, k_up_mix_q6 %d\n",
                           opt_fuse, c->k_up_mix.bar, c->k_up_mix_q6.bar);
     if (c->profile && c->steps + c->pre_n)
         for (int i = 0; i < P_N; i++) fprintf(f, "profile %-18s %9.3f ms per position\n", prof_name[i], 1e3 * c->prof[i] / (double)(c->steps + c->pre_n));
