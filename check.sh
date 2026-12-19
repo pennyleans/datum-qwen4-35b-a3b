@@ -1,6 +1,6 @@
 #!/bin/sh
 # One command: build with the local C compiler, run, and compare with the pinned digests (DIGESTS).
-#   1. the 11 kernels on the fixtures, and the 4 of edition 3          (seconds, any machine);
+#   1. the 11 kernels on the fixtures, the 4 of edition 3 and dots     (seconds, any machine);
 #      pictures decoded and resized, and the vision tower when VISION is set
 #   2. the forward pass on the small synthetic model                   (needs tiny.gguf, see below),
 #      the same with edition 3 experts and n-gram table (fixtures/tiny_gt*.gguf), and the L-8b refusals;
@@ -97,6 +97,11 @@ for b in ref $be; do
 done
 cat "$out/gtkernels.txt" >> "$out/kernels.txt"
 [ $gt_ok = 1 ] && note PASS "4 edition 3 kernels equal the pinned digests ($kern_list)"
+
+# ---- 1c0. dots: many L-4 pairs at once (the vision tower's products) equal dot byte for byte ----
+$cc $base $fl $core "$here/src/dots.c" $extra -lm -o "$out/dots"
+if "$out/dots" > "$out/dots.txt" 2>&1; then note PASS "dots ($be): $(awk '{print $3}' "$out/dots.txt") pairs equal the reference dot"
+else cat "$out/dots.txt"; note FAIL "dots ($be) differ from the reference dot"; fi
 
 # ---- 1c. pictures (decode, size, resize) and, when VISION names the stock projector file, the vision tower ----
 vis_px=""; vis_sha=""; vis_rows=""

@@ -213,6 +213,12 @@ static float dot(const float *a, const float *b, int n) {
     return df_tree32(p);
 }
 
+/* L-4 for many pairs, the definition: Y[t][r] = dot(row r of W, vector t of X). */
+static void dots(const float *W, int ldw, int rows, const float *X, int ldx, int nv, int n, float *Y, int ldy) {
+    for (int t = 0; t < nv; t++)
+        for (int r = 0; r < rows; r++) Y[(size_t)t * ldy + r] = dot(W + (size_t)r * ldw, X + (size_t)t * ldx, n);
+}
+
 static void quant_float(const uint8_t *w, int bytes, void (*dec)(const uint8_t *, float *),
                         int n_in, int n_out, const float *x, float *y) {
     int nb = n_in / DF_QK;
@@ -280,4 +286,4 @@ static void softmax(const float *x, int n, float *y) {
 
 const df_kernels df_ref = {"ref", act_quant, iq4xs_exact, q4k_exact, iq4xs_float, q4k_float,
                            bf16_matvec, f32_matvec, sum, sumsq, rmsnorm, expv, softmax, df_topk, matvec, dot,
-    df_act32_quant, df_int_matvec};
+    df_act32_quant, df_int_matvec, dots};

@@ -56,6 +56,9 @@ rows: LN_post(x) of 4 consecutive patches side by side (4608) -> Wmm0 + b -> gel
 
 - Products: every matrix row is the L-4 dot of the kernel table (`bf16_matvec`, `f32_matvec`), the float form
   of L-5 for BF16 and F32. Attention scores, the weighted sum of values and the patch kernels are L-4 dots too.
+  The kernel set's `dots` runs many pairs at once (rows decoded once, blocks of rows by vectors, one group of
+  stripes at a time; short products with rows side by side in the lanes) and gives the bytes of `dot` on
+  every pair: check.sh step 1c compares them on every length class.
 - `softmax`, `exp`, `sigmoid`: the L-6 functions already pinned. `sin`, `cos`: correctly rounded (`df_sincos`).
 - RoPE step: the constant `0x1.32ef9ap-1f`, the correctly rounded `1e4^(-1/18)`; angles are the binary32
   product chain from the position. Rotation as the trunk's: four products, two sums, no fma.

@@ -596,7 +596,7 @@ static void mtl_matvec_any(int type, const void *w, int n_in, int n_out, const f
 const df_kernels df_metal = {
     "metal", mtl_act_quant, mtl_iq4xs_exact, mtl_q4k_exact, mtl_iq4xs_float, mtl_q4k_float,
     mtl_bf16_matvec, mtl_f32_matvec, mtl_sum, mtl_sumsq, mtl_rmsnorm, mtl_expv, mtl_softmax,
-    df_topk, mtl_matvec_any, mtl_dot_host, df_act32_quant, df_int_matvec
+    df_topk, mtl_matvec_any, mtl_dot_host, df_act32_quant, df_int_matvec, NULL
 };
 #endif /* !DF_INFERENCE */
 

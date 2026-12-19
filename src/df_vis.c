@@ -198,10 +198,18 @@ void df_vis_resize(const uint8_t *src, int w, int h, uint8_t *dst, int W, int H)
 
 /* ---- the encoder ---- */
 
+/* Y[t * ldy + r] = the L-4 dot of row r of W and vector t of X, for every pair (the kernel set's dots). */
+static void pairs(const df_kernels *K, const float *W, int ldw, int rows, const float *X, int ldx, int nv, int n, float *Y, int ldy) {
+    if (K->dots) { K->dots(W, ldw, rows, X, ldx, nv, n, Y, ldy); return; }
+    for (int t = 0; t < nv; t++)
+        for (int r = 0; r < rows; r++) Y[(size_t)t * ldy + r] = K->dot(W + (size_t)r * ldw, X + (size_t)t * ldx, n);
+}
+
 /* Y[t][r] = row r of w . X[t] for n vectors: each row decoded once to binary32, then the L-4 dot of the
  * kernel set with every vector, so the bytes are those of the kernel set's matvec on each vector alone.
  * Rows go to the threads in tiles of 32. */
 #define VIS_TILE 32
+#define VIS_Q 32
 static int mm(const df_kernels *K, int threads, df_vis_w w, int n_in, int n_out, const float *X, int n, float *Y) {
     const int tiles = (n_out + VIS_TILE - 1) / VIS_TILE;
     const size_t rb = df_row_bytes(w.type, n_in);
@@ -215,8 +223,7 @@ static int mm(const df_kernels *K, int threads, df_vis_w w, int n_in, int n_out,
         float *wt = malloc((size_t)rn * n_in * sizeof *wt);
         if (!wt) { bad = 1; continue; }
         for (int r = 0; r < rn; r++) df_row_decode(w.type, (const uint8_t *)w.p + (size_t)(r0 + r) * rb, n_in, wt + (size_t)r * n_in);
-        for (int t = 0; t < n; t++)
-            for (int r = 0; r < rn; r++) Y[(size_t)t * n_out + r0 + r] = K->dot(wt + (size_t)r * n_in, X + (size_t)t * n_in, n_in);
+        pairs(K, wt, n_in, rn, X, n_in, n, n_in, Y + r0, n_out);
         free(wt);
     }
     return bad;
@@ -319,18 +326,22 @@ int df_vis_encode(const df_vis *v, const df_kernels *K, int threads, const uint8
                 for (int d = 0; d < D; d++) vt[((size_t)h * D + d) * n + i] = r[2 * E + h * D + d];
             }
         }
+        /* each head and block of VIS_Q queries: scores, softmax, the weighted sum of values */
+        const int nq = (n + VIS_Q - 1) / VIS_Q;
 #ifdef _OPENMP
-        #pragma omp parallel for schedule(dynamic, 4) num_threads(threads) if (threads > 1) reduction(|:bad)
+        #pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1) reduction(|:bad)
 #endif
-        for (int i = 0; i < n; i++) {
-            float *s = malloc((size_t)n * sizeof *s);
+        for (int hq = 0; hq < NH * nq; hq++) {
+            const int h = hq / nq, i0 = hq % nq * VIS_Q, qn = n - i0 < VIS_Q ? n - i0 : VIS_Q;
+            float *s = malloc((size_t)qn * n * sizeof *s);
             if (!s) { bad = 1; continue; }
-            const float *q = u + (size_t)i * 3 * E;
-            for (int h = 0; h < NH; h++) {
-                for (int j = 0; j < n; j++) s[j] = K->dot(q + h * D, u + (size_t)j * 3 * E + E + h * D, D) * scale;
-                K->softmax(s, n, s);
-                for (int d = 0; d < D; d++) a[(size_t)i * E + h * D + d] = K->dot(s, vt + ((size_t)h * D + d) * n, n);
+            pairs(K, u + E + h * D, 3 * E, n, u + (size_t)i0 * 3 * E + h * D, 3 * E, qn, D, s, n);
+            for (int i = 0; i < qn; i++) {
+                float *si = s + (size_t)i * n;
+                for (int j = 0; j < n; j++) si[j] = si[j] * scale;
+                K->softmax(si, n, si);
             }
+            pairs(K, vt + (size_t)h * D * n, n, D, s, n, qn, n, a + (size_t)i0 * E + h * D, E);
             free(s);
         }
         if (bad || (bad = mm(K, threads, B->o, E, E, a, n, t))) break;

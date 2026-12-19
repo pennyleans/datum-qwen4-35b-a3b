@@ -421,5 +421,5 @@ static void matvec_any(int type, const void *w, int n_in, int n_out, const float
 
 const df_kernels df_cuda = {"cuda", act_quant, iq4xs_exact, q4k_exact, iq4xs_float, q4k_float,
                             bf16_matvec, f32_matvec, sum, sumsq, rmsnorm, expv, softmax, df_topk, matvec_any, dot_host,
-    df_act32_quant, df_int_matvec};
+    df_act32_quant, df_int_matvec, NULL};
 #endif
