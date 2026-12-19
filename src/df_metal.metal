@@ -3071,6 +3071,58 @@ kernel void name(constant u64 &jobs [[buffer(0)]], constant int &njobs [[buffer(
 DEF_K_MVC(k_mvc2, 2)
 DEF_K_MVC(k_mvc4, 4)
 
+/* Picked experts in a pass of at most 4 positions: a simdgroup per (group, row) reads the expert's row
+   once for the group's pairs (at most one a slot, so at most 4), in place of a 32x32 tile holding 1 to 4
+   columns. Folds as mv_row, so each value equals ffx_t_body's and ffd_t_body's. DOWN 0: gate and up
+   (g[pick][r] = silu(gate) * up); DOWN 1: down (dn[pick][r], x from the pick's job). */
+template<int DOWN>
+static inline void ffc_body(device const df_job *jobs, device const df_dev *g, device const int *perm, device const int *grp,
+                            int gmax, u64 slab, int t) {
+    const int U = g->n_used, R = DOWN ? g->E : g->F, w = t >> 5, s = t & 31, gi = w / R, r = w - gi * R;
+    if (gi >= gmax) return;
+    const int ncol = grp[3 * gi + 2];
+    if (!ncol) return;
+    device const int *pr = perm + grp[3 * gi + 1];
+    device const df_job *b = jobs;
+    const int ty = b->type, nt = b->n_in / 32, jl = s & 7;
+    const u64 row = (u64)grp[3 * gi] * (u64)b->pick_rows + (u64)r;
+    device const u8 *wa = CU8(b->w) + row * (u64)b->rb, *va = DOWN ? wa : CU8(b->w2) + row * (u64)b->rb;
+    u64 xp[4];
+    float acc[2][4];
+    UNROLL_ALL for (int c = 0; c < 4; c++) {
+        acc[0][c] = acc[1][c] = 0.0f; xp[c] = 0;
+        if (c < ncol) { const int p = pr[c]; xp[c] = (DOWN ? jobs[p % U].xq : b->xq) + (u64)(p / U) * slab; }
+    }
+    for (int k = s; k < nt; k += 32) {
+        run_t Q, Q2;
+        run_load(ty, wa, (int)b->pl, k, jl, &Q);
+        if (!DOWN) run_load(ty, va, (int)b->pl, k, jl, &Q2);
+        UNROLL_ALL for (int c = 0; c < 4; c++) if (c < ncol) {
+            const xs_t X = x_load(ty, CU8(xp[c]), b->n_in, k);
+            acc[0][c] = x_term(ty, &Q, X, acc[0][c]);
+            if (!DOWN) acc[1][c] = x_term(ty, &Q2, X, acc[1][c]);
+        }
+    }
+    UNROLL_ALL for (int c = 0; c < 4; c++) if (c < ncol) {
+        float v = wsum(acc[0][c], s);
+        if (!DOWN) { const float u = wsum(acc[1][c], s); v = silu1(v) * u; }
+        if (s == 0) {
+            const int p = pr[c];
+            if (DOWN) AT_I(device float *, g->dn, p / U)[(u64)(p % U) * (u64)R + (u64)r] = v;
+            else AT_I(device float *, g->g, p / U)[(u64)(p % U) * (u64)R + (u64)r] = v;
+        }
+    }
+}
+#define DEF_K_FFC(name, DOWN) \
+kernel void name(constant u64 &jobs [[buffer(0)]], constant u64 &g [[buffer(1)]], constant u64 &perm [[buffer(2)]], \
+                 constant u64 &grp [[buffer(3)]], constant int &gmax [[buffer(4)]], constant u64 &slab [[buffer(5)]], \
+                 uint gid [[thread_position_in_grid]]) { \
+    ffc_body<DOWN>(reinterpret_cast<device const df_job *>(jobs), reinterpret_cast<device const df_dev *>(g), CI(perm), CI(grp), \
+                   gmax, slab, (int)gid); \
+}
+DEF_K_FFC(k_ffx_c, 0)
+DEF_K_FFC(k_ffd_c, 1)
+
 /* A pass's hyper-connection mix after the tiled up product: pr[st E + i] holds aux * sigmoid(row . lo)
    (mv_put's DF_POST_GATE, the tv of up_mix_body); a thread per (slot, i) sums the streams in order. */
 kernel void k_up_mix_t(constant u64 &g_p [[buffer(0)]], constant int &nslot [[buffer(1)]], constant u64 &slab [[buffer(2)]],

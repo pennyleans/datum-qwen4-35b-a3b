@@ -707,7 +707,7 @@ struct df_card {
          k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64;
     cu_ptr xr; /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
     void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b, *f_mv_split, *f_mv2[5], *f_ffn_out2[2], *f_out_res2;
-    void *f_mvc[2];   /* passes of 2 and of 3 or 4 positions (MTP verify) */
+    void *f_mvc[2], *f_ffx_c, *f_ffd_c;   /* passes of 2 and of 3 or 4 positions (MTP verify): dense rows, picked experts */
     void *f_mvt[4], *f_ffx_t, *f_ffd_t, *f_ffn_cnt_t, *f_ffn_grp_t, *f_ffn_mix_t, *f_up_mix_t, *f_res_t;   /* v0.3.2 tiled pass products */
     cu_ptr cnt, perm, grp, pr; int tile;   /* pr: [hcd] a pass's tiled up or output product, a slot buffer (0 with one slot) */
     /* The recurrent state of every layer (GDN st and cs, the n-gram history ph) in one region, so a
@@ -1281,6 +1281,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             int ok = 1;
             for (int i = 0; i < 4; i++) { c->f_mvt[i] = kget(c, mvt[i], &BXW, 0).f; ok &= fits(c->f_mvt[i], 128); }
             c->f_mvc[0] = kget(c, "k_mvc2", &BXW, 0).f; c->f_mvc[1] = kget(c, "k_mvc4", &BXW, 0).f;
+            c->f_ffx_c = kget(c, "k_ffx_c", &BXW, 0).f; c->f_ffd_c = kget(c, "k_ffd_c", &BXW, 0).f;
             c->f_ffx_t = kget(c, "k_ffx_t2", &BXW, 0).f; c->f_ffd_t = kget(c, "k_ffd_t1", &BXW, 0).f;
             ok &= fits(c->f_ffx_t, 128) && fits(c->f_ffd_t, 128);
             c->f_ffn_cnt_t = kget(c, "k_ffn_cnt_t", &BXW, 0).f; c->f_ffn_grp_t = kget(c, "k_ffn_grp_t", &BXW, 0).f;
@@ -1435,15 +1436,21 @@ static void codes(df_card *c, stage_t s) {
     kick(c, c->k_act32, (size_t)s.qw * 32, a, 2);
 }
 
+/* DF_MVC (default 3): bit 1 dense products of passes of at most 4 positions by k_mvc2/k_mvc4, bit 2 their
+   picked experts by k_ffx_c/k_ffd_c; 0 = tiles for small passes too. */
+static int mvc_on(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("DF_MVC"); v = e && *e ? atoi(e) : 3; }
+    return v;
+}
+
 /* A pass: the stage's coded jobs through the tile kernel (64 rows for k_mvt2 and k_mvt4, else 32, by 32 slots a threadgroup), its
    binary32 rows through k_mvf_b over every job's tiles (it leaves the coded ones). */
 static void mv_tiled(df_card *c, stage_t s, cu_ptr jobs, cu_ptr pp) {
     int nct = (c->nb + 31) / 32, k = s.jm <= 1 ? 0 : s.jm == 2 ? 1 : s.jm == 4 ? 2 : 3;
     void *a[] = {&jobs, &s.n, &pp, &c->nb, &c->slab};
     DIAG(c->tag = s.tag);
-    static int opt_mvc = -1;
-    if (opt_mvc < 0) { const char *e = getenv("DF_MVC"); opt_mvc = e && *e ? atoi(e) : 1; }   /* 0: tiles for small passes too */
-    if (c->nb <= 4 && opt_mvc) fire(c, c->f_mvc[c->nb > 2], (size_t)s.rows * 32, 64, a);
+    if (c->nb <= 4 && (mvc_on() & 1)) fire(c, c->f_mvc[c->nb > 2], (size_t)s.rows * 32, 64, a);
     else fire(c, c->f_mvt[k], (size_t)(k == 1 || k == 2 ? s.rtiles2 : s.rtiles) * (size_t)nct * 128, 128, a);
     if (s.riders) { void *f[] = {&jobs, &s.n, &pp}; kick_f(c, s.atiles, f); }
 }
@@ -1692,11 +1699,15 @@ static void ffn(df_card *c, clayer *L, int il) {
         if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), g->E);
         codes(c, L->ffn_exp);
         DIAG(c->tag = L->ffn_exp.tag);
-        fire(c, c->f_ffx_t, (size_t)gmax * (size_t)((g->F + 31) / 32) * 128, 128, x);
+        const int small = c->nb <= 4 && (mvc_on() & 2), gs = c->nb * g->n_used;   /* small: at most gs groups, a pair each at worst */
+        void *xs[] = {&xj, &G, &c->perm, &c->grp, (void *)&gs, &c->slab}, *ds[] = {&jobs, &G, &c->perm, &c->grp, (void *)&gs, &c->slab};
+        if (small) fire(c, c->f_ffx_c, (size_t)gs * (size_t)g->F * 32, 64, xs);
+        else fire(c, c->f_ffx_t, (size_t)gmax * (size_t)((g->F + 31) / 32) * 128, 128, x);
         if (L->rot_mid) fwht(c, at(c, g->g), at(c, g->g), g->n_used * g->F);
         codes(c, L->ffn_down);
         DIAG(c->tag = L->ffn_down.tag);
-        fire(c, c->f_ffd_t, (size_t)gmax * (size_t)((g->E + 31) / 32) * 128, 128, d);
+        if (small) fire(c, c->f_ffd_c, (size_t)gs * (size_t)g->E * 32, 64, ds);
+        else fire(c, c->f_ffd_t, (size_t)gmax * (size_t)((g->E + 31) / 32) * 128, 128, d);
         mv_only(c, L->ffn_shd, 0);
         DIAG(c->tag = "ffn_mix");
         fire(c, c->f_ffn_mix_t, (size_t)c->nb * (size_t)g->E, BXW, mx);
