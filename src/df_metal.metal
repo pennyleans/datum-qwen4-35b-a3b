@@ -1331,6 +1331,25 @@ kernel void name##_b(constant u64 &g [[buffer(0)]], constant u64 &b [[buffer(1)]
 DEF_K_OUT_RES(k_out_res, -1)
 DEF_K_OUT_RES(k_out_res_q8, 8)
 
+/* A step's output product into the residual, two rows a simdgroup (lane_rows; each row as out_res_body). */
+static inline void out_res_body2(int t, device const df_dev *g, device const df_job *b, int T) {
+    const int i = 2 * (t >> 5), s = t & 31, ty = TYPE_OF(b, T);
+    if (i >= g->E) return;
+    if (i + 1 >= g->E || b->pick || !CODED(ty) || ty == 23) {
+        out_res_body(32 * i + s, g, b, T);
+        out_res_body(32 * (i + 1) + s, g, b, T);
+        return;
+    }
+    float acc[4];
+    device const u8 *r = CU8(b->w) + (u64)i * (u64)b->rb;
+    lane_rows<2, false>(ty, r, r, (u64)b->rb, (int)b->pl, CU8(b->xq), b->n_in, s, acc);
+    const float v0 = wsum(acc[0], s), v1 = wsum(acc[1], s);
+    if (s == 0) { res_add(g, i, v0); res_add(g, i + 1, v1); }
+}
+kernel void k_out_res2_q8(constant u64 &g [[buffer(0)]], constant u64 &b [[buffer(1)]], uint gid [[thread_position_in_grid]]) {
+    out_res_body2((int)gid, reinterpret_cast<device const df_dev *>(g), reinterpret_cast<device const df_job *>(b), 8);
+}
+
 static inline void finite_body(int i, device const df_dev *g) {
     if (i >= g->hc * g->E) return;
     float v = CF(g->res)[i];

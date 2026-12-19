@@ -587,8 +587,8 @@ static int opt_fuse;
 static int opt_last;
 static int opt_slots = 1;
 static int opt_tensor = 0;
-static int opt_dec = -1;    /* v0.3.2 step kernels, DF_DEC bits (default 7): 1 k_mv_q8_split, 2 k_mv_gt1/gt2, 4 two rows a simdgroup (k_mv2_*) on stages of 2048 rows or more,
-                               8 k_ffn_out2 (two rows a simdgroup) */
+static int opt_dec = -1;    /* v0.3.2 step kernels, DF_DEC bits (default 31): 1 k_mv_q8_split, 2 k_mv_gt1/gt2, 4 two rows a simdgroup (k_mv2_*) on stages of 2048 rows or more,
+                               8 k_ffn_out2, 16 k_out_res2_q8 (two rows a simdgroup) */
 static int opt_tile = -1;   /* v0.3.2 tiled pass products, DF_TILE bits (default 15): 1 dense stages, 2 experts, 4 hyper-connection up, 8 attention output */
 
 static id<MTLLibrary> fwd_mod;
@@ -681,7 +681,7 @@ struct df_card {
          k_ffn_out, k_ffn_out_qk8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
          k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64;
     cu_ptr xr; /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
-    void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b, *f_mv_split, *f_mv2[5], *f_ffn_out2[2];
+    void *f_gdn_hist_b, *f_ple_hist_b, *f_mvf_b, *f_in_b, *f_mv_split, *f_mv2[5], *f_ffn_out2[2], *f_out_res2;
     void *f_mvt[4], *f_ffx_t, *f_ffd_t, *f_ffn_cnt_t, *f_ffn_grp_t, *f_ffn_mix_t, *f_up_mix_t, *f_res_t;   /* v0.3.2 tiled pass products */
     cu_ptr cnt, perm, grp, pr; int tile;   /* pr: [hcd] a pass's tiled up or output product, a slot buffer (0 with one slot) */
     /* The recurrent state of every layer (GDN st and cs, the n-gram history ph) in one region, so a
@@ -1206,7 +1206,8 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         K(k_act32, BXW);
         K(k_mv, BXF); K(k_mv_q8, BXF); K(k_mv_qk, BXF); K(k_mv_q6, BXW); K(k_mv_iq4, BXF);
         K(k_mv_deep, BXD); K(k_mv_q8_deep, BXD); K(k_mv_gt1, BXF); K(k_mv_gt2, BXF);
-        if (opt_dec < 0) { const char *e = getenv("DF_DEC"); opt_dec = e && *e ? atoi(e) & 15 : 15; }
+        if (opt_dec < 0) { const char *e = getenv("DF_DEC"); opt_dec = e && *e ? atoi(e) & 31 : 31; }
+        c->f_out_res2 = kget(c, "k_out_res2_q8", &BXF, 0).f;
         c->f_ffn_out2[0] = kget(c, "k_ffn_out2", &BXF, 0).f; c->f_ffn_out2[1] = kget(c, "k_ffn_out2_qk8", &BXF, 0).f;
         {
             static const char *const mv2[5] = {"k_mv2_q8", "k_mv2_qk", "k_mv2_q6", "k_mv2_gt1", "k_mv2_gt2"};
@@ -1483,7 +1484,8 @@ static void out_res(df_card *c, stage_t s) {
         return;
     }
     DIAG(c->tag = s.tag);
-    kick(c, s.fam == 8 ? c->k_out_res_q8 : c->k_out_res, (size_t)s.rows * 32, a, 2);
+    if (!c->nb && s.fam == 8 && (opt_dec & 16)) fire(c, c->f_out_res2, (size_t)(s.rows + 1) / 2 * 32, BXF, a);
+    else kick(c, s.fam == 8 ? c->k_out_res_q8 : c->k_out_res, (size_t)s.rows * 32, a, 2);
 }
 
 static void hc_mix(df_card *c, stage_t down, stage_t up) {
