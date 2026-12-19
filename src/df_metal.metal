@@ -2693,106 +2693,6 @@ static inline thread float2 &tt_el(thread simdgroup_float8x8 &m) { return reinte
 static inline thread half2 &tt_elh(thread simdgroup_half8x8 &m) { return reinterpret_cast<thread half2 &>(m.thread_elements()); }
 static inline half tt_hbyte(threadgroup const uchar4 *v, int e) { return (half)(i8)v[e >> 2][e & 3]; }
 
-/* Chain round idx (0 .. 31, the order of L-4's tree: inner fastest) -> chain. */
-static inline int tt_ch(int i) { return ((i >> 4) & 1) + 2 * ((i >> 3) & 1) + 4 * ((i >> 2) & 1) + 8 * ((i >> 1) & 1) + 16 * (i & 1); }
-/* One round's staging: the J runs of chain ch of every row and every column. */
-template<int JM, int NM>
-static inline void tt_stage(threadgroup tt_share<JM, NM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
-                            int ty, int n, int pl, int nt, int kmin, int ch, int J, int t) {
-    /* one loop over the row runs, then the column runs: the threads split the whole round (a pass of
-       one stripe would leave half of them idle if rows and columns went one after the other) */
-    for (int u0 = t; u0 < (NM * TT_ROWS + TT_COLS) * J; u0 += TT_THREADS) if (u0 < NM * TT_ROWS * J) {
-        const int u = u0;
-        const int rr = (u & (TT_ROWS - 1)) + TT_ROWS * ((u >> 5) % NM), jj = (u >> 5) / NM, k = ch + 32 * jj;
-        const u64 wp = wrow[rr];
-        run_t R;
-        if (wp) run_load(ty, CU8(wp), pl, k, k & 7, &R);
-        else { UNROLL_ALL for (int c = 0; c < 4; c++) { R.A[c] = 0u; R.B[c] = 0u; } R.sa = R.sb = R.mn = 0; R.dw = R.dmin = 0.0f; }
-        threadgroup uchar4 *d = sh.w[rr] + 8 * jj;
-        UNROLL_ALL for (int c = 0; c < 4; c++) { d[c] = as_type<uchar4>(R.A[c]); d[4 + c] = as_type<uchar4>(R.B[c]); }
-        tt_row h; h.sa = R.sa; h.sb = R.sb; h.mn = R.mn; h.dw = R.dw; h.dmin = R.dmin;
-        sh.rs[jj][rr] = h;
-    } else {
-        const int u = u0 - NM * TT_ROWS * J;
-        const int cc = u & (TT_COLS - 1), jj = u >> 5, k = ch + 32 * jj;
-        const u64 xp = xcol[cc];
-        tt_col h; h.fx = 0.0f; h.xs = 0;
-        uint4 a = uint4(0u), b = uint4(0u);
-        if (xp) {
-            device const uint4 *qv = reinterpret_cast<device const uint4 *>(CU8(xp) + 32 * k);
-            a = qv[0]; b = qv[1];
-            h.fx = CF(xp + (u64)n)[k];
-            if (kmin) h.xs = CI(xp + (u64)n + 4 * (u64)nt)[k];
-        }
-        if (TT_HX(JM)) {
-            threadgroup half4 *d = reinterpret_cast<threadgroup half4 *>(&sh.xh[cc][32 * jj]);
-            const uint wv[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
-            UNROLL_ALL for (int c = 0; c < 8; c++) d[c] = half4(as_type<char4>(wv[c]));
-        } else {
-            threadgroup uchar4 *d = sh.x[cc] + 8 * jj;
-            d[0] = as_type<uchar4>(a.x); d[1] = as_type<uchar4>(a.y); d[2] = as_type<uchar4>(a.z); d[3] = as_type<uchar4>(a.w);
-            d[4] = as_type<uchar4>(b.x); d[5] = as_type<uchar4>(b.y); d[6] = as_type<uchar4>(b.z); d[7] = as_type<uchar4>(b.w);
-        }
-        sh.cs[jj][cc] = h;
-    }
-}
-/* One round's products: p[8 m + 2 cf + i] gets the round's terms in increasing stripe order. */
-template<int JM, bool SPLIT, int NM>
-static inline void tt_mma(threadgroup tt_share<JM, NM> &sh, int J, int ncf, int r, tt_place q, int kmin, thread float *p) {
-    for (int jj = 0; jj < J; jj++) {
-        simdgroup_float8x8 da[NM][4], db[NM][SPLIT ? 4 : 1];
-        UNROLL_ALL for (int m = 0; m < NM; m++) {
-            UNROLL_ALL for (int cf = 0; cf < 4; cf++) da[m][cf] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-            if (SPLIT) UNROLL_ALL for (int cf = 0; cf < 4; cf++) db[m][cf] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-        }
-        if (TT_HX(JM)) UNROLL_ALL for (int kk = 0; kk < 4; kk++) {
-            simdgroup_half8x8 A[NM];
-            UNROLL_ALL for (int m = 0; m < NM; m++) {
-                threadgroup const uchar4 *wr = sh.w[TT_ROWS * m + r + q.fm] + 8 * jj;
-                tt_elh(A[m]) = half2(tt_hbyte(wr, 8 * kk + q.fn), tt_hbyte(wr, 8 * kk + q.fn + 1));
-            }
-            UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
-                simdgroup_half8x8 B;   /* B[k][c] = code k of column 8 cf + c */
-                simdgroup_load(B, &sh.xh[8 * cf][32 * jj + 8 * kk], TT_XS(JM), ulong2(0, 0), true);
-                UNROLL_ALL for (int m = 0; m < NM; m++) {
-                    if (!SPLIT || kk < 2) simdgroup_multiply_accumulate(da[m][cf], A[m], B, da[m][cf]);
-                    else simdgroup_multiply_accumulate(db[m][SPLIT ? cf : 0], A[m], B, db[m][SPLIT ? cf : 0]);
-                }
-            }
-        }
-        else UNROLL_ALL for (int kk = 0; kk < 4; kk++) {
-            simdgroup_float8x8 A[NM];
-            UNROLL_ALL for (int m = 0; m < NM; m++) {
-                threadgroup const uchar4 *wr = sh.w[TT_ROWS * m + r + q.fm] + 8 * jj;
-                tt_el(A[m])[0] = tt_byte(wr, 8 * kk + q.fn);
-                tt_el(A[m])[1] = tt_byte(wr, 8 * kk + q.fn + 1);
-            }
-            UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
-                simdgroup_float8x8 B;
-                tt_el(B)[0] = tt_byte(sh.x[8 * cf + q.fn] + 8 * jj, 8 * kk + q.fm);
-                tt_el(B)[1] = tt_byte(sh.x[8 * cf + q.fn + 1] + 8 * jj, 8 * kk + q.fm);
-                UNROLL_ALL for (int m = 0; m < NM; m++) {
-                    if (!SPLIT || kk < 2) simdgroup_multiply_accumulate(da[m][cf], A[m], B, da[m][cf]);
-                    else simdgroup_multiply_accumulate(db[m][SPLIT ? cf : 0], A[m], B, db[m][SPLIT ? cf : 0]);
-                }
-            }
-        }
-        UNROLL_ALL for (int m = 0; m < NM; m++) {
-            const tt_row h = sh.rs[jj][TT_ROWS * m + r + q.fm];
-            const float fa = (float)h.sa, fb = (float)h.sb;
-            UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
-                UNROLL_ALL for (int i = 0; i < 2; i++) {
-                    const tt_col cx = sh.cs[jj][8 * cf + q.fn + i];
-                    const float v = SPLIT ? (fa * tt_el(da[m][cf])[i] + fb * tt_el(db[m][SPLIT ? cf : 0])[i]) + 0.0f
-                                          : fa * tt_el(da[m][cf])[i] + 0.0f;
-                    float a = FMA(v, h.dw * cx.fx, p[8 * m + 2 * cf + i]);
-                    if (kmin) a = FMA(-(float)(h.mn * cx.xs), h.dmin * cx.fx, a);
-                    p[8 * m + 2 * cf + i] = a;
-                }
-            }
-        }
-    }
-}
 /* The tree roots of the outputs of one tile (out[8 m + 2 cf + i]: row 8 sg + fm of matrix m, column
    8 cf + fn + i). NM matrices share the columns, so each run of codes is staged and read once for all of
    them (gate and up). wrow[32 m + r]: row r of matrix m's address or 0; xcol[c]: column c's codes (n bytes, n / 32 binary32 d_x, n / 32 sums)
@@ -2800,62 +2700,132 @@ static inline void tt_mma(threadgroup tt_share<JM, NM> &sh, int J, int ncf, int 
 /* SPLIT: two accumulators a stripe (sa on its first 16 terms, sb on the last 16), Q6_K only. Every
    other coded type has sa == sb, so one accumulator d over all 32 terms gives sa * d, the same integer
    (|sa * d| < 2^24) and so the same float as sa * da + sb * db. */
-/* NB == 2: two staging buffers, so round i + 1 is staged while round i multiplies, one barrier a round. */
-template<int JM, bool SPLIT, int NM, int NB>
-static inline void tt_fold_q(threadgroup tt_share<JM, NM> *sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
+template<int JM, bool SPLIT, int NM>
+static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
                              int ty, int n, int pl, int ncf, int t, thread float *out) {
     const int nt = n >> 5, sg = t >> 5, s = t & 31, r = 8 * sg;
     const tt_place q = tt_at(s);
     const int kmin = ty == 12 || ty == 13;
     float l1[NM * 8], l2[NM * 8], l4[NM * 8], l8[NM * 8], l16[NM * 8];
-    int cur = 0;
-    if (NB == 2) {
-        int i0 = 0;
-        while (i0 < 32 && tt_ch(i0) >= nt) i0++;
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (i0 < 32) { const int c0 = tt_ch(i0); tt_stage<JM, NM>(sh[0], wrow, xcol, ty, n, pl, nt, kmin, c0, (nt - 1 - c0) / 32 + 1, t); }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    LOOP1 for (int i = 0; i < 32; i++) {
-        const int ch = tt_ch(i), J = ch < nt ? (nt - 1 - ch) / 32 + 1 : 0;
+    LOOP1 for (int i1 = 0; i1 < 2; i1++) {
+    LOOP1 for (int i2 = 0; i2 < 4; i2 += 2) {
+    LOOP1 for (int i4 = 0; i4 < 8; i4 += 4) {
+    LOOP1 for (int outer = 0; outer < 2; outer++) {
+    LOOP1 for (int inner = 0; inner < 2; inner++) {
+        const int ch = i1 + i2 + i4 + 8 * outer + 16 * inner;
+        const int J = ch < nt ? (nt - 1 - ch) / 32 + 1 : 0;
         float p[NM * 8];
         UNROLL_ALL for (int e = 0; e < NM * 8; e++) p[e] = 0.0f;
         if (J) {
-            if (NB == 2) {
-                int nx = i + 1;
-                while (nx < 32 && tt_ch(nx) >= nt) nx++;
-                if (nx < 32) { const int c2 = tt_ch(nx); tt_stage<JM, NM>(sh[cur ^ 1], wrow, xcol, ty, n, pl, nt, kmin, c2, (nt - 1 - c2) / 32 + 1, t); }
-                tt_mma<JM, SPLIT, NM>(sh[cur], J, ncf, r, q, kmin, p);
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-                cur ^= 1;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            /* one loop over the row runs, then the column runs: the threads split the whole round (a pass of
+               one stripe would leave half of them idle if rows and columns went one after the other) */
+            for (int u0 = t; u0 < (NM * TT_ROWS + TT_COLS) * J; u0 += TT_THREADS) if (u0 < NM * TT_ROWS * J) {
+                const int u = u0;
+                const int rr = (u & (TT_ROWS - 1)) + TT_ROWS * ((u >> 5) % NM), jj = (u >> 5) / NM, k = ch + 32 * jj;
+                const u64 wp = wrow[rr];
+                run_t R;
+                if (wp) run_load(ty, CU8(wp), pl, k, k & 7, &R);
+                else { UNROLL_ALL for (int c = 0; c < 4; c++) { R.A[c] = 0u; R.B[c] = 0u; } R.sa = R.sb = R.mn = 0; R.dw = R.dmin = 0.0f; }
+                threadgroup uchar4 *d = sh.w[rr] + 8 * jj;
+                UNROLL_ALL for (int c = 0; c < 4; c++) { d[c] = as_type<uchar4>(R.A[c]); d[4 + c] = as_type<uchar4>(R.B[c]); }
+                tt_row h; h.sa = R.sa; h.sb = R.sb; h.mn = R.mn; h.dw = R.dw; h.dmin = R.dmin;
+                sh.rs[jj][rr] = h;
             } else {
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-                tt_stage<JM, NM>(sh[0], wrow, xcol, ty, n, pl, nt, kmin, ch, J, t);
-                threadgroup_barrier(mem_flags::mem_threadgroup);
-                tt_mma<JM, SPLIT, NM>(sh[0], J, ncf, r, q, kmin, p);
+                const int u = u0 - NM * TT_ROWS * J;
+                const int cc = u & (TT_COLS - 1), jj = u >> 5, k = ch + 32 * jj;
+                const u64 xp = xcol[cc];
+                tt_col h; h.fx = 0.0f; h.xs = 0;
+                uint4 a = uint4(0u), b = uint4(0u);
+                if (xp) {
+                    device const uint4 *qv = reinterpret_cast<device const uint4 *>(CU8(xp) + 32 * k);
+                    a = qv[0]; b = qv[1];
+                    h.fx = CF(xp + (u64)n)[k];
+                    if (kmin) h.xs = CI(xp + (u64)n + 4 * (u64)nt)[k];
+                }
+                if (TT_HX(JM)) {
+                    threadgroup half4 *d = reinterpret_cast<threadgroup half4 *>(&sh.xh[cc][32 * jj]);
+                    const uint wv[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
+                    UNROLL_ALL for (int c = 0; c < 8; c++) d[c] = half4(as_type<char4>(wv[c]));
+                } else {
+                    threadgroup uchar4 *d = sh.x[cc] + 8 * jj;
+                    d[0] = as_type<uchar4>(a.x); d[1] = as_type<uchar4>(a.y); d[2] = as_type<uchar4>(a.z); d[3] = as_type<uchar4>(a.w);
+                    d[4] = as_type<uchar4>(b.x); d[5] = as_type<uchar4>(b.y); d[6] = as_type<uchar4>(b.z); d[7] = as_type<uchar4>(b.w);
+                }
+                sh.cs[jj][cc] = h;
             }
-        }
-        const int inner = i & 1, outer = (i >> 1) & 1, i4 = (i >> 2) & 1, i2 = (i >> 3) & 1, i1 = (i >> 4) & 1;
-        UNROLL_ALL for (int e = 0; e < NM * 8; e++) l16[e] = inner ? l16[e] + p[e] : p[e];
-        if (inner) {
-            UNROLL_ALL for (int e = 0; e < NM * 8; e++) l8[e] = outer ? l8[e] + l16[e] : l16[e];
-            if (outer) {
-                UNROLL_ALL for (int e = 0; e < NM * 8; e++) l4[e] = i4 ? l4[e] + l8[e] : l8[e];
-                if (i4) {
-                    UNROLL_ALL for (int e = 0; e < NM * 8; e++) l2[e] = i2 ? l2[e] + l4[e] : l4[e];
-                    if (i2) UNROLL_ALL for (int e = 0; e < NM * 8; e++) l1[e] = i1 ? l1[e] + l2[e] : l2[e];
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for (int jj = 0; jj < J; jj++) {
+                simdgroup_float8x8 da[NM][4], db[NM][SPLIT ? 4 : 1];
+                UNROLL_ALL for (int m = 0; m < NM; m++) {
+                    UNROLL_ALL for (int cf = 0; cf < 4; cf++) da[m][cf] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                    if (SPLIT) UNROLL_ALL for (int cf = 0; cf < 4; cf++) db[m][cf] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+                }
+                if (TT_HX(JM)) UNROLL_ALL for (int kk = 0; kk < 4; kk++) {
+                    simdgroup_half8x8 A[NM];
+                    UNROLL_ALL for (int m = 0; m < NM; m++) {
+                        threadgroup const uchar4 *wr = sh.w[TT_ROWS * m + r + q.fm] + 8 * jj;
+                        tt_elh(A[m]) = half2(tt_hbyte(wr, 8 * kk + q.fn), tt_hbyte(wr, 8 * kk + q.fn + 1));
+                    }
+                    UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
+                        simdgroup_half8x8 B;   /* B[k][c] = code k of column 8 cf + c */
+                        simdgroup_load(B, &sh.xh[8 * cf][32 * jj + 8 * kk], TT_XS(JM), ulong2(0, 0), true);
+                        UNROLL_ALL for (int m = 0; m < NM; m++) {
+                            if (!SPLIT || kk < 2) simdgroup_multiply_accumulate(da[m][cf], A[m], B, da[m][cf]);
+                            else simdgroup_multiply_accumulate(db[m][SPLIT ? cf : 0], A[m], B, db[m][SPLIT ? cf : 0]);
+                        }
+                    }
+                }
+                else UNROLL_ALL for (int kk = 0; kk < 4; kk++) {
+                    simdgroup_float8x8 A[NM];
+                    UNROLL_ALL for (int m = 0; m < NM; m++) {
+                        threadgroup const uchar4 *wr = sh.w[TT_ROWS * m + r + q.fm] + 8 * jj;
+                        tt_el(A[m])[0] = tt_byte(wr, 8 * kk + q.fn);
+                        tt_el(A[m])[1] = tt_byte(wr, 8 * kk + q.fn + 1);
+                    }
+                    UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
+                        simdgroup_float8x8 B;
+                        tt_el(B)[0] = tt_byte(sh.x[8 * cf + q.fn] + 8 * jj, 8 * kk + q.fm);
+                        tt_el(B)[1] = tt_byte(sh.x[8 * cf + q.fn + 1] + 8 * jj, 8 * kk + q.fm);
+                        UNROLL_ALL for (int m = 0; m < NM; m++) {
+                            if (!SPLIT || kk < 2) simdgroup_multiply_accumulate(da[m][cf], A[m], B, da[m][cf]);
+                            else simdgroup_multiply_accumulate(db[m][SPLIT ? cf : 0], A[m], B, db[m][SPLIT ? cf : 0]);
+                        }
+                    }
+                }
+                UNROLL_ALL for (int m = 0; m < NM; m++) {
+                    const tt_row h = sh.rs[jj][TT_ROWS * m + r + q.fm];
+                    const float fa = (float)h.sa, fb = (float)h.sb;
+                    UNROLL_ALL for (int cf = 0; cf < 4; cf++) if (cf < ncf) {
+                        UNROLL_ALL for (int i = 0; i < 2; i++) {
+                            const tt_col cx = sh.cs[jj][8 * cf + q.fn + i];
+                            const float v = SPLIT ? (fa * tt_el(da[m][cf])[i] + fb * tt_el(db[m][SPLIT ? cf : 0])[i]) + 0.0f
+                                                  : fa * tt_el(da[m][cf])[i] + 0.0f;
+                            float a = FMA(v, h.dw * cx.fx, p[8 * m + 2 * cf + i]);
+                            if (kmin) a = FMA(-(float)(h.mn * cx.xs), h.dmin * cx.fx, a);
+                            p[8 * m + 2 * cf + i] = a;
+                        }
+                    }
                 }
             }
         }
+        UNROLL_ALL for (int e = 0; e < NM * 8; e++) l16[e] = inner ? l16[e] + p[e] : p[e];
+    }
+        UNROLL_ALL for (int e = 0; e < NM * 8; e++) l8[e] = outer ? l8[e] + l16[e] : l16[e];
+    }
+        UNROLL_ALL for (int e = 0; e < NM * 8; e++) l4[e] = i4 ? l4[e] + l8[e] : l8[e];
+    }
+        UNROLL_ALL for (int e = 0; e < NM * 8; e++) l2[e] = i2 ? l2[e] + l4[e] : l4[e];
+    }
+        UNROLL_ALL for (int e = 0; e < NM * 8; e++) l1[e] = i1 ? l1[e] + l2[e] : l2[e];
     }
     UNROLL_ALL for (int e = 0; e < NM * 8; e++) out[e] = l1[e];
 }
-#define TT_NB(JM) ((JM) <= 2 ? 2 : 1)
 template<int JM, int NM>
-static inline void tt_fold(threadgroup tt_share<JM, NM> *sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
+static inline void tt_fold(threadgroup tt_share<JM, NM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
                            int ty, int n, int pl, int ncf, int t, thread float *out) {
-    if (ty == 14) tt_fold_q<JM, true, NM, TT_NB(JM)>(sh, wrow, xcol, ty, n, pl, ncf, t, out);
-    else tt_fold_q<JM, false, NM, TT_NB(JM)>(sh, wrow, xcol, ty, n, pl, ncf, t, out);
+    if (ty == 14) tt_fold_q<JM, true, NM>(sh, wrow, xcol, ty, n, pl, ncf, t, out);
+    else tt_fold_q<JM, false, NM>(sh, wrow, xcol, ty, n, pl, ncf, t, out);
 }
 
 /* The groups of a pass's (position, pick) pairs by expert, as k_ffn_cnt_m and k_ffn_grp_m in
@@ -2906,7 +2876,7 @@ kernel void k_ffn_grp_t(constant u64 &g_p [[buffer(0)]], constant u64 &cnt_p [[b
    staged once). jobs: the ffn_exp stage's table in slot 0 (job a = pick a, all of one x). */
 template<int JM>
 static inline void ffx_t_body(device const df_job *jobs, device const df_dev *g, device const int *perm, device const int *grp,
-                              int gmax, u64 slab, int tg, int t, threadgroup tt_share<JM, 2> *sh, threadgroup u64 *wrow, threadgroup u64 *xcol) {
+                              int gmax, u64 slab, int tg, int t, threadgroup tt_share<JM, 2> &sh, threadgroup u64 *wrow, threadgroup u64 *xcol) {
     const int U = g->n_used, F = g->F, nrt = (F + TT_ROWS - 1) / TT_ROWS, gi = tg / nrt, rt = tg - gi * nrt;
     if (gi >= gmax) return;
     const int ncol = grp[3 * gi + 2];
@@ -2937,7 +2907,7 @@ static inline void ffx_t_body(device const df_job *jobs, device const df_dev *g,
    the pair's input h = g[pick] (its codes in the pick's job). jobs: the ffn_down stage's table in slot 0. */
 template<int JM>
 static inline void ffd_t_body(device const df_job *jobs, device const df_dev *g, device const int *perm, device const int *grp,
-                              int gmax, u64 slab, int tg, int t, threadgroup tt_share<JM> *sh, threadgroup u64 *wrow, threadgroup u64 *xcol) {
+                              int gmax, u64 slab, int tg, int t, threadgroup tt_share<JM> &sh, threadgroup u64 *wrow, threadgroup u64 *xcol) {
     const int U = g->n_used, E = g->E, nrt = (E + TT_ROWS - 1) / TT_ROWS, gi = tg / nrt, rt = tg - gi * nrt;
     if (gi >= gmax) return;
     const int ncol = grp[3 * gi + 2];
@@ -2972,7 +2942,7 @@ static inline void ffd_t_body(device const df_job *jobs, device const df_dev *g,
 kernel void name(constant u64 &jobs [[buffer(0)]], constant u64 &g [[buffer(1)]], constant u64 &perm [[buffer(2)]], \
                  constant u64 &grp [[buffer(3)]], constant int &gmax [[buffer(4)]], constant u64 &slab [[buffer(5)]], \
                  uint tg [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]]) { \
-    threadgroup tt_share<JM, NM> sh[TT_NB(JM)]; threadgroup u64 wrow[NM * TT_ROWS], xcol[TT_COLS]; \
+    threadgroup tt_share<JM, NM> sh; threadgroup u64 wrow[NM * TT_ROWS], xcol[TT_COLS]; \
     body<JM>(reinterpret_cast<device const df_job *>(jobs), reinterpret_cast<device const df_dev *>(g), CI(perm), CI(grp), \
              gmax, slab, (int)tg, (int)t, sh, wrow, xcol); \
 }
@@ -3007,7 +2977,7 @@ kernel void k_ffn_mix_t(constant u64 &g_p [[buffer(0)]], constant int &nslot [[b
    staged once for both (k_mvt2, k_mvt4); NM == 1 (k_mvt1, k_mvt8, where 64 rows measured slower): 32 rows, a SWIGLU job's up rows in a second fold. */
 template<int JM, int NM>
 static inline void mvt_body(device const df_job *jobs, int njobs, device const int *pp, int nslot, u64 slab, int tg, int t,
-                            threadgroup tt_share<JM, NM> *sh, threadgroup u64 *wrow, threadgroup u64 *xcol) {
+                            threadgroup tt_share<JM, NM> &sh, threadgroup u64 *wrow, threadgroup u64 *xcol) {
     const int nct = (nslot + TT_COLS - 1) / TT_COLS, ct = tg % nct;
     int w = tg / nct, j = 0, sw = 0;
     while (j < njobs) {
@@ -3054,7 +3024,7 @@ static inline void mvt_body(device const df_job *jobs, int njobs, device const i
 kernel void name(constant u64 &jobs [[buffer(0)]], constant int &njobs [[buffer(1)]], constant u64 &pp [[buffer(2)]], \
                  constant int &nslot [[buffer(3)]], constant u64 &slab [[buffer(4)]], \
                  uint tg [[threadgroup_position_in_grid]], uint t [[thread_index_in_threadgroup]]) { \
-    threadgroup tt_share<JM, NM> sh[TT_NB(JM)]; threadgroup u64 wrow[NM * TT_ROWS], xcol[TT_COLS]; \
+    threadgroup tt_share<JM, NM> sh; threadgroup u64 wrow[NM * TT_ROWS], xcol[TT_COLS]; \
     mvt_body<JM, NM>(reinterpret_cast<device const df_job *>(jobs), njobs, CI(pp), nslot, slab, (int)tg, (int)t, sh, wrow, xcol); \
 }
 DEF_K_MVT(k_mvt1, 1, 1)
