@@ -123,8 +123,17 @@ static void mtl_commit_residency(void) {
 }
 
 static double g_gpu_s;     /* GPU seconds of the command buffers waited for: each one's GPUEndTime - GPUStartTime */
+/* A step's command buffer encoded ahead (df_card_step): while the GPU runs step p, the host encodes step
+   p + 1, whose kernels read the token only through the input buffer host_in fills before the commit.
+   Encoding is a function of the position and the logits request alone, so the buffer stands for exactly
+   the launches a later encode would make. Any other entry point drops it. */
+static id<MTLCommandBuffer> g_pre_cb;
+static const void *g_pre_c;
+static int g_pre_pos = -1, g_pre_lg, g_pre_encoding, opt_pre = -1;
+static void pre_drop(void) { g_pre_cb = nil; g_pre_c = NULL; g_pre_pos = -1; }
 
 static void cu_wait(void) {
+    if (g_pre_encoding && (g_enc || g_cb)) refuse("a wait inside a step encoded ahead", 0);
     if (g_enc) {
         [g_enc endEncoding];
         g_enc = nil;
@@ -1265,6 +1274,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 
 void df_card_free(df_card *c) {
     if (!c) return;
+    pre_drop();
     wait_all();
     DIAG(free(c->trace_buf));
     if (c->m) {
@@ -1824,6 +1834,26 @@ static void mtp_block(df_card *c, int i0, int back, int keep) {
     { void *f[] = {&c->G}; kick(c, c->k_finite, (size_t)hcd, f, 1); }
 }
 
+/* The launches of one step at c->pos, after host_in. */
+static void step_encode(df_card *c, int logits) {
+    const df_dev *g = &c->g;
+    layers(c);
+    if (logits) head(c);
+    if (c->m->mtp) copy(c, c->mh, g->res, (size_t)c->m->hc * (size_t)c->m->n_embd);
+    { void *a[] = {&c->G}; kick(c, c->k_finite, (size_t)c->m->hc * (size_t)c->m->n_embd, a, 1); }
+}
+/* A step may be encoded ahead: no MTP block, no host work between launches (profile, kernel times, a dry
+   run, a trace, experts staged on the host), one position, DF_PRE not 0. */
+static int pre_ok(const df_card *c) {
+    if (opt_pre < 0) { const char *e = getenv("DF_PRE"); opt_pre = !(e && *e && atoi(e) == 0); }
+    if (!opt_pre || c->mtp_on || c->nb || c->bad) return 0;
+#ifndef DF_INFERENCE
+    if (c->profile || c->kprof || c->dry || c->trace) return 0;
+#endif
+    for (int il = 0; il < c->m->n_layer + c->m->mtp; il++) if (c->L[il].spill) return 0;
+    return 1;
+}
+
 int df_card_step(df_card *c, int32_t token, float *logits) {
     @autoreleasepool {
         const df_model *m = c->m; const df_dev *g = &c->g;
@@ -1836,27 +1866,39 @@ int df_card_step(df_card *c, int32_t token, float *logits) {
             if (mtp_in(c, p - 1, &token)) return c->bad = 1;
             mtp_block(c, p - 1, 1, -1);
         }
+        const int ahead = g_pre_cb && g_pre_c == c && g_pre_pos == p && g_pre_lg == (logits != NULL) && !g_enc && !g_cb;
+        id<MTLCommandBuffer> pre = ahead ? g_pre_cb : nil;
+        pre_drop();
         if (host_in(c, p, c->host, 0)) return c->bad = 1;
         htod(g->res, c->host, 4 * ((size_t)hcd + (size_t)E + 128 + DF_ST_N));
         mark(c, P_IO);
 
-        layers(c);
-        if (logits) head(c);
-        if (m->mtp) copy(c, c->mh, g->res, (size_t)hcd);
-        { void *a[] = {&c->G}; kick(c, c->k_finite, (size_t)hcd, a, 1); }
+        if (pre) g_cb = pre;
+        else step_encode(c, logits != NULL);
 
-        /* Flush command buffer and overlap next position's RoPE tables while M4 GPU executes! */
+        /* Commit; while the GPU runs it, the next position's RoPE tables and (when allowed) its encode. */
         if (g_enc) { [g_enc endEncoding]; g_enc = nil; }
         if (g_cb) {
-            [g_cb commit];
-            if (p + 1 < c->n_ctx) rope_tables(c, p + 1);
-            [g_cb waitUntilCompleted];
-            if (g_cb.status != MTLCommandBufferStatusCompleted) {
-                const char *msg = g_cb.error ? [[g_cb.error localizedDescription] UTF8String] : "command buffer failed";
-                refuse(msg, (int)g_cb.status);
-            }
-            g_gpu_s += g_cb.GPUEndTime - g_cb.GPUStartTime;
+            id<MTLCommandBuffer> cur = g_cb;
+            [cur commit];
             g_cb = nil;
+            if (p + 1 < c->n_ctx) rope_tables(c, p + 1);
+            if (p + 1 < c->n_ctx && pre_ok(c)) {
+                c->pos = p + 1;
+                g_pre_encoding = 1;
+                step_encode(c, logits != NULL);
+                g_pre_encoding = 0;
+                c->pos = p;
+                if (g_enc) { [g_enc endEncoding]; g_enc = nil; }
+                g_pre_cb = g_cb; g_pre_c = c; g_pre_pos = p + 1; g_pre_lg = logits != NULL;
+                g_cb = nil;
+            }
+            [cur waitUntilCompleted];
+            if (cur.status != MTLCommandBufferStatusCompleted) {
+                const char *msg = cur.error ? [[cur.error localizedDescription] UTF8String] : "command buffer failed";
+                refuse(msg, (int)cur.status);
+            }
+            g_gpu_s += cur.GPUEndTime - cur.GPUStartTime;
         }
         g_need_barrier = 0;
         mark(c, P_HEAD);
@@ -1885,6 +1927,7 @@ static int pass_size(const df_model *m, int pos, int n) {
 }
 
 int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user) {
+    pre_drop();
     @autoreleasepool {
         const df_model *m = c->m; const df_dev *g = &c->g;
         int E = m->n_embd, hcd = m->hc * E, flag = 0;
@@ -1948,6 +1991,7 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
 }
 
 void df_card_reset(df_card *c) {
+    pre_drop();
     if (c->rec_n) dev_zero(c->rec, (size_t)c->rec_n);
     dev_zero(c->g.flag, 4);                 /* a refused pass's mark goes with it */
     c->pos = 0; c->bad = 0;
@@ -1977,6 +2021,7 @@ int df_card_save(df_card *c, int slot) {
     return 0;
 }
 int df_card_back(df_card *c, int slot) {
+    pre_drop();
     if (slot < 0 || slot >= c->n_ck || c->ck_pos[slot] < 0) return 1;
     ck_copy(c, slot, 0);
     dev_zero(c->g.flag, 4);
@@ -2017,6 +2062,7 @@ int df_card_stash_out(df_card *c, int slot, void *host) {
 }
 void df_card_bind(df_card *c) { (void)c; }
 int df_card_stash_in(df_card *c, const void *host, const int32_t *ids, int from, int pos) {
+    pre_drop();
     const uint8_t *h = (const uint8_t *)host;
     if (pos < 1 || pos > c->n_ctx || from < 0 || from > pos || !c->ck_pos) return 1;
     wait_all();
@@ -2032,6 +2078,7 @@ int df_card_stash_in(df_card *c, const void *host, const int32_t *ids, int from,
 /* ---- generation with MTP drafts ---- */
 
 int df_card_mtp(df_card *c, int on) {
+    pre_drop();
     if (!on) { c->mtp_on = 0; return 0; }
     if (!c->m->mtp) return 1;
     if (!c->sd) c->sd = room(c, (size_t)DF_MTP_MAX * (size_t)c->rec_n) - c->rec;     /* a snapshot per draft */
