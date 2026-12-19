@@ -5,6 +5,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__) && !defined(_OPENMP)
+#include <dispatch/dispatch.h>
+#endif
+
+/* VIS_FOR(i, n, threads, body): body for i < n, on all cores when threads > 1: libdispatch on Apple
+ * builds without OpenMP (Apple clang), else OpenMP. Iterations write disjoint outputs, so the bytes do
+ * not depend on the schedule. A failure sets *badp. */
+#if defined(__APPLE__) && !defined(_OPENMP)
+#define VIS_FOR(i, n, threads, ...) do { \
+    if ((threads) > 1) dispatch_apply((size_t)(n), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i##_) { const long i = (long)i##_; __VA_ARGS__ }); \
+    else for (long i = 0; i < (long)(n); i++) { __VA_ARGS__ } } while (0)
+#elif defined(_OPENMP)
+#define VIS_FOR(i, n, threads, ...) do { \
+    _Pragma("omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1)") \
+    for (long i = 0; i < (long)(n); i++) { __VA_ARGS__ } } while (0)
+#else
+#define VIS_FOR(i, n, threads, ...) do { (void)(threads); for (long i = 0; i < (long)(n); i++) { __VA_ARGS__ } } while (0)
+#endif
 
 /* ---- L-6 drafts ---- */
 
@@ -213,19 +231,16 @@ static void pairs(const df_kernels *K, const float *W, int ldw, int rows, const 
 static int mm(const df_kernels *K, int threads, df_vis_w w, int n_in, int n_out, const float *X, int n, float *Y) {
     const int tiles = (n_out + VIS_TILE - 1) / VIS_TILE;
     const size_t rb = df_row_bytes(w.type, n_in);
-    int bad = 0;
-    (void)threads;
-#ifdef _OPENMP
-    #pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1) reduction(|:bad)
-#endif
-    for (int tl = 0; tl < tiles; tl++) {
-        int r0 = tl * VIS_TILE, rn = n_out - r0 < VIS_TILE ? n_out - r0 : VIS_TILE;
+    int bad = 0, *badp = &bad;
+    VIS_FOR(tl, tiles, threads,
+        const int r0 = (int)tl * VIS_TILE, rn = n_out - r0 < VIS_TILE ? n_out - r0 : VIS_TILE;
         float *wt = malloc((size_t)rn * n_in * sizeof *wt);
-        if (!wt) { bad = 1; continue; }
-        for (int r = 0; r < rn; r++) df_row_decode(w.type, (const uint8_t *)w.p + (size_t)(r0 + r) * rb, n_in, wt + (size_t)r * n_in);
-        pairs(K, wt, n_in, rn, X, n_in, n, n_in, Y + r0, n_out);
-        free(wt);
-    }
+        if (!wt) __atomic_store_n(badp, 1, __ATOMIC_RELAXED);
+        else {
+            for (int r = 0; r < rn; r++) df_row_decode(w.type, (const uint8_t *)w.p + (size_t)(r0 + r) * rb, n_in, wt + (size_t)r * n_in);
+            pairs(K, wt, n_in, rn, X, n_in, n, n_in, Y + r0, n_out);
+            free(wt);
+        });
     return bad;
 }
 
@@ -326,45 +341,37 @@ int df_vis_encode(const df_vis *v, const df_kernels *K, int threads, const uint8
         const struct df_vis_blk *B = &v->blk[l];
         for (int i = 0; i < n; i++) df_layernorm(K, x + (size_t)i * E, B->ln1w, B->ln1b, E, v->eps, t + (size_t)i * E);
         if ((bad = mm(K, threads, B->qkv, E, 3 * E, t, n, u))) break;
-#ifdef _OPENMP
-        #pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
-#endif
-        for (int i = 0; i < n; i++) {
+        VIS_FOR(i, n, threads,
             float *r = u + (size_t)i * 3 * E;
             for (int k = 0; k < 3 * E; k++) r[k] = r[k] + B->qkv_b[k];
             for (int h = 0; h < NH; h++) {
                 rope72(r + h * D, cs + py[i] * 36, cs + px[i] * 36);
                 rope72(r + E + h * D, cs + py[i] * 36, cs + px[i] * 36);
                 for (int d = 0; d < D; d++) vt[((size_t)h * D + d) * n + i] = r[2 * E + h * D + d];
-            }
-        }
+            });
         /* each head and block of VIS_Q queries: scores, softmax, the weighted sum of values */
         const int nq = (n + VIS_Q - 1) / VIS_Q;
-#ifdef _OPENMP
-        #pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1) reduction(|:bad)
-#endif
-        for (int hq = 0; hq < NH * nq; hq++) {
-            const int h = hq / nq, i0 = hq % nq * VIS_Q, qn = n - i0 < VIS_Q ? n - i0 : VIS_Q;
+        int *badp = &bad;
+        VIS_FOR(hq, NH * nq, threads,
+            const int h = (int)hq / nq, i0 = (int)hq % nq * VIS_Q, qn = n - i0 < VIS_Q ? n - i0 : VIS_Q;
             float *s = malloc((size_t)qn * n * sizeof *s);
-            if (!s) { bad = 1; continue; }
-            pairs(K, u + E + h * D, 3 * E, n, u + (size_t)i0 * 3 * E + h * D, 3 * E, qn, D, s, n);
-            for (int i = 0; i < qn; i++) {
-                float *si = s + (size_t)i * n;
-                for (int j = 0; j < n; j++) si[j] = si[j] * scale;
-                K->softmax(si, n, si);
-            }
-            pairs(K, vt + (size_t)h * D * n, n, D, s, n, qn, n, a + (size_t)i0 * E + h * D, E);
-            free(s);
-        }
+            if (!s) __atomic_store_n(badp, 1, __ATOMIC_RELAXED);
+            else {
+                pairs(K, u + E + h * D, 3 * E, n, u + (size_t)i0 * 3 * E + h * D, 3 * E, qn, D, s, n);
+                for (int i = 0; i < qn; i++) {
+                    float *si = s + (size_t)i * n;
+                    for (int j = 0; j < n; j++) si[j] = si[j] * scale;
+                    K->softmax(si, n, si);
+                }
+                pairs(K, vt + (size_t)h * D * n, n, D, s, n, qn, n, a + (size_t)i0 * E + h * D, E);
+                free(s);
+            });
         if (bad || (bad = mm(K, threads, B->o, E, E, a, n, t))) break;
         for (size_t k = 0; k < (size_t)n * E; k++) x[k] = (t[k] + B->o_b[k % E]) + x[k];
         for (int i = 0; i < n; i++) df_layernorm(K, x + (size_t)i * E, B->ln2w, B->ln2b, E, v->eps, t + (size_t)i * E);
         if ((bad = mm(K, threads, B->up, E, F, t, n, u))) break;
-#ifdef _OPENMP
-        #pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
-#endif
-        for (int i = 0; i < n; i++)
-            for (int k = 0; k < F; k++) u[(size_t)i * F + k] = df_gelu1(u[(size_t)i * F + k] + B->up_b[k]);
+        VIS_FOR(i, n, threads,
+            for (int k = 0; k < F; k++) u[(size_t)i * F + k] = df_gelu1(u[(size_t)i * F + k] + B->up_b[k]););
         if ((bad = mm(K, threads, B->down, F, E, u, n, t))) break;
         for (size_t k = 0; k < (size_t)n * E; k++) x[k] = x[k] + (t[k] + B->down_b[k % E]);
     }
