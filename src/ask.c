@@ -1,22 +1,24 @@
-/* Greedy generation for ask.sh. Read prompt IDs from stdin, write one answer ID per line.
+/* Generation for ask.sh. Read prompt IDs from stdin, write one answer ID per line.
  * The only prompt logits we need are the last position's.
  * PROMPT_COUNT 0: many prompts on one loaded model, one prompt a line of stdin; each is answered
- * alone from position 0, and its answer IDs go on one line, written as soon as it ends. */
+ * alone from position 0, and its answer IDs go on one line, written as soon as it ends.
+ * Greedy (L-7) unless leading flags --temp T [--top-k K] [--top-p P] [--seed S] ask for df_sample;
+ * prompt q (from 0) of PROMPT_COUNT 0 draws with seed S + q, so each answer is the one it gets alone.
+ * --seeds FILE (PROMPT_COUNT 0): prompt q draws with the seed on line q of FILE instead, so prompts from
+ * different runs (a longer budget for some answers, say) share one load and still draw as they did alone. */
 #include "df_card.h"
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
-typedef struct { int vocab, next; } answer;
+typedef struct { int vocab, next; const df_sampler *s; } answer;
 
 static void pick(void *user, int pos, const float *logits) {
     answer *a = user;
-    int best = 0;
-    (void)pos;
-    for (int j = 1; j < a->vocab; j++) if (logits[j] > logits[best]) best = j;
-    a->next = best;
+    a->next = df_sample(a->s, logits, a->vocab, pos + 1);
 }
 
 static int number(const char *s) {
@@ -68,14 +70,43 @@ static int lines(int32_t **ids_out, int **len_out, int *n_seq, int *max) {
     return 0;
 }
 
+/* --seeds FILE: one decimal seed (0 .. 2^64 - 1) a line, as many lines as prompts */
+static uint64_t *seeds(const char *path, int n_seq) {
+    FILE *f = fopen(path, "r");
+    if (!f) { fprintf(stderr, "refused: cannot open --seeds %s\n", path); return NULL; }
+    uint64_t *s = calloc((size_t)n_seq, sizeof *s);
+    char line[64];
+    int q = 0, ok = s != NULL;
+    while (ok && fgets(line, sizeof line, f)) {
+        char *e = line + strcspn(line, "\r\n");
+        if (e == line) continue;                        /* blank lines are skipped, as in the prompts */
+        *e = 0;
+        df_sampler t = DF_SAMPLER_INIT;
+        ok = q < n_seq && df_sampler_flag(&t, "--seed", line) == 1;
+        if (ok) s[q++] = t.seed;
+    }
+    fclose(f);
+    if (!ok || q != n_seq) { fprintf(stderr, "refused: --seeds %s needs one seed a line for each of the %d prompts\n", path, n_seq); free(s); return NULL; }
+    return s;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 7 && argc != 8) {
-        fprintf(stderr, "usage: ask THREADS_OR_PTX PROMPT_COUNT MAX_TOKENS STOP1 STOP2 MODEL [TABLE] (PROMPT_COUNT 0: one prompt a line)\n");
+    df_sampler smp = DF_SAMPLER_INIT;
+    const char *seed_file = NULL;
+    int r;
+    while (argc > 2 && ((r = df_sampler_flag(&smp, argv[1], argv[2])) || !strcmp(argv[1], "--seeds"))) {
+        if (!strcmp(argv[1], "--seeds")) seed_file = argv[2];
+        else if (r < 0) { fprintf(stderr, "refused: %s %s (--seed 0 .. 2^64 - 1, --temp 0 .. 16, --top-k 1 .. %d, --top-p above 0 up to 1, at most 6 decimals)\n", argv[1], argv[2], DF_TOP_K_MAX); return 2; }
+        argv[2] = argv[0]; argv += 2; argc -= 2;
+    }
+    if (argc < 7 || argc > 6 + DF_MAX_MOD + 2) {
+        fprintf(stderr, "usage: ask [--temp T] [--top-k K] [--top-p P] [--seed S | --seeds FILE] THREADS_OR_PTX PROMPT_COUNT MAX_TOKENS STOP1 STOP2 [MOD ...] MODEL [TABLE] (PROMPT_COUNT 0: one prompt a line)\n");
         return 2;
     }
     int n = number(argv[2]), limit = number(argv[3]), stop1 = number(argv[4]), stop2 = number(argv[5]);
     int many = n == 0, n_seq = 1, *len = &n;
     int32_t *ids = NULL;
+    if (seed_file && !many) { fprintf(stderr, "refused: --seeds needs PROMPT_COUNT 0 (one prompt a line)\n"); return 2; }
     if (many) { if (lines(&ids, &len, &n_seq, &n)) return 3; }
     else {
         ids = calloc((size_t)(n ? n : 1), sizeof *ids);
@@ -89,15 +120,18 @@ int main(int argc, char **argv) {
         }
         if (scanf("%31s", word) != EOF || ferror(stdin)) { fprintf(stderr, "refused: invalid prompt length\n"); return 3; }
     }
+    uint64_t *seed = NULL;
+    if (seed_file && !(seed = seeds(seed_file, n_seq))) return 2;
     /* n: the longest prompt */
     if (!n || !limit || n > INT_MAX - (limit - 1)) { fprintf(stderr, "refused: invalid context size\n"); return 2; }
     int ctx = n + (limit - 1);
 
     char err[256];
-    const char *paths[] = {argv[6], argv[7]};
-    df_model *m = df_model_load(paths, argc - 6, err, sizeof err);
+    df_model *m = df_model_load((const char **)(argv + 6), argc - 6, err, sizeof err);   /* mods (L-9), the model, its table */
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
-    answer a = {m->n_vocab, 0};
+    df_sampler sq = smp;
+    answer a = {m->n_vocab, 0, smp.temp > 0.0f ? &sq : NULL};
+    if (a.s) fprintf(stderr, "sampler: seed %llu, temp %.9g, top-k %d, top-p %u millionths\n", (unsigned long long)smp.seed, (double)smp.temp, smp.top_k, (unsigned)smp.top_p);
 #if defined(DF_CUDA) || defined(DF_METAL)
     char name[128];
     if (df_card_options(DF_CARD_BLOCK, DF_CARD_WIDE, DF_CARD_DEEP, DF_CARD_F32_DOWN, DF_CARD_PAR, DF_CARD_FUSE) ||
@@ -133,6 +167,7 @@ int main(int argc, char **argv) {
     for (int q = 0; q < n_seq && !bad; p += len[q++]) {    /* each prompt alone, from position 0 */
         double t0 = now();
         int np = len[q], i = 0;
+        sq.seed = seed ? seed[q] : smp.seed + (uint64_t)q;
 #if defined(DF_CUDA) || defined(DF_METAL)
         df_card_reset(c);
         bad = df_card_prefill(c, p, np, np - 1, pick, &a);
@@ -165,6 +200,7 @@ int main(int argc, char **argv) {
 #endif
     df_model_free(m);
     free(ids);
+    free(seed);
     if (many) free(len);
     if (bad) { fprintf(stderr, "refused: forward pass failed\n"); return 3; }
     if (fflush(stdout) || ferror(stdout)) { fprintf(stderr, "refused: cannot write answer IDs\n"); return 3; }

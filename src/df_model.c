@@ -169,15 +169,30 @@ static void load_layer(ld_t *l, df_model *m, int il) {
     y->down_shexp = mat(l, "blk.%d.ffn_down_shexp.weight", il, m->n_ff_shexp, E);
 }
 
-df_model *df_model_load(const char **paths, int n_paths, char *err, int cap) {
-    df_gguf *g = NULL;
+int df_mod_is(const df_gguf *g);
+int df_mod_mount(df_model *m, int flags, char *err, int cap);
+
+df_model *df_model_load(const char **paths, int n_paths, char *err, int cap) { return df_model_load_flags(paths, n_paths, 0, err, cap); }
+df_model *df_model_load_flags(const char **paths, int n_paths, int flags, char *err, int cap) {
+    df_gguf *g = NULL, *mod[DF_MAX_MOD];
+    int n_mod = 0;
     for (int i = 0; i < n_paths; i++) {
-        df_gguf *n = df_gguf_open(g, paths[i], err, cap);
-        if (!n) { df_gguf_close(g); return NULL; }
+        df_gguf *n = df_gguf_open(NULL, paths[i], err, cap);      /* L-9: a mod stays its own set */
+        if (n && df_mod_is(n)) {
+            if (!g && n_mod < DF_MAX_MOD) { mod[n_mod++] = n; continue; }
+            df_gguf_close(n); n = NULL;
+            if (g) snprintf(err, (size_t)cap, "%s: a mod comes before the model's files", paths[i]);
+            else snprintf(err, (size_t)cap, "%s: more than %d mods", paths[i], DF_MAX_MOD);
+        }
+        if (n) { df_gguf_close(n); n = df_gguf_open(g, paths[i], err, cap); }
+        if (!n) { df_gguf_close(g); while (n_mod) df_gguf_close(mod[--n_mod]); return NULL; }
         g = n;
     }
+    if (!g) { snprintf(err, (size_t)cap, "%s", "no model file, only mods"); while (n_mod) df_gguf_close(mod[--n_mod]); return NULL; }
     df_model *m = (df_model *)calloc(1, sizeof *m);
     m->g = g;
+    for (int i = 0; i < n_mod; i++) m->mod[i] = mod[i];
+    m->n_mod = n_mod;
     ld_t l = {m, err, cap, 0, NULL, 0};
     const char *arch; size_t an;
     if (df_gguf_str(g, "general.architecture", &arch, &an) || an != 8 || memcmp(arch, "qwen4exp", 8) != 0)
@@ -315,6 +330,7 @@ df_model *df_model_load(const char **paths, int n_paths, char *err, int cap) {
         }
     }
     if (!l.bad) gt_load(&l, m);
+    if (!l.bad && m->n_mod && df_mod_mount(m, flags, err, cap)) l.bad = 1;
 out:
     m->own = l.own; m->n_own = l.n_own;
     if (l.bad) { df_model_free(m); return NULL; }
@@ -331,6 +347,9 @@ void df_model_free(df_model *m) {
     for (int i = 0; i < m->n_own; i++) free(m->own[i]);
     free(m->own);
     df_gguf_close(m->g);
+    for (int i = 0; i < m->n_mod; i++) df_gguf_close(m->mod[i]);
+    for (int il = 0; il < DF_MAX_LAYER; il++) free((void *)m->L[il].scales);
+    for (int i = 0; i < m->n_mod_copy; i++) { df_pages_free((void *)m->mod_copy[i]->data, m->mod_copy[i]->bytes); free(m->mod_copy[i]); }
     free(m);
 }
 
@@ -359,9 +378,11 @@ struct df_ctx {
     float *vp;                    /* 32 stripes of the attention value sum [32][head_dim] */
     int32_t *cells, *pick;
     float *score;
+    long mod_ent;                 /* L-9: steps in which a spliced expert entered */
     int mtp_on;                   /* MTP: the block's caches follow the trunk */
     float *mres, *mh, *mrot;      /* MTP: its residual streams [hc * n_embd]; h_norm [hc * n_embd] and the pair [2 n_embd]; RoPE */
     float *snap; size_t snap_n;   /* the trunk's recurrent state after each position of a pass: [DF_MTP_MAX][snap_n] */
+    uint8_t *scx;                 /* L-9 scales: one expert part's rows with a mod's block scales */
     float *keep; int *keep_pos, n_keep; size_t keep_n;    /* checkpoints: [n_keep][keep_n], the position each holds (-1: none) */
 #ifndef DF_INFERENCE
     df_draft_fn draft; void *draft_user;
@@ -392,7 +413,7 @@ df_ctx *df_ctx_new(const df_model *m, const df_kernels *k, int n_ctx, int thread
     c->rc = (float *)zalloc((size_t)m->n_rot / 2, sizeof(float));
     c->rs = (float *)zalloc((size_t)m->n_rot / 2, sizeof(float));
     /* scratch: every use is below the sum of the widest vectors of the step */
-    size_t big = (size_t)hcd * 2 + (size_t)cd * 2 + (size_t)m->n_head * (size_t)hd * 2 + (size_t)m->n_expert * 2
+    size_t big = (size_t)hcd * 2 + (size_t)cd * 2 + (size_t)m->n_head * (size_t)hd * 2 + (size_t)(m->n_expert + m->k_sp_max) * 2
                + (size_t)(m->n_ff_exp + m->n_ff_shexp) * 4 + (size_t)(m->hc_lr + m->hc) + 4096;
     c->t0 = (float *)zalloc(big, sizeof(float)); c->t1 = (float *)zalloc(big, sizeof(float));
     c->t2 = (float *)zalloc(big, sizeof(float)); c->t3 = (float *)zalloc(big, sizeof(float));
@@ -404,6 +425,7 @@ df_ctx *df_ctx_new(const df_model *m, const df_kernels *k, int n_ctx, int thread
     c->cells = (int32_t *)zalloc((size_t)max_sel, sizeof(int32_t));
     c->pick = (int32_t *)zalloc((size_t)(m->idx_top_k / m->kpool + 1), sizeof(int32_t));
     c->score = (float *)zalloc((size_t)(n_ctx / m->kpool + 1), sizeof(float));
+    if (m->n_scaled) c->scx = (uint8_t *)zalloc((size_t)m->n_embd * (size_t)m->n_ff_exp / DF_QK, DF_GT2_BYTES);
     return c;
 }
 
@@ -413,9 +435,10 @@ void df_ctx_free(df_ctx *c) {
     free(c->tok); free(c->res); free(c->ph); free(c->rc); free(c->rs);
     free(c->t0); free(c->t1); free(c->t2); free(c->t3);
     free(c->sel_k); free(c->sel_v); free(c->att); free(c->vp); free(c->cells); free(c->pick); free(c->score);
-    free(c->mres); free(c->mh); free(c->mrot); free(c->snap); free(c->keep); free(c->keep_pos); free(c);
+    free(c->mres); free(c->mh); free(c->mrot); free(c->snap); free(c->scx); free(c->keep); free(c->keep_pos); free(c);
 }
 int df_ctx_pos(const df_ctx *c) { return c->pos; }
+long df_ctx_mod_entries(const df_ctx *c) { return c->mod_ent; }
 int df_ctx_size(const df_ctx *c) { return c->n_ctx; }
 
 /* ---- checkpoints ---- */
@@ -854,15 +877,58 @@ static void gdn(df_ctx *c, int il, float *cur) {
     TAP("linear_attn_out", il, cur, E);
 }
 
+/* L-9 selection with splice mods. The mods' router rows give z (binary32, the L-4 dot) after the n_expert
+   base logits in lg, and s_k = z_k - margin_k. When some s_k > lg[pick[n_used - 1]], the expert set is the
+   n_used first of the base picks (key lg) and those mod experts (key s) in this order: larger key first;
+   on a tie a base pick before a mod expert, base picks in pick order, mod experts by index. Their
+   weights read pr, the softmax over all n_expert + k_sp logits (lg, then z). Otherwise nothing
+   changes. Returns 1 when a mod expert entered. */
+static int splice(df_ctx *c, const df_layer *y, const float *cur, float *lg, float *pr, int32_t *pick) {
+    const df_model *m = c->m;
+    int E = m->n_embd, NE = m->n_expert, U = m->n_used, n = 0, at = 0;
+    float *z = lg + NE, zb = lg[pick[U - 1]], key[64 + 256];
+    int32_t id[64 + 256], rank[64 + 256];
+    for (int i = 0; i < y->n_sp; i++) { mvf(c, y->sp[i].router, E, y->sp[i].k, cur, z + at); at += y->sp[i].k; }
+    for (int a = 0; a < U; a++) { id[n] = pick[a]; key[n] = lg[pick[a]]; rank[n++] = a; }
+    at = 0;
+    for (int i = 0; i < y->n_sp; i++)
+        for (int k = 0; k < y->sp[i].k; k++, at++) {
+            float sk = z[at] - y->sp[i].margin[k];
+            if (sk > zb) { id[n] = NE + at; key[n] = sk; rank[n++] = U + at; }
+        }
+    if (n == U) return 0;
+    for (int a = 0; a < U; a++) {          /* the n_used first under the order, by selection */
+        int b = a;
+        for (int j = a + 1; j < n; j++) if (key[j] > key[b] || (key[j] == key[b] && rank[j] < rank[b])) b = j;
+        float tk = key[a]; key[a] = key[b]; key[b] = tk;
+        int32_t ti = id[a]; id[a] = id[b]; id[b] = ti; ti = rank[a]; rank[a] = rank[b]; rank[b] = ti;
+        pick[a] = id[a];
+    }
+    c->K->softmax(lg, NE + y->k_sp, pr);
+    return 1;
+}
+
 /* MoE FFN with the shared expert. cur in, cur out. */
+/* L-9 scales: rows row0 .. row0 + rows - 1 of t (n_in wide) copied into the context's scratch with a mod's
+   records in place of each block's d and ls; the products then read the copy (row0 becomes 0). */
+static const df_tensor *scaled(df_ctx *c, const df_tensor *t, size_t *row0, int n_in, int rows, const uint8_t *rec, df_tensor *tmp) {
+    if (!rec) return t;
+    size_t rb = df_row_bytes(t->type, n_in);
+    memcpy(c->scx, t->data + *row0 * rb, (size_t)rows * rb);
+    df_mod_scales_put(t->type, rec, c->scx, (size_t)rows * (size_t)(n_in / DF_QK));
+    *tmp = *t; tmp->data = c->scx; *row0 = 0;
+    return tmp;
+}
 static void ffn(df_ctx *c, int il, float *cur) {
     const df_model *m = c->m; const df_layer *y = &m->L[il]; const df_kernels *K = c->K;
-    int E = m->n_embd, F = m->n_ff_exp, NE = m->n_expert, U = m->n_used;
-    float *lg = c->t0, *pr = c->t0 + NE, *g = c->t1, *u = c->t1 + 2 * F + 2 * m->n_ff_shexp, *ye = c->t2, *acc = c->t3;
+    int E = m->n_embd, F = m->n_ff_exp, NE = m->n_expert, U = m->n_used, NX = NE + m->k_sp_max;
+    float *lg = c->t0, *pr = c->t0 + NX, *g = c->t1, *u = c->t1 + 2 * F + 2 * m->n_ff_shexp, *ye = c->t2, *acc = c->t3;
     int32_t pick[64]; float w[64];
     mv(c, y->gate_inp, 0, E, NE, cur, lg);
     K->softmax(lg, NE, pr);
     K->topk(pr, NE, U, pick);
+    int ent = y->k_sp && splice(c, y, cur, lg, pr, pick);
+    c->mod_ent += ent;
     for (int a = 0; a < U; a++) w[a] = pr[pick[a]];
     float ws = K->sum(w, U);
     if (ws < 6.103515625e-5f) ws = 6.103515625e-5f;
@@ -870,22 +936,33 @@ static void ffn(df_ctx *c, int il, float *cur) {
         w[a] = w[a] / ws;
         if (m->expert_scale != 0.0f && m->expert_scale != 1.0f) w[a] = w[a] * m->expert_scale;
     }
-    /* edition 3, L-5b: the routed experts read H_64 cur and H_64 h; the router and the shared expert read cur */
-    const float *xin = cur, *hin = g;
-    float *xr = c->t0 + 2 * NE, *hr = xr + E;
-    if (y->rot_in) { df_fwht64_f32(xr, cur, E); xin = xr; }
-    if (y->rot_mid) hin = hr;
+    /* edition 3, L-5b: the routed experts read H_64 cur and H_64 h; the router and the shared expert read cur.
+       L-9: a spliced expert always does (its tensors are edition 3 and its base has routed_hadamard). */
+    float *xr = c->t0 + 2 * NX, *hr = xr + E;
+    if (y->rot_in || ent) df_fwht64_f32(xr, cur, E);
     TAP("ffn_inp", il, cur, E);
     for (int a = 0; a < U; a++) {
-        size_t e = (size_t)pick[a];
-        if (y->gate_up_exps) { mv(c, y->gate_up_exps, e * 2 * (size_t)F, E, F, xin, g); mv(c, y->gate_up_exps, e * 2 * (size_t)F + (size_t)F, E, F, xin, u); }
-        else { mv(c, y->gate_exps, e * (size_t)F, E, F, xin, g); mv(c, y->up_exps, e * (size_t)F, E, F, xin, u); }
+        size_t e = (size_t)pick[a], rg = e * (size_t)F, ru = rg, rd = e * (size_t)E;
+        const df_tensor *tg = y->gate_exps, *tu = y->up_exps, *td = y->down_exps;
+        int ri = y->rot_in, rm = y->rot_mid;
+        if (e >= (size_t)NE) {
+            size_t k = e - (size_t)NE; const df_splice *sp = y->sp;
+            while (k >= (size_t)sp->k) { k -= (size_t)sp->k; sp++; }
+            tg = sp->gate; tu = sp->up; td = sp->down; rg = ru = k * (size_t)F; rd = k * (size_t)E; ri = rm = 1;
+        } else if (y->gate_up_exps) { tg = tu = y->gate_up_exps; rg = e * 2 * (size_t)F; ru = rg + (size_t)F; }
+        const uint8_t *const *sc = e < (size_t)NE && y->scales ? y->scales[e] : NULL;
+        df_tensor tmp;
+        const df_tensor *w1 = scaled(c, tg, &rg, E, F, sc ? sc[0] : NULL, &tmp);
+        mv(c, w1, rg, E, F, ri ? xr : cur, g);
+        w1 = scaled(c, tu, &ru, E, F, sc ? sc[1] : NULL, &tmp);
+        mv(c, w1, ru, E, F, ri ? xr : cur, u);
         for (int i = 0; i < F; i++) g[i] = df_silu1(g[i]) * u[i];
-        if (y->rot_mid) df_fwht64_f32(hr, g, F);
+        if (rm) df_fwht64_f32(hr, g, F);
 #ifndef DF_INFERENCE
         if (c->tap) { float ew[2] = { (float)e, w[a] }; c->tap(c->tap_user, "ffn_pick", il, ew, 2); c->tap(c->tap_user, "ffn_swiglu", il, g, F); }
 #endif
-        mv(c, y->down_exps, e * (size_t)E, F, E, hin, ye);
+        w1 = scaled(c, td, &rd, F, E, sc ? sc[2] : NULL, &tmp);
+        mv(c, w1, rd, F, E, rm ? hr : g, ye);
         if (a == 0) for (int i = 0; i < E; i++) acc[i] = ye[i] * w[a];
         else for (int i = 0; i < E; i++) acc[i] = acc[i] + ye[i] * w[a];
     }
@@ -912,6 +989,8 @@ static int layer(df_ctx *c, int il, float *xn, float *cur) {
     else if (qsa(c, il, cur)) return 1;
     hc_combine(c, cur, inject, il);
     hc_mix(c, y->hc_norm[1], y->hc_down_inject[1], y->hc_down[1], y->hc_inject[1], y->hc_up[1], xn, cur, inject, il);
+    TAP("ffn_res", il, c->res, m->hc * m->n_embd);      /* the residual and the inject the FFN's output joins */
+    TAP("ffn_inject", il, inject, m->hc);
     ffn(c, il, cur);
     hc_combine(c, cur, inject, il);
     TAP("l_last", il, c->res, m->hc * m->n_embd);
@@ -1091,13 +1170,8 @@ int df_prefill(df_ctx *c, const int32_t *tok, int T, int from, df_logits_fn fn, 
     return 0;
 }
 
-/* L-7: the largest value, the lower id on a tie. */
-static int32_t argmax(const float *lg, int n) {
-    int32_t best = 0;
-    for (int j = 1; j < n; j++) if (lg[j] > lg[best]) best = j;
-    return best;
-}
-int df_generate(df_ctx *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
+/* Every pick is df_sample keyed on the position of the token it picks, so drafts change no token. */
+int df_generate(df_ctx *c, int32_t y0, int n, int D, const df_sampler *s, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
     const df_model *m = c->m;
     int E = m->n_embd, hcd = m->hc * E, h = m->n_rot / 2, V = m->n_vocab, bad = 0, done = 0;
     if (c->bad || n < 0 || D < 0 || D > DF_MTP_MAX || (D > 0 && !c->mtp_on) || y0 < 0 || y0 >= V || c->pos + n > c->n_ctx) return c->bad = 1;
@@ -1118,7 +1192,7 @@ int df_generate(df_ctx *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, 
         for (int d = 1; d <= Dc && !bad; d++) {
             float *hi = hd + (size_t)((d - 1) & 1) * (size_t)hcd, *ho = hd + (size_t)(d & 1) * (size_t)hcd;
             bad = mtp_block(c, p + d - 2, hi, tok[d - 1], xn, cur, dl, ho);
-            tok[d] = argmax(dl, V);
+            tok[d] = df_sample(s, dl, V, p + d);
 #ifndef DF_INFERENCE
             if (c->draft) tok[d] = c->draft(c->draft_user, p + d, tok[d], dl);
 #endif
@@ -1132,13 +1206,13 @@ int df_generate(df_ctx *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, 
         c->res = res0; c->pos = p;
         if (bad) break;
         int a = 0;      /* drafts the trunk itself picks, in order */
-        while (a < Dc && tok[a + 1] == argmax(lg + (size_t)a * (size_t)V, V)) a++;
+        while (a < Dc && tok[a + 1] == df_sample(s, lg + (size_t)a * (size_t)V, V, p + a + 1)) a++;
         for (int t = 0; t <= a; t++)
             if (fn && fn(user, p + t, lg + (size_t)t * (size_t)V)) { a = t; done = 1; break; }
         if (a < T - 1) restore(c, c->snap + (size_t)a * c->snap_n);
         memcpy(res0, R + (size_t)a * (size_t)hcd, sizeof(float) * (size_t)hcd);
         c->pos = p + a + 1;
-        y = argmax(lg + (size_t)a * (size_t)V, V);
+        y = df_sample(s, lg + (size_t)a * (size_t)V, V, p + a + 1);
         fed += a + 1;
         if (st) { st->passes++; st->drafted += Dc; st->accepted += a; }
     }

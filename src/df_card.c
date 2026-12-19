@@ -189,8 +189,8 @@ struct df_card {
     cu_ptr am, am_tok;          /* their candidates [DF_MTP_MAX + 1][DF_AM_W][2] and picks [DF_MTP_MAX + 1] */
 #ifndef DF_INFERENCE
     df_draft_fn draft; void *draft_user;
-    df_ffn_tap_fn ffn_tap; void *ffn_tap_user;     /* converter taps (df_card_ffn_tap) */
-    uint8_t tap_want[DF_MAX_LAYER];
+    df_ffn_tap_fn ffn_tap; void *ffn_tap_user;     /* converter taps (df_card_ffn_tap, df_card_res_tap) */
+    uint8_t tap_want[DF_MAX_LAYER], tap_res;
     float *tap_buf;
 #endif
 #ifdef DF_PACKED_EXPERT
@@ -302,7 +302,11 @@ static cu_ptr tensor(df_card *c, const df_tensor *t, int pl) {
         for (r = 0; r < rows; r++) place_row(pl, data + (size_t)r * rb, h + (size_t)r * rb);
         seen[n_seen].p = put(c, h, (size_t)rows * rb);
         free(h);
-    } else if (!cb) seen[n_seen].p = put(c, data, t->bytes);
+    } else if (!cb) {   /* L-9 scales: an expert bank goes up with a mod's block scales in its copy */
+        uint8_t *h = c->m->n_scaled ? df_mod_scaled_copy(c->m, t) : NULL;
+        seen[n_seen].p = put(c, h ? h : data, t->bytes);
+        free(h);
+    }
     else {
         size_t fb = t->type == 14 ? 210 : cb;
         long long nb = (long long)(t->bytes / fb), b;
@@ -572,6 +576,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     /* the kernels fix two shapes: RoPE pairs (s, s + 32), and vectors of at least 64 under it */
     if (m->n_rot != 64 || m->head_dim < 64 || m->head_dim % 32 || m->head_dim > 256 || m->n_head > 8 * m->n_head_kv || m->idx_dim < 64 || m->n_used > 32 || m->n_expert > 256 || m->ssm_state > 32 * DF_GQ || m->ssm_conv_k > 4 || m->kpool > 32 ||
         m->n_head_kv < 1 || m->n_head % m->n_head_kv || m->n_head / m->n_head_kv > DF_QR) refuse("model shape outside the card kernels", 0);
+    if (m->n_splice) refuse("a splice mod (L-9) has no card kernels yet; run it on the CPU", 0);
 
     int E = m->n_embd, hc = m->hc, hcd = hc * E, lr = m->hc_lr, hd = m->head_dim, nh = m->n_head, nkv = m->n_head_kv;
     int S = m->ssm_state, kd = S * m->ssm_k_heads, vd = S * m->ssm_v_heads, cd = 2 * kd + vd, U = m->n_used, F = m->n_ff_exp, Fs = m->n_ff_shexp;
@@ -1256,7 +1261,15 @@ static void ffn_tap(df_card *c, int il) {
     int E = g->E, U = g->n_used, F = g->F, n = c->nb ? c->nb : 1, nr = E + U * (2 + F), pick[32];
     float pw[32];
     wait_all();
-    for (int b = 0; b < n; b++) {
+    for (int b = 0; c->tap_res && b < n; b++) {     /* df_card_res_tap: the residual, the inject, cur */
+        cu_ptr so = c->so + (cu_ptr)b * c->slab;
+        int hcd = m->hc * E;
+        dtoh(c->tap_buf, g->res + so, 4 * (size_t)hcd);
+        dtoh(c->tap_buf + hcd, g->inj + so, 4 * (size_t)m->hc);
+        dtoh(c->tap_buf + hcd + m->hc, g->cur + so, 4 * (size_t)E);
+        c->ffn_tap(c->ffn_tap_user, c->pos + b, il, c->tap_buf, hcd + m->hc + E);
+    }
+    for (int b = 0; !c->tap_res && b < n; b++) {
         cu_ptr so = c->so + (cu_ptr)b * c->slab;
         float p[DF_STRIPES] = {0.0f}, ws, *rec = c->tap_buf;
         dtoh(rec, g->cur + so, 4 * (size_t)E);
@@ -1749,8 +1762,12 @@ int df_card_stash_in(df_card *c, const void *host, const int32_t *ids, int from,
 void df_card_ffn_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *user) {
     const df_model *m = c->m;
     memcpy(c->tap_want, want, sizeof c->tap_want);
-    c->ffn_tap = fn; c->ffn_tap_user = user;
-    if (!c->tap_buf) c->tap_buf = (float *)xalloc((size_t)(m->n_embd + m->n_used * (2 + m->n_ff_exp)), sizeof(float));
+    c->ffn_tap = fn; c->ffn_tap_user = user; c->tap_res = 0;
+    if (!c->tap_buf) c->tap_buf = (float *)xalloc((size_t)(m->n_embd + m->n_used * (2 + m->n_ff_exp)) + (size_t)(m->hc + 1) * (size_t)m->n_embd + (size_t)m->hc, sizeof(float));
+}
+void df_card_res_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *user) {
+    df_card_ffn_tap(c, want, fn, user);
+    c->tap_res = 1;
 }
 #endif
 
@@ -1767,12 +1784,6 @@ int df_card_mtp(df_card *c, int on) {
 void df_card_draft(df_card *c, df_draft_fn fn, void *user) { c->draft = fn; c->draft_user = user; }
 #endif
 
-/* L-7: the largest value, the lower id on a tie. */
-static int32_t argmax(const float *lg, int n) {
-    int32_t best = 0;
-    for (int j = 1; j < n; j++) if (lg[j] > lg[best]) best = j;
-    return best;
-}
 /* The logits of slot b into lg; nonzero if one is not finite (L-1). */
 static int logits_of(df_card *c, int b, float *lg) {
     size_t V = (size_t)c->m->n_vocab;
@@ -1801,8 +1812,9 @@ static int picks(df_card *c, int n, int32_t *out) {
     for (int b = 0; b < n; b++) if (out[b] < 0 || out[b] >= c->m->n_vocab) return 1;
     return 0;
 }
-/* df_card_generate (fn, logits to the host) and df_card_generate_ids (idf, the tokens the card picks). */
-static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_fn idf, void *user, int32_t *next, df_mtp_stats *st) {
+/* df_card_generate (fn, logits to the host, tokens drawn by s: L-7) and df_card_generate_ids (idf, the
+   greedy tokens the card picks). */
+static int gen_core(df_card *c, int32_t y0, int n, int D, const df_sampler *s, df_pick_fn fn, df_id_fn idf, void *user, int32_t *next, df_mtp_stats *st) {
     const df_model *m = c->m; const df_dev *g = &c->g;
     int E = m->n_embd, hcd = m->hc * E, V = m->n_vocab, nw = hcd + E + 128 + DF_ST_N, done = 0, ids = idf != NULL;
     if (c->bad || n < 0 || D < 0 || D > DF_MTP_MAX || y0 < 0 || y0 >= V || c->pos + n > c->n_ctx) return c->bad = 1;
@@ -1818,7 +1830,7 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
         tok[0] = y;
         if (!Dc) {
             if (ids ? step_core(c, y, NULL, vt) : df_card_step(c, y, lg)) break;
-            if (!ids) vt[0] = argmax(lg, V);
+            if (!ids) vt[0] = df_sample(s, lg, V, p + 1);
         } else {
             DIAG(t0 = now(); l0 = c->launches);
             c->nb = 0; c->so = 0; c->gmode = 0;
@@ -1841,7 +1853,7 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
                     continue;
                 }
                 if (flagged(c) || logits_of(c, 0, lg)) { c->bad = 1; break; }
-                tok[d] = argmax(lg, V);
+                tok[d] = df_sample(s, lg, V, p + d);
 #ifndef DF_INFERENCE
                 if (c->draft) tok[d] = c->draft(c->draft_user, p + d, tok[d], lg);
                 if (tok[d] < 0 || tok[d] >= V) { c->bad = 1; break; }
@@ -1877,7 +1889,7 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
                 if (flagged(c)) { c->bad = 1; break; }
                 for (int t = 0; t < T && !bad; t++) bad = logits_of(c, t, lg + (size_t)t * (size_t)V);
                 if (bad) { c->bad = 1; break; }
-                for (int t = 0; t < T; t++) vt[t] = argmax(lg + (size_t)t * (size_t)V, V);
+                for (int t = 0; t < T; t++) vt[t] = df_sample(s, lg + (size_t)t * (size_t)V, V, p + t + 1);
             }
             while (a < Dc && tok[a + 1] == vt[a]) a++;
             DIAG(t0 = now(); l0 = c->launches; c->mtp_t[1] += t0 - t1; c->mtp_l[1] += l0 - l1);
@@ -1913,11 +1925,11 @@ static int gen_core(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, df_id_f
     free(lg);
     return c->bad;
 }
-int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
-    return gen_core(c, y0, n, D, fn, NULL, user, next, st);
+int df_card_generate(df_card *c, int32_t y0, int n, int D, const df_sampler *s, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
+    return gen_core(c, y0, n, D, s, fn, NULL, user, next, st);
 }
 int df_card_generate_ids(df_card *c, int32_t y0, int n, int D, df_id_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
-    return fn ? gen_core(c, y0, n, D, NULL, fn, user, next, st) : (c->bad = 1);
+    return fn ? gen_core(c, y0, n, D, NULL, NULL, fn, user, next, st) : (c->bad = 1);
 }
 
 #ifndef DF_INFERENCE

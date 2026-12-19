@@ -38,10 +38,9 @@ threads=${THREADS:-$( (getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu || echo 1)
 [ -n "$omp" ] || threads=1
 base="-std=c17 -ffp-contract=off -O2 -I$here/src"
 core="$here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
-fwd="$here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $core"
+fwd="$here/src/df_model.c $here/src/df_mod.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $core"
 ccv=$($cc --version 2>/dev/null | head -1 | tr -d '"\\')
-card=${CARD:-auto}; lib=""; card_be=""
-for l in /usr/lib/wsl/lib/libcuda.so.1 /usr/lib/x86_64-linux-gnu/libcuda.so.1 /usr/lib64/libcuda.so.1; do [ -e "$l" ] && lib=$l; done
+card=${CARD:-auto}; lib=$cuda_lib; card_be=""
 if [ -n "$lib" ]; then
     card_be=cuda
 elif [ "$os" = Darwin ]; then
@@ -112,6 +111,12 @@ check_ask() {
     "$out/generate" "$1" 0 8 999 998 "$tiny" < "$out/many.ids" > "$out/many.got" 2> /dev/null &&
     cmp -s "$out/many.got" "$out/many.want" &&
     note PASS "three prompts on one load, each answered as if alone ($2)" || note FAIL "prompts on one load ($2)"
+    # sampling (L-7, draft): prompt q of one load draws with seed S + q, as a lone run with that seed does
+    { for q in 0 1 2; do tr '\n' ' ' < "$out/start.ids"; echo; done; } > "$out/smp.ids"
+    { for q in 0 1 2; do "$out/generate" --temp 0.6 --top-k 20 --top-p 0.95 --seed $((5 + q)) "$1" 5 8 999 998 "$tiny" < "$out/start.ids" 2> /dev/null | tr '\n' ' ' | sed 's/ $//'; echo; done; } > "$out/smp.want" &&
+    "$out/generate" --temp 0.6 --top-k 20 --top-p 0.95 --seed 5 "$1" 0 8 999 998 "$tiny" < "$out/smp.ids" > "$out/smp.got" 2> /dev/null &&
+    cmp -s "$out/smp.got" "$out/smp.want" && [ "$(sum "$out/smp.got")" = "$(pin ask_sample_ids)" ] &&
+    note PASS "sampled IDs: three seeds on one load, each as if alone, at the pin ($2)" || note FAIL "sampled IDs ($2)"
 }
 
 # ---- 2. synthetic model ----
@@ -200,7 +205,8 @@ fi
 # the greedy tokens with every fifth one wrong (--oracle: each pass keeps 0 .. D drafts and rolls back
 # the rest), must give the tokens and the logits of plain steps. The drafts' logits (draft digest) of two
 # runs are kept for the card.
-mtp_logits=""; mtp_d3=""; mtp_d3o=""
+mtp_logits=""; mtp_d3=""; mtp_d3o=""; smp_logits=""; smp_d3=""; smp_d3o=""
+smp="--temp 0.6 --top-k 20 --top-p 0.95 --seed 7"
 mtpf=$here/fixtures/tiny_mtp.gguf
 if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ]; then
     if [ "$(sum "$mtpf")" != "$(pin tiny_mtp_file)" ]; then
@@ -222,6 +228,38 @@ if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ]; then
             esac
         done
         [ $ok = 1 ] && note PASS "MTP synthetic model: logits digest $mtp_logits, plain steps and df_generate with drafts (D 1, 3, 7; kept and rolled back)"
+        # sampling (L-7, draft): the same 40 tokens drawn by df_sample; each draw is keyed on its position, so
+        # drafts (the block's own, or the drawn tokens with every fifth one wrong) change no token and no byte
+        ok=1
+        "$out/m2" --backend $be --ids "$out/mtp.ids" --greedy 40 $smp --logits "$out/smp.bin" "$mtpf" "$tiny" > "$out/smp-plain.log"
+        smp_logits=$(awk '/^logits digest/ {print $3}' "$out/smp-plain.log")
+        [ "$smp_logits" = "$(pin tiny_mtp_sample_logits)" ] || { note FAIL "sampling, plain steps, gave $smp_logits, pinned $(pin tiny_mtp_sample_logits)"; ok=0; }
+        smp_witness=""
+        if python3 -c "import numpy" 2>/dev/null; then       # a second implementation from the law's words
+            smp_witness=$(python3 "$here/tools/check_sample.py" "$out/smp-plain.log" "$out/smp.bin" 512 7 0.6 20 0.95 41 2>&1) ||
+                { note FAIL "sampling: $smp_witness"; ok=0; }
+            smp_witness="; $smp_witness"
+        else
+            note SKIP "sampling: the Python witness (tools/check_sample.py) needs numpy for python3"
+        fi
+        awk '/^pos / {print $7}' "$out/smp-plain.log" > "$out/smp-oracle.ids"
+        cmp -s "$out/smp-oracle.ids" "$out/mtp-oracle.ids" && { note FAIL "sampling drew the greedy tokens"; ok=0; }
+        for run in "--mtp 3" "--mtp 3 --oracle $out/smp-oracle.ids" "--mtp 7 --oracle $out/smp-oracle.ids --prefill" "--mtp 1 --oracle $out/smp-oracle.ids --backend ref --threads $threads"; do
+            "$out/m2" --backend $be --ids "$out/mtp.ids" --greedy 40 $smp $run "$mtpf" "$tiny" > "$out/smp-run.log"
+            d=$(awk '/^logits digest/ {print $3}' "$out/smp-run.log")
+            [ "$d" = "$smp_logits" ] || { note FAIL "sampling, $run, gave $d"; ok=0; }
+            case "$run" in
+                "--mtp 3") smp_d3=$(awk '/^draft digest/ {print $3}' "$out/smp-run.log")      # the block's drafts, drawn with their own keys
+                    [ "$smp_d3" = "$(pin tiny_mtp_sample_drafts)" ] || { note FAIL "sampling: draft digest $smp_d3, pinned $(pin tiny_mtp_sample_drafts)"; ok=0; } ;;
+                "--mtp 3 --oracle $out/smp-oracle.ids") smp_d3o=$(awk '/^draft digest/ {print $3}' "$out/smp-run.log")
+                    [ "$(awk '/^mtp 3:/ {print $8}' "$out/smp-run.log")" -gt 0 ] || { note FAIL "sampling: no oracle draft was kept"; ok=0; } ;;
+            esac
+        done
+        for g in "--temp 0 --seed 9" "--temp 0.6 --top-k 1 --seed 9 --mtp 3"; do
+            "$out/m2" --backend $be --ids "$out/mtp.ids" --greedy 40 $g "$mtpf" "$tiny" > "$out/smp-t0.log"
+            [ "$(awk '/^logits digest/ {print $3}' "$out/smp-t0.log")" = "$mtp_logits" ] || { note FAIL "sampling: $g is not the argmax"; ok=0; }
+        done
+        [ $ok = 1 ] && note PASS "sampling: logits digest $smp_logits ($smp), plain steps and df_generate with drafts (D 1, 3, 7; kept and rolled back); temp 0 and top-k 1 are the argmax$smp_witness" || smp_logits=""
     fi
 fi
 
@@ -249,7 +287,92 @@ else
     note SKIP "converter: no numpy for python3"
 fi
 
-# ---- 2e. datum (chat and serve): one context across prompts, JSON mode, the server's APIs ----
+# ---- 2e. mods (L-9): fixtures/*.mod.dpf in front of tiny_gt.gguf and tiny.gguf (tools/make_tiny_mod.py) ----
+# Splice mods whose experts cannot enter (down all zero and margins +inf; margins 1e6) give the base's logits
+# with no entry. in.mod.dpf (margins 0), patch.mod.dpf, and the two mounted together each give one digest,
+# scalar (1 thread, steps) and AVX2 (1 thread, steps; all threads, layer by layer). patch.mod.dpf gives the logits of
+# copies of the base files with its bytes written in (mod_patch.equiv), and with in.mod.dpf in front of
+# those copies the logits of the two mounted together. scales.mod.dpf (new block scales for whole base experts,
+# and one whole expert) gives the logits of scales_patch.mod.dpf, which holds those experts whole with the scales
+# written in, and one digest with patch.mod.dpf in either order. Every case of mod.refuse and the whole-set
+# cases are refused with their reason.
+mx=$here/fixtures; mod_in=""; mod_patch=""; mod_mix=""; mod_scales=""; mod_refused=0
+if [ -n "$gt_logits" ]; then
+    ok=1
+    for f in birth in out patch wrongtype scales scales_patch scales_iq scales_nodown scales_noids; do
+        [ "$(sum "$mx/$f.mod.dpf")" = "$(pin "mod_${f}_file")" ] || { note FAIL "fixtures/$f.mod.dpf is not the pinned file"; ok=0; }
+    done
+    [ "$(sum "$here/fixtures/mod.refuse")" = "$(pin mod_refuse)" ] && [ "$(sum "$here/fixtures/mod_patch.equiv")" = "$(pin mod_equiv)" ] ||
+        { note FAIL "fixtures/mod.refuse or mod_patch.equiv is not the pinned file"; ok=0; }
+fi
+if [ -n "$gt_logits" ] && [ $ok = 1 ]; then
+    mrun() { "$out/m2" --ids "$mx/tiny.ids" "$@" > "$out/mod.log" 2>&1; awk '/^logits digest/ {print $3}' "$out/mod.log"; }
+    ents() { awk '/^mods / {print $NF}' "$out/mod.log"; }
+    for f in birth out; do
+        d=$(mrun --backend $be --threads $threads "$mx/$f.mod.dpf" "$gtf" "$tiny")
+        [ "$d" = "$gt_logits" ] && [ "$(ents)" = 0 ] || { note FAIL "$f gave $d with $(ents) entries; the base gives $gt_logits"; ok=0; }
+    done
+    for run in "--backend ref --threads 1" "--backend $be --threads 1" "--backend $be --threads $threads --prefill"; do
+        mod_in=$(mrun $run "$mx/in.mod.dpf" "$gtf" "$tiny"); e=$(ents)
+        [ "$mod_in" = "$(pin mod_in_logits)" ] && [ "$e" = "$(pin mod_in_entries)" ] || { note FAIL "in.mod.dpf ($run) gave $mod_in with $e entries"; ok=0; }
+        mod_patch=$(mrun $run "$mx/patch.mod.dpf" "$gtf" "$tiny")
+        [ "$mod_patch" = "$(pin mod_patch_logits)" ] || { note FAIL "patch.mod.dpf ($run) gave $mod_patch"; ok=0; }
+        mod_mix=$(mrun $run "$mx/in.mod.dpf" "$mx/patch.mod.dpf" "$gtf" "$tiny")
+        [ "$mod_mix" = "$(pin mod_mix_logits)" ] || { note FAIL "in.mod.dpf and patch.mod.dpf ($run) gave $mod_mix"; ok=0; }
+        mod_scales=$(mrun $run "$mx/scales.mod.dpf" "$gtf" "$tiny")
+        [ "$mod_scales" = "$(pin mod_scales_logits)" ] || { note FAIL "scales.mod.dpf ($run) gave $mod_scales"; ok=0; }
+        d=$(mrun $run "$mx/scales_patch.mod.dpf" "$gtf" "$tiny")
+        [ "$d" = "$mod_scales" ] || { note FAIL "scales_patch.mod.dpf ($run) gave $d, scales.mod.dpf $mod_scales"; ok=0; }
+        for set in "scales patch" "patch scales"; do
+            d=$(mrun $run "$mx/${set% *}.mod.dpf" "$mx/${set#* }.mod.dpf" "$gtf" "$tiny")
+            [ "$d" = "$(pin mod_scales_mix_logits)" ] || { note FAIL "$set mods ($run) gave $d"; ok=0; }
+        done
+    done
+    cp "$gtf" "$out/gt-patched.gguf"; cp "$tiny" "$out/tiny-patched.gguf"
+    while read -r tgt at mo n; do
+        [ "$tgt" = tiny_gt.gguf ] && f=$out/gt-patched.gguf || f=$out/tiny-patched.gguf
+        dd if="$mx/patch.mod.dpf" bs=32 skip=$((mo / 32)) count=$((n / 32)) 2>/dev/null | dd of="$f" bs=32 seek=$((at / 32)) conv=notrunc 2>/dev/null
+    done < "$mx/mod_patch.equiv"
+    d=$(mrun --backend $be --threads $threads "$out/gt-patched.gguf" "$out/tiny-patched.gguf")
+    [ "$d" = "$(pin mod_patch_logits)" ] || { note FAIL "the base files with patch.mod.dpf's bytes written in gave $d"; ok=0; }
+    d=$(mrun --backend $be --threads $threads --allow-base-mismatch "$mx/in.mod.dpf" "$out/gt-patched.gguf" "$out/tiny-patched.gguf")
+    [ "$d" = "$(pin mod_mix_logits)" ] || { note FAIL "in.mod.dpf on the patched base files gave $d"; ok=0; }
+    [ $ok = 1 ] && note PASS "mods: no entry gives the base's logits; splice $mod_in ($(pin mod_in_entries) entries), patch $mod_patch (equal to the patched files), both $mod_mix; scales $mod_scales (equal to the whole experts), with the patch $(pin mod_scales_mix_logits)"
+    n_case=0
+    while read -r rfile name off bytes want; do
+        n_case=$((n_case + 1))
+        cp "$mx/$rfile" "$out/refuse.gguf"
+        i=0
+        for v in $(echo "$bytes" | tr ',' ' '); do
+            printf "\\$(printf '%03o' "$v")" | dd of="$out/refuse.gguf" bs=1 seek=$((off + i)) conv=notrunc 2>/dev/null
+            i=$((i + 1))
+        done
+        if "$out/m2" --backend ref --threads 1 --ids "$mx/tiny.ids" "$out/refuse.gguf" "$gtf" "$tiny" > /dev/null 2> "$out/refuse.err"; then
+            note FAIL "mod refusal $name: the loader accepted the file"
+        elif grep -Fq "$want" "$out/refuse.err"; then mod_refused=$((mod_refused + 1))
+        else note FAIL "mod refusal $name: $(head -1 "$out/refuse.err"), not '$want'"; fi
+    done < "$mx/mod.refuse"
+    # whole sets: gt and tiny are the two base files, a flag passes through, a name is a fixture
+    for c in "wrongtype.mod.dpf gt tiny|a patch type differs from the base bank's" "patch.mod.dpf patch.mod.dpf gt tiny|is patched by two mods" \
+             "in.mod.dpf|no model file, only mods" "in.mod.dpf tiny|is not the base file's SHA-256" \
+             "gt in.mod.dpf tiny|a mod comes before the model's files" "--allow-base-mismatch in.mod.dpf tiny|a splice mod needs an edition 3 base" \
+             "scales_iq.mod.dpf gt tiny|scales need GT1_XS or GT2_XS banks" "scales.mod.dpf scales.mod.dpf gt tiny|is patched by two mods" \
+             "scales_nodown.mod.dpf gt tiny|K outside 1 .. 256" "scales_noids.mod.dpf gt tiny|scales without scale_ids"; do
+        n_case=$((n_case + 1)); files=""
+        for f in ${c%%|*}; do
+            case $f in gt) files="$files $gtf" ;; tiny) files="$files $tiny" ;; --*) files="$files $f" ;; *) files="$files $mx/$f" ;; esac
+        done
+        if "$out/m2" --backend ref --threads 1 --ids "$mx/tiny.ids" $files > /dev/null 2> "$out/refuse.err"; then
+            note FAIL "mod refusal ${c%%|*}: the loader accepted the set"
+        elif grep -Fq "${c#*|}" "$out/refuse.err"; then mod_refused=$((mod_refused + 1))
+        else note FAIL "mod refusal ${c%%|*}: $(head -1 "$out/refuse.err"), not '${c#*|}'"; fi
+    done
+    [ $mod_refused = $n_case ] && note PASS "mod refusals: $mod_refused of $n_case patched files and sets refused with their reason"
+elif [ -z "$gt_logits" ]; then
+    note SKIP "mods: the edition 3 synthetic model did not run"
+fi
+
+# ---- 2f. datum (chat and serve): one context across prompts, JSON mode, the server's APIs ----
 $cc -std=c17 -O2 -Wall -Wextra -I"$here/src" "$here/src/json_test.c" "$here/src/df_grammar.c" "$here/src/df_chat.c" "$here/src/df_json.c" \
     "$here/src/df_tok.c" "$here/src/df_gguf.c" -lm -o "$out/json_test"
 r=$("$out/json_test" | tail -1) && note PASS "JSON mode: $r" || note FAIL "JSON mode: $r"
@@ -293,14 +416,14 @@ fi
 # ---- 3. card ----
 ptx=$here/ptx/df_fwd.ptx; metal=$here/src/df_metal.metal
 ptx_sha=$(sum "$ptx"); ptx80_sha=$(sum "$here/ptx/df_fwd80.ptx"); metal_sha=$(sum "$metal")
-device=""; card_logits=""; card_root=""; tensor=""; prefill_root=""; mod_arg=""; mod_sha=""; mod_file=""; card_gt=""; card_mtp=""
+device=""; card_logits=""; card_root=""; tensor=""; prefill_root=""; kern_arg=""; kern_sha=""; kern_file=""; card_gt=""; card_mtp=""; card_smp=""
 [ "$ptx_sha" = "$(pin ptx_fwd)" ] || note FAIL "ptx/df_fwd.ptx is $ptx_sha, pinned $(pin ptx_fwd)"
 [ "$ptx80_sha" = "$(pin ptx_fwd80)" ] || note FAIL "ptx/df_fwd80.ptx is $ptx80_sha, pinned $(pin ptx_fwd80)"
 [ "$metal_sha" = "$(pin metal_fwd)" ] || note FAIL "src/df_metal.metal is $metal_sha, pinned $(pin metal_fwd)"
 check_card() {
     log=$1; shift
-    "$out/m3" $mod_arg "$mod_file" --ids "$here/fixtures/tiny.ids" --grid --check ref "$@" "$tiny" > "$log" 2>&1 &&
-        grep -Fq ", ptx $mod_sha" "$log" &&
+    "$out/m3" $kern_arg "$kern_file" --ids "$here/fixtures/tiny.ids" --grid --check ref "$@" "$tiny" > "$log" 2>&1 &&
+        grep -Fq ", ptx $kern_sha" "$log" &&
         grep -q "^check: the card's bytes equal the CPU's" "$log" &&
         [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$(pin tiny_logits)" ] &&
         [ "$(awk '/^grid root/ {print $3}' "$log")" = "$(pin tiny_root)" ]
@@ -308,19 +431,42 @@ check_card() {
 # edition 3: tiny_gt.gguf in front of tiny.gguf, every layer and the logits against the CPU
 check_card_gt() {
     log=$1; shift
-    "$out/m3" $mod_arg "$mod_file" --ids "$here/fixtures/tiny.ids" --grid --check ref "$@" "$gtf" "$tiny" > "$log" 2>&1 &&
-        grep -Fq ", ptx $mod_sha" "$log" &&
+    "$out/m3" $kern_arg "$kern_file" --ids "$here/fixtures/tiny.ids" --grid --check ref "$@" "$gtf" "$tiny" > "$log" 2>&1 &&
+        grep -Fq ", ptx $kern_sha" "$log" &&
         grep -q "^check: the card's bytes equal the CPU's" "$log" &&
         [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$(pin tiny_gt_logits)" ] &&
         [ "$(awk '/^grid root/ {print $3}' "$log")" = "$(pin tiny_gt_root)" ]
 }
-# MTP (CUDA and Metal): tiny_mtp.gguf in front of tiny.gguf, 40 greedy tokens; the logits must be those of plain steps
-# and the drafts' logits those of the CPU's run with the same flags (arguments: log, the CPU's draft digest, flags)
+# mods (L-9, CUDA and Metal): patch.mod.dpf in front of tiny_gt.gguf and tiny.gguf, every layer and the logits against the CPU
+check_card_mod() {
+    log=$1; shift
+    "$out/m3" $kern_arg "$kern_file" --ids "$here/fixtures/tiny.ids" --grid --check ref "$@" "$mx/patch.mod.dpf" "$gtf" "$tiny" > "$log" 2>&1 &&
+        grep -Fq ", ptx $kern_sha" "$log" &&
+        grep -q "^check: the card's bytes equal the CPU's" "$log" &&
+        [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$(pin mod_patch_logits)" ] &&
+        [ "$(awk '/^grid root/ {print $3}' "$log")" = "$(pin mod_patch_root)" ]
+}
+# scales (CUDA and Metal): scales.mod.dpf in front of the same pair; the bank goes up with the records in its copy
+check_card_scales() {
+    log=$1; shift
+    "$out/m3" $kern_arg "$kern_file" --ids "$here/fixtures/tiny.ids" --grid --check ref "$@" "$mx/scales.mod.dpf" "$gtf" "$tiny" > "$log" 2>&1 &&
+        grep -Fq ", ptx $kern_sha" "$log" &&
+        grep -q "^check: the card's bytes equal the CPU's" "$log" &&
+        [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$(pin mod_scales_logits)" ]
+}
+# a mod the backend cannot run yet is refused by name (arguments: log, reason, mod)
+check_card_mod_refused() {
+    log=$1; why=$2; shift 2
+    ! "$out/m3" $kern_arg "$kern_file" --ids "$here/fixtures/tiny.ids" "$@" "$gtf" "$tiny" > "$log" 2>&1 && grep -Fq "$why" "$log"
+}
+# MTP (CUDA and Metal): tiny_mtp.gguf in front of tiny.gguf, 40 tokens; the logits must be those of the CPU's plain
+# steps and the drafts' logits those of the CPU's run with the same flags (arguments: log, the CPU's logits digest,
+# its draft digest, flags)
 check_card_mtp() {
-    log=$1; want=$2; shift 2
-    "$out/m3" $mod_arg "$mod_file" --ids "$out/mtp.ids" --greedy 40 "$@" "$mtpf" "$tiny" > "$log" 2>&1 &&
-        grep -Fq ", ptx $mod_sha" "$log" &&
-        [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$mtp_logits" ] &&
+    log=$1; lgd=$2; want=$3; shift 3
+    "$out/m3" $kern_arg "$kern_file" --ids "$out/mtp.ids" --greedy 40 "$@" "$mtpf" "$tiny" > "$log" 2>&1 &&
+        grep -Fq ", ptx $kern_sha" "$log" &&
+        [ -n "$lgd" ] && [ "$(awk '/^logits digest/ {print $3}' "$log")" = "$lgd" ] &&
         [ -n "$want" ] && [ "$(awk '/^draft digest/ {print $3}' "$log")" = "$want" ]
 }
 # converter taps (CUDA): gtcal tap-card's records equal gtcal tap's, 9 sequences of 32 tokens (arguments: log, layers, batch, files)
@@ -334,16 +480,16 @@ if [ "$card" = 1 ] && [ -z "$card_be" ]; then
     note FAIL "CARD=1 and no supported GPU (NVIDIA CUDA or Apple Metal) on this machine"
 elif [ "$card" = 1 ]; then
     if [ "$card_be" = metal ]; then
-        mod_arg="--metal"; mod_file=$metal; mod_sha=$metal_sha
+        kern_arg="--metal"; kern_file=$metal; kern_sha=$metal_sha
         $cc $base $fl $omp -DDF_METAL "$here/src/m3.c" "$here/src/df_metal.m" $fwd $extra -fobjc-arc -framework Foundation -framework Metal -lm -o "$out/m3"
         [ -n "$tiny_logits" ] && build_ask -DDF_METAL "$here/src/df_metal.m" -fobjc-arc -framework Foundation -framework Metal
     else
-        mod_arg="--ptx"; mod_file=$ptx; mod_sha=$ptx_sha
-        $cc $base $fl $omp -DDF_CUDA "$here/src/m3.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/m3"
-        [ -n "$tiny_logits" ] && build_ask -DDF_CUDA "$here/src/df_card.c" -ldl
+        kern_arg="--ptx"; kern_file=$ptx; kern_sha=$ptx_sha
+        $cc $base $fl $omp -DDF_CUDA "$here/src/m3.c" "$here/src/df_card.c" $fwd $extra $dl -lm -o "$out/m3"
+        [ -n "$tiny_logits" ] && build_ask -DDF_CUDA "$here/src/df_card.c" $dl
     fi
     if [ -n "$tiny_logits" ]; then
-        check_ask "$mod_file" card
+        check_ask "$kern_file" card
         build_datum
         check_feed "$bin" "$target" 8 64 && note PASS "datum on the card: prompts on one context (checkpoints, rewinds, the stash), each answered as if alone" ||
             note FAIL "datum on the card: prompts on one context differ from each alone ($out/feed.got)"
@@ -376,9 +522,16 @@ elif [ "$card" = 1 ]; then
         else
             note FAIL "card: edition 3 synthetic model differs (logs: $out/card-gt.log, $out/card-gt-prefill.log)"
         fi
+        if check_card_mod "$out/card-mod.log" && check_card_mod "$out/card-mod-prefill.log" --prefill --batch 33 &&
+           check_card_scales "$out/card-mod-scales.log" && check_card_scales "$out/card-mod-scales-prefill.log" --prefill --batch 33 &&
+           check_card_mod_refused "$out/card-mod-splice.log" "a splice mod (L-9) has no card kernels yet" "$mx/in.mod.dpf"; then
+            note PASS "card: a patch mod and a scales mod match the CPU at every layer and in the logits, step and prefill; a splice mod is refused by name"
+        else
+            note FAIL "card: mods (logs: $out/card-mod*.log)"
+        fi
         if [ -n "$mtp_logits" ]; then
-            if check_card_mtp "$out/card-mtp.log" "$mtp_d3" --mtp 3 &&
-               check_card_mtp "$out/card-mtp-oracle.log" "$mtp_d3o" --mtp 3 --oracle "$out/mtp-oracle.ids" --prefill --batch 7 --grid --check ref &&
+            if check_card_mtp "$out/card-mtp.log" "$mtp_logits" "$mtp_d3" --mtp 3 &&
+               check_card_mtp "$out/card-mtp-oracle.log" "$mtp_logits" "$mtp_d3o" --mtp 3 --oracle "$out/mtp-oracle.ids" --prefill --batch 7 --grid --check ref &&
                grep -q "^check: the card's bytes equal the CPU's" "$out/card-mtp-oracle.log"; then
                 card_mtp=$mtp_logits
                 note PASS "card: MTP synthetic model, the drafts' logits and the tokens equal the CPU's (D 3: the block's drafts; drafts kept and rolled back, prefill)"
@@ -386,8 +539,18 @@ elif [ "$card" = 1 ]; then
                 note FAIL "card: MTP synthetic model differs (logs: $out/card-mtp.log, $out/card-mtp-oracle.log)"
             fi
         fi
+        if [ -n "$smp_logits" ]; then
+            if check_card_mtp "$out/card-smp.log" "$smp_logits" "$smp_d3" $smp --mtp 3 &&
+               check_card_mtp "$out/card-smp-oracle.log" "$smp_logits" "$smp_d3o" $smp --mtp 3 --oracle "$out/smp-oracle.ids" --prefill --batch 7 --check ref &&
+               grep -q "^check: the card's bytes equal the CPU's" "$out/card-smp-oracle.log"; then
+                card_smp=$smp_logits
+                note PASS "card: sampling, the drafts' logits and the drawn tokens equal the CPU's (D 3: the block's drafts; drafts kept and rolled back, prefill)"
+            else
+                note FAIL "card: sampling differs (logs: $out/card-smp.log, $out/card-smp-oracle.log)"
+            fi
+        fi
         if [ "$card_be" = cuda ]; then
-            $cc $base $fl $omp -DDF_CUDA "$here/src/gtcal.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/gtcal"
+            $cc $base $fl $omp -DDF_CUDA "$here/src/gtcal.c" "$here/src/df_card.c" $fwd $extra $dl -lm -o "$out/gtcal"
             if check_card_taps "$out/card-taps.log" 0,3,5 7 "$tiny" &&
                check_card_taps "$out/card-taps-gt.log" 1,2,7 32 "$gtf" "$tiny" &&
                { [ -z "$mtp_logits" ] || check_card_taps "$out/card-taps-mtp.log" 8 7 "$mtpf" "$tiny"; }; then
@@ -432,7 +595,7 @@ if [ $# -ge 2 ]; then
         elif [ "$model_logits" = "$(pin $want)" ]; then note PASS "real model on the CPU ($be): logits digest $model_logits"
         else note FAIL "real model on the CPU gave $model_logits, pinned $(pin $want)"; fi
         if [ "$card" = 1 ] && [ -n "$card_be" ]; then
-            "$out/m3" $mod_arg "$mod_file" --ids "$here/fixtures/model.ids" --prefill --batch 33 --greedy 27 "$1" "$2" > "$out/model-card.log" 2>&1 ||
+            "$out/m3" $kern_arg "$kern_file" --ids "$here/fixtures/model.ids" --prefill --batch 33 --greedy 27 "$1" "$2" > "$out/model-card.log" 2>&1 ||
                 note FAIL "real model on the card failed (log: $out/model-card.log)"
             model_card=$(awk '/^logits digest/ {print $3}' "$out/model-card.log")
             [ -n "$device" ] || device=$(awk '/^device / {sub(/^device /, ""); sub(/, ptx .*/, ""); print; exit}' "$out/model-card.log" | tr -d '"\\')
@@ -455,8 +618,9 @@ commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/
     printf ' "kernels": {'; awk '{printf "%s\"%s\": \"%s\"", (NR > 1 ? ", " : ""), $1, $2}' "$out/kernels.txt"; printf '},\n'
     printf ' "synthetic": {"file_sha256": "%s", "logits": "%s"},\n' "$tiny_sha" "$tiny_logits"
     printf ' "edition3": {"synthetic_logits": "%s", "synthetic_e2_logits": "%s", "synthetic_e4_logits": "%s", "refusals": %s},\n' "$gt_logits" "$gt_e2_logits" "$gt_e4_logits" "$gt_refused"
-    printf ' "mtp": {"synthetic_logits": "%s"},\n' "$mtp_logits"
-    printf ' "card": {"device": "%s", "backend": "%s", "ptx_sha256": "%s", "ptx80_sha256": "%s", "metal_sha256": "%s", "tensor_module": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "prefill_grid_root": "%s", "synthetic_gt_logits": "%s", "synthetic_mtp_logits": "%s", "model_logits": "%s"},\n' "$device" "$card_be" "$ptx_sha" "$ptx80_sha" "$metal_sha" "$tensor" "$card_logits" "$card_root" "$prefill_root" "$card_gt" "$card_mtp" "$model_card"
+    printf ' "mtp": {"synthetic_logits": "%s", "sample_logits": "%s"},\n' "$mtp_logits" "$smp_logits"
+    printf ' "mods": {"splice_logits": "%s", "patch_logits": "%s", "both_logits": "%s", "refusals": %s},\n' "$mod_in" "$mod_patch" "$mod_mix" "$mod_refused"
+    printf ' "card": {"device": "%s", "backend": "%s", "ptx_sha256": "%s", "ptx80_sha256": "%s", "metal_sha256": "%s", "tensor_module": "%s", "synthetic_logits": "%s", "synthetic_grid_root": "%s", "prefill_grid_root": "%s", "synthetic_gt_logits": "%s", "synthetic_mtp_logits": "%s", "sample_logits": "%s", "model_logits": "%s"},\n' "$device" "$card_be" "$ptx_sha" "$ptx80_sha" "$metal_sha" "$tensor" "$card_logits" "$card_root" "$prefill_root" "$card_gt" "$card_mtp" "$card_smp" "$model_card"
     printf ' "tokenizer": {"cases_sha256": "%s", "ids": "%s", "bytes": "%s"},\n' "$(pin tok_cases)" "$tok_ids" "$tok_bytes"
     printf ' "model": {"file_sha256": "%s", "table_sha256": "%s", "logits": "%s"}\n}\n' "$model_sha" "$table_sha" "$model_logits"
 } > "$out/receipt.json"

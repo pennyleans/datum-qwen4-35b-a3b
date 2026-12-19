@@ -88,7 +88,7 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
    that drafts D tokens needs at least D + 1 slots (df_card_slots) and every position's logits (not
    --last). Nonzero when the model has no MTP block or the arguments are refused. */
 int df_card_mtp(df_card *c, int on);
-int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st);
+int df_card_generate(df_card *c, int32_t y0, int n, int D, const df_sampler *s, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st);
 /* df_card_generate with the picks made on the card: fn receives each fed position's greedy token in
    place of its logits (nonzero: stop after it), and only tokens come back from the card. The same
    tokens, drafts and card bytes as df_card_generate. */
@@ -121,6 +121,10 @@ int df_card_stash_in(df_card *c, const void *host, const int32_t *ids, int from,
    SwiGLU output [n_ff_exp], before any H_64. A tapped layer's experts run position by position. */
 typedef void (*df_ffn_tap_fn)(void *user, int pos, int layer, const float *rec, int n);
 void df_card_ffn_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *user);
+/* The same taps with another record (gtcal tap-res-card, tools/train_think.py): the residual streams
+   [hc][n_embd] the FFN's output joins, the FFN's inject [hc] and its input cur [n_embd], what df_ctx_tap's
+   ffn_res, ffn_inject and ffn_inp give. */
+void df_card_res_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *user);
 #endif
 
 #ifndef DF_INFERENCE

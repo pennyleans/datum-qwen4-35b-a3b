@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 enum { DF_F32 = 0, DF_F16 = 1, DF_Q8_0 = 8, DF_Q4_K = 12, DF_Q5_K = 13, DF_Q6_K = 14,
-       DF_IQ4_XS = 23, DF_BF16 = 30,
+       DF_IQ4_XS = 23, DF_I8 = 24, DF_I32 = 26, DF_BF16 = 30,
        /* LAW.md edition 3 (L-2b): balanced ternary blocks in cint PT5 bytes, private ids */
        DF_GT1_XS = 1001, DF_GT2_XS = 1002, DF_GT1_E128 = 1003, DF_GT2_E128 = 1004, DF_GT4_E128 = 1005 };
 #define DF_IS_GT(t) ((t) >= DF_GT1_XS && (t) <= DF_GT4_E128)
@@ -47,6 +47,13 @@ uint64_t df_gguf_arr_u64(int elem_type, const uint8_t *p, uint64_t i);
 /* Array of strings: p points at count packed entries, each a 64-bit little-endian length and its
  * bytes. The header was bounds-checked when the file was opened. */
 int df_gguf_strs(const df_gguf *g, const char *key, uint64_t *count, const uint8_t **p);
+
+/* The mapping of the set's i-th file (0 = the first opened): nonzero when there is none. */
+int df_gguf_map(const df_gguf *g, int i, const uint8_t **p, size_t *n);
+/* L-9: n bytes of zeroed memory on whole pages of their own (a card can wrap them without a copy), or NULL;
+ * df_pages_free(p, n) gives them back. */
+void *df_pages(size_t n);
+void df_pages_free(void *p, size_t n);
 
 /* Bytes of one row block and elements per block for a tensor type; 0 when unsupported. */
 int df_type_block(int type, int *elems);

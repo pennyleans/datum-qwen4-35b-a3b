@@ -38,8 +38,7 @@ threads=${THREADS:-$( (getconf _NPROCESSORS_ONLN || sysctl -n hw.ncpu || echo 1)
 base="-std=c17 -ffp-contract=off -O2 -I$here/src"
 sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'; }
 build_tok
-lib=""; card_be=""
-for l in /usr/lib/wsl/lib/libcuda.so.1 /usr/lib/x86_64-linux-gnu/libcuda.so.1 /usr/lib64/libcuda.so.1; do [ -e "$l" ] && lib=$l; done
+lib=$cuda_lib; card_be=""
 if [ "$cpu" = 0 ]; then
     if [ -n "$lib" ]; then
         card_be=cuda
@@ -82,7 +81,7 @@ fi
 if [ "$digest" = 0 ]; then
     if [ "$card_be" = cuda ]; then
         target=$ptx
-        build_ask $cuda "$here/src/df_card.c" -ldl
+        build_ask $cuda "$here/src/df_card.c" $dl
     elif [ "$card_be" = metal ]; then
         target=$metal
         build_ask -DDF_METAL "$here/src/df_metal.m" -fobjc-arc -framework Foundation -framework Metal
@@ -99,9 +98,9 @@ if [ "$digest" = 0 ]; then
     where=$(sed -n 's/^device //p' "$out/run.log")
     speed=$(grep '^wall time' "$out/run.log")
 else
-    fwd="$here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
+    fwd="$here/src/df_model.c $here/src/df_mod.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
     if [ "$card_be" = cuda ]; then
-        $cc $base $fl $omp $cuda "$here/src/m3.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/m3"
+        $cc $base $fl $omp $cuda "$here/src/m3.c" "$here/src/df_card.c" $fwd $extra $dl -lm -o "$out/m3"
         "$out/m3" --ptx "$ptx" --ids "$out/prompt.ids" --prefill --last --greedy $((max - 1)) $stop "$model" ${table:+"$table"} > "$out/run.log"
         where=$(awk '/^device / {sub(/^device /, ""); sub(/, ptx .*/, ""); print; exit}' "$out/run.log")
         speed=$(grep '^card time' "$out/run.log")

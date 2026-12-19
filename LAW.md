@@ -6,6 +6,9 @@ adds storage and changes nothing before it: five block types (L-2b; four balance
 codes), an exact Walsh-Hadamard rotation at the routed experts and the n-gram rows of a file that uses
 them (L-5b), and their refusals (L-8b). A file without edition 3 tensors gives its edition 2 bytes, and every
 edition 2 digest stands. An earlier draft named edition 3 was withdrawn on 2026-12-13, before any release.
+Edition 3.2 (draft, 2026-12-18) adds mods (L-9): files in front of a model that write experts
+into it at load or add experts to its choice. A set without a mod gives its edition 3 bytes. It also
+adds sampling to L-7; temperature 0 is the argmax, so every greedy digest stands.
 Route: own runtime on the stock GGUF.
 The law fixes, for every operation a forward pass of Qwen4-35B-A3B needs, one result in bytes.
 `src/df_ref.c` is the definition; this page says what it does. Any backend (SIMD, threads, a card)
@@ -206,12 +209,28 @@ Pinned at M2 (`src/df_math.c`, `src/df_trig.c`):
 | `sin`, `cos` | the correctly rounded binary32 value, by integer arithmetic: 288 fraction bits, 2/pi to 384 bits, Taylor series, a rounding test that widens on failure. Domain: magnitude below 2^32; beyond it is a refusal. | 0 ulp on 276,996 inputs against 400-bit mpmath |
 | RoPE base step | the constant `0x1.356656p-1f`, the correctly rounded 1e7^(-1/32). The loader refuses any other `freq_base` or rotated width until its constant is pinned. | exact |
 
-`log` for the sampler is still to pin.
-
 ## L-7 Selection
 
-Top-k: larger value first, then lower index. Comparisons only. Sampling will be integer
-arithmetic on a counter-based generator (M2).
+Top-k: larger value first, then lower index. Comparisons only.
+
+Sampling (edition 3.2, draft; `df_sample` in `src/df_common.c`). Settings: a seed (unsigned
+64-bit), a temperature `T`, `top_k` from 1 to 256 and `top_p`. `T` and `top_p` are read as whole
+millionths (at most six decimals); `T` is that count divided by 10^6 in binary32, one rounding.
+`T = 0` or `top_k = 1` is the argmax by the top-k rule. Otherwise the token at position `q` is drawn
+from the logits `l` of position `q - 1`:
+
+1. `i_0 .. i_{K-1}`: the `top_k` largest logits by the top-k rule.
+2. `w_j = floor(exp((l[i_j] - l[i_0]) / T) * 2^24)`, `exp` of L-6, the subtraction and the division
+   in binary32 with one rounding each; `w_0 = 2^24`.
+3. The shortest prefix `i_0 .. i_{m-1}` whose sum `S` meets `S * 10^6 >= top_p * (w_0 + ... + w_{K-1})`,
+   in integers (`top_p` in millionths, 1 to 10^6).
+4. `r` = SplitMix64's finalizer on `seed + (q + 1) * 0x9E3779B97F4A7C15`, all modulo 2^64;
+   `u = ((r >> 32) * S) >> 32`.
+5. The pick is the first `i_j` whose running sum `w_0 + ... + w_j` exceeds `u`.
+
+A draw depends on the seed, `q` and the logits of `q - 1` alone, so MTP drafts drawn by the same rule
+leave a run's tokens and bytes those of a run without drafts. `ask` with one prompt a line draws
+prompt `n` (counted from 0) with seed `+ n`, the answer that prompt gets alone with that seed.
 
 ## L-8 Refusal
 
@@ -242,6 +261,69 @@ and GT2_XS rows as stored, a run of 32 trits at a time, and form the same intege
 `df_int_block`; they refuse any other edition 3 product. The n-gram table rows are decoded and rotated on
 the host, as on the CPU. The Metal kernels run on an Apple M4 (see the evidence table).
 
+## L-9 Mods (edition 3.2, draft)
+
+A mod is a file in the GGUF container layout, named `*.mod.dpf`, given ahead of a model's files; a mod after a model file is
+refused. It changes no operation of this law: a patch mod writes experts into the base before any backend
+reads them, and a splice mod adds experts that the router may choose. Mods mount in the order given.
+`df_mod_mount` in `src/df_mod.c` is the definition.
+
+Keys: `datum.mod.version` (U32) 1; `datum.mod.name`, printable ASCII without spaces, 1 to 71 bytes;
+`datum.mod.base_sha256`, 64 lowercase hex digits, the SHA-256 of the set's first file that is not a mod;
+optional `datum.mod.engram_sha256`, the same for the set's second file (the n-gram table file of a release
+set), checked when the set has a second file; `datum.mod.mode`, `patch` or `splice`; `datum.mod.layers`,
+U32 array, strictly ascending, each below the layer count (the MTP block counts); `datum.gt.law_edition` 3.
+A mod pins no other mod. Hashing reads each pinned file once per load (about 2 minutes for a 15.7 GB file
+on one core).
+
+Tensors, for each listed layer L, K experts (K from `ffn_down_exps.weight`):
+
+| Tensor | Type and shape | Mode |
+|---|---|---|
+| `blk.L.mod.ffn_gate_exps.weight`, `blk.L.mod.ffn_up_exps.weight`, `blk.L.mod.ffn_down_exps.weight` | DF_GT1_XS or DF_GT2_XS, the base bank's shape with K experts | both |
+| `blk.L.mod.ffn_gate_inp.weight` | F32 [n_embd, K], finite, no -0.0 | splice; patch, optional |
+| `blk.L.mod.expert_ids` | I32 [K], strictly ascending in 0 .. n_expert - 1 | patch |
+| `blk.L.mod.gate_margin` | F32 [K], each 0 or more (+inf allowed), no -0.0 | splice |
+| `blk.L.mod.scale_ids` | I32 [S], strictly ascending in 0 .. n_expert - 1 | patch, optional |
+| `blk.L.mod.ffn_gate_exps.scales`, `blk.L.mod.ffn_up_exps.scales` | I8 [10 n_embd / 256, n_ff_exp, S] | patch, with `scale_ids` |
+| `blk.L.mod.ffn_down_exps.scales` | I8 [10 n_ff_exp / 256, n_embd, S] | patch, with `scale_ids` |
+
+Patch: for each id, the loader copies the mod's gate, up and down rows (and router rows, if given) over
+that expert of layer L in a copy of the bank (and of the router) made at load; layer L reads the copy,
+and the mapped files are never written. Only the banks and routers a patch writes are copied. A patch
+writes only into a file the mod pins. The types are the base bank's. The set then gives the bytes of
+base files with those rows written in.
+
+Scales: a patch mod may also give, for the base experts in `scale_ids`, a record of 10 bytes for every
+block of their gate, up and down rows, in the order of the blocks: d (binary16) and ls[8], the block's
+bytes 0 to 1 and 4 to 11 in L-2b. A layer of a patch mod holds whole experts, scales, or both; K counts
+the whole experts only. The banks must be GT1_XS or GT2_XS with rows of whole blocks. Each record must
+pass L-8b rules 1 and 3 as its block would. The set gives the bytes of base files with each record
+written over its block; the pages are not written: the CPU puts the records into a copy of the expert's
+rows as it reads them, and a card into the copy of the bank it uploads. An expert takes whole rows or
+scales from one mod, never both and never from two mods.
+
+Splice: the router of each spliced expert gives z_k (an L-4 dot of the layer input, as for the base
+router), and s_k = z_k - margin_k. Let b be the base logit of the layer's n_used-th pick. If no s_k > b,
+the layer is the base's layer. Otherwise the n_used picks are the largest under the key (base pick: its
+logit; spliced expert with s_k > b: s_k), larger first; ties: a base pick before a spliced expert, base
+picks in their order, spliced experts in mount order. The weights are the softmax (L-6) of the n_expert base
+logits followed by every z_k of the layer, entered or not, taken at the picks and normalized as for the base
+(so a large z_k behind a large margin lowers the picks' sum, down to the base's floor of 2^-14). A spliced
+expert reads H_64 x and H_64 h (L-5b), so its base must be edition 3 with `datum.gt.routed_hadamard` true.
+Spliced experts of one layer: at most 256.
+
+Refusals, besides L-8b on every edition 3 block of a mod: a key above missing or out of its range; a
+mod tensor that is no part of its layers and mode, or a name twice; a part with another type, shape, or
+data not at a multiple of 64 bytes; a pin that is not the file's SHA-256 (`--allow-base-mismatch` runs the
+set and prints that the run is not a law run); a set of only mods; a mod after a model file; a splice mod
+over a base that is not edition 3 with `routed_hadamard`; in a patch, a type other than the base bank's, a
+router patch over a router that is not F32, a write into a file the mod does not pin, an expert written
+by two mods, scales over a bank that is not GT1_XS or GT2_XS or not in a pinned file, a record that fails
+L-8b rule 1 or 3, `.scales` without `scale_ids`, or an expert in both `expert_ids` and `scale_ids`. Tools that read the base itself (`gtcal`) refuse mods. Backends: every system runs patch and scales
+mods (no private view of a file is taken); the CUDA and Metal backends run a patch mod on its bank copies,
+put a bank with a mod's scales on the card from a copy, and refuse splice mods until they have their kernels.
+
 ## Evidence at edition 3 (`sh check.sh`)
 
 | Check | Result |
@@ -265,6 +347,30 @@ the host, as on the CPU. The Metal kernels run on an Apple M4 (see the evidence 
 | The CUDA emulation: converter records from `gtcal tap-card` (the card in passes of 7 or 32 positions, a fresh context per sequence of 32) against `gtcal tap` (CPU steps), 9 sequences of `fixtures/tiny.ids`: edition 2 layers 0, 3, 5; edition 3 layers 1, 2, 7; the MTP block alone | the same bytes |
 | Real release pair (`Qwen4-35B-A3B-GT1.dpf` `72538268...ea5f36` with `Qwen4-35B-A3B-GT1-engram.dpf` `c7810a76...54c34`), check prompt and 27 greedy steps (`check.sh` step 4): x86-64 AVX2 (24 threads) and RTX 3090 Ti CUDA on WSL, Apple M4 NEON and Apple M4 Metal on macOS (24 GB Mac mini), and with MTP drafts (D 3, 16 of 33 kept) on x86-64 CPU, Apple M4 NEON, RTX 3090 Ti CUDA and Apple M4 Metal | one logits digest in every run, `439cbeac...af63a44`, pinned as `gt_model_logits` |
 | Every edition 2 digest in `DIGESTS` | unchanged |
+
+## Evidence for mods (edition 3.2, draft; `sh check.sh`, `sh run_m3.sh`)
+
+| Check | Result |
+|---|---|
+| `fixtures/birth.mod.dpf` (splice, layers 0, 2, 4, 6, 3 experts each, down all zero, margins +inf) and `out.mod.dpf` (margins 1e6) in front of `tiny_gt.gguf` and `tiny.gguf`, written by `tools/make_tiny_mod.py`, 300 positions, AVX2, all threads | the base's logits digest `bb215928...743a86`, no expert enters |
+| `in.mod.dpf` (margins 0), `patch.mod.dpf` (layers 1, 2, 7, experts 1 and 5, router rows at 7, pins `tiny.gguf` as the second file) and the two together: scalar, 1 thread, token by token; AVX2, 1 thread, token by token; AVX2, all threads, layer by layer | one digest each: `06dba8e1...2d04f1` (474 entries), `bba24751...3988d8`, `617c7b9b...cc4c29` |
+| Copies of `tiny_gt.gguf` and `tiny.gguf` with `patch.mod.dpf`'s rows written in (`fixtures/mod_patch.equiv`), with no mod and with `in.mod.dpf` in front (`--allow-base-mismatch`) | `bba24751...3988d8` and `617c7b9b...cc4c29` |
+| `scales.mod.dpf` (scales for layer 0's 8 experts and experts 2 and 6 of layers 2 and 3, the merged gate and up bank at 2; expert 3 of layer 2 whole) and `scales_patch.mod.dpf` (the same experts whole: the base's blocks with those records written in, and expert 3): scalar, 1 thread, token by token; AVX2, 1 thread, token by token; AVX2, all threads, layer by layer | one digest, `7bd0e77a...c5e5bf`; with `patch.mod.dpf`, in either order, `0d126e69...572505` |
+| 38 cases: 28 byte patches of the mod files (`fixtures/mod.refuse`) and 10 sets (a wrong patch type, one expert patched twice, only mods, a wrong base, a mod after the model, a splice over an edition 2 base, scales over an IQ4_XS bank, one expert's scales from two mods, whole experts without a down bank beside scales, `.scales` without `scale_ids`) | each refused with its reason |
+| CUDA emulation (`-DDF_EMU`): `scales.mod.dpf` in front of the base, token by token (`--fuse 0`, `13`) and in passes of 33 (tensor kernels) and 7 positions | equal to the CPU at every position and layer; `7bd0e77a...c5e5bf` |
+| CUDA emulation (`-DDF_EMU`): `patch.mod.dpf` in front of the base, token by token (`--fuse 0`, `13`) and in passes of 33 positions with the tensor kernels | equal to the CPU at every position and layer; `bba24751...3988d8`, grid root `ce54e0c6...07c476`; `in.mod.dpf` refused by name |
+| Every edition 3 and edition 2 digest in `DIGESTS` | unchanged |
+
+## Evidence for sampling (edition 3.2, draft; `sh check.sh`, `sh run_m3.sh`)
+
+| Check | Result |
+|---|---|
+| `tiny_mtp.gguf` in front of `tiny.gguf`, 20 prompt ids, 40 tokens drawn with `--temp 0.6 --top-k 20 --top-p 0.95 --seed 7`: plain steps; drafts D 3; drafts D 1, 3, 7 that are the drawn tokens with every fifth one wrong (kept and rolled back), prefill; scalar and AVX2 | one logits digest `a96282b6...703227`, tokens unlike the greedy run's; the block's drafts (D 3), drawn with their own positions, `ae5f26fe...a85cbe`. A draft drawn with a wrong position would change only how many drafts are kept, not a byte; the fixture's block drafts are never kept, so the rate is a check for the real model |
+| `tools/check_sample.py`: the five steps above written again in Python (binary32 by numpy, `fma` exact in fractions), on the plain run's logits | 41 of 41 draws equal |
+| `--temp 0`; `--temp 0.6 --top-k 1` with drafts D 3 | the greedy digest `1b1e3edb...2b875` |
+| `ask`, three copies of one prompt on one load with seed 5, against three lone runs with seeds 5, 6, 7 (scalar, AVX2, card) | equal, `15d7af01...dded80` |
+| CUDA emulation (`-DDF_EMU`): drafts D 3, and the drawn tokens as drafts with every fifth one wrong in passes of 7, against the CPU | equal at every position; `a96282b6...703227` |
+| CUDA on an RTX 3090 Ti (WSL) and an A100-SXM4-80GB, the card legs of `check.sh`: the drafts D 3 drawn on the card, kept and rolled back, steps and prefill; `ask` with three seeds on one load | the drafts' logits and the drawn tokens equal the CPU's; `ask` at `15d7af01...dded80`. The Metal leg is written; its receipt is to come |
 
 ## Evidence at M1
 
