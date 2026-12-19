@@ -56,6 +56,7 @@ typedef struct {
     uint8_t *cpu;
     size_t len;
     __unsafe_unretained id<MTLBuffer> buf;
+    int deferred;   /* registered while g_defer: wired only once something asks for it (the MTP block) */
 } mtl_reg;
 
 #define MAX_REGS 4096
@@ -87,6 +88,11 @@ static uint8_t *g_arena_cpu;
 static uint64_t g_arena_gpu;
 static size_t g_arena_used, g_arena_cap;
 
+/* The MTP block's tensors stay out of the residency set until MTP is turned on (df_card_mtp): a plain
+   run wires ~1/41 less of the model. */
+static int g_defer, g_ndef;
+static size_t g_def_bytes;
+static __unsafe_unretained id<MTLBuffer> g_def[1024];
 static void mtl_register_buf(id<MTLBuffer> b, uint8_t *cpu, uint64_t gpu, size_t len, int wire) {
     if (!b) refuse("MTLBuffer nil", 0);
     if (!g_keep_bufs) g_keep_bufs = [[NSMutableArray alloc] initWithCapacity:1024];
@@ -96,8 +102,10 @@ static void mtl_register_buf(id<MTLBuffer> b, uint8_t *cpu, uint64_t gpu, size_t
     g_regs[g_nregs].cpu = cpu;
     g_regs[g_nregs].len = len;
     g_regs[g_nregs].buf = b;
+    g_regs[g_nregs].deferred = wire == 2 && g_rset && g_defer && g_ndef < 1024;   /* 2: a zero-copy tensor */
     g_nregs++;
-    if (wire && g_rset) {
+    if (g_regs[g_nregs - 1].deferred) { g_def[g_ndef++] = b; g_def_bytes += len; }
+    else if (wire && g_rset) {
         [g_rset addAllocation:b];
         g_rset_dirty = 1;
         g_wired_bytes += len;
@@ -120,6 +128,14 @@ static void mtl_commit_residency(void) {
         [g_rset requestResidency];
         g_rset_dirty = 0;
     }
+}
+static void mtl_wire_deferred(void) {
+    if (!g_ndef || !g_rset) return;
+    for (int i = 0; i < g_ndef; i++) [g_rset addAllocation:g_def[i]];
+    for (int i = 0; i < g_nregs; i++) g_regs[i].deferred = 0;
+    g_wired_bytes += g_def_bytes;
+    g_ndef = 0; g_def_bytes = 0; g_rset_dirty = 1;
+    mtl_commit_residency();
 }
 
 static double g_gpu_s;     /* GPU seconds of the command buffers waited for: each one's GPUEndTime - GPUStartTime */
@@ -190,7 +206,7 @@ static cu_ptr dev_zerocopy_ro(const void *host_ptr, size_t bytes) {
     for (int i = g_nregs - 1; i >= 0; i--) {
         uintptr_t r0 = (uintptr_t)g_regs[i].cpu;
         uintptr_t r1 = r0 + g_regs[i].len;
-        if (addr >= r0 && addr + bytes <= r1) {
+        if (addr >= r0 && addr + bytes <= r1 && (g_defer || !g_regs[i].deferred)) {
             return (cu_ptr)(g_regs[i].gpu + (addr - r0));
         }
     }
@@ -200,7 +216,7 @@ static cu_ptr dev_zerocopy_ro(const void *host_ptr, size_t bytes) {
                                               options:MTLResourceStorageModeShared
                                           deallocator:nil];
     if (b) {
-        mtl_register_buf(b, (uint8_t *)base, b.gpuAddress, len, 1);
+        mtl_register_buf(b, (uint8_t *)base, b.gpuAddress, len, 2);
         return (cu_ptr)(b.gpuAddress + (addr - base));
     }
     /* Fallback copy if host_ptr is not mmap-compatible. */
@@ -1090,6 +1106,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             const df_layer *y = &m->L[il];
             clayer *L = &c->L[il];
             df_dlayer d;
+            g_defer = il == m->n_layer;   /* the MTP block */
             df_job *j;
             memset(&d, 0, sizeof d);
             for (int b = 0; b < 2; b++) {
@@ -1205,6 +1222,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             L->L = put(c, &d, sizeof d);
         }
 
+        g_defer = 0;
         c->head_norm = fvec(c, m->head_norm, (size_t)hcd);
         decode_next = opt_f32_down; job(c, m->head_down, 0, hcd, lr, g->xn, g->lo, DF_POST_SCALE_SILU);
         c->head_down = stage(c, "head_down", 1);
@@ -1213,6 +1231,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         job(c, m->output, 0, E, m->n_vocab, g->cur, g->logits, DF_POST_NONE);
         c->head_out = stage(c, "head_out", 0);
         if (m->mtp) {   /* the MTP block's own products: eh_proj stream by stream, its head mixer; the output is the trunk's */
+            g_defer = 1;
             c->mtp_hnorm = fvec(c, m->mtp_hnorm, (size_t)hcd); c->mtp_enorm = fvec(c, m->mtp_enorm, (size_t)E);
             c->mtp_head_norm = fvec(c, m->mtp_head_norm, (size_t)hcd);
             for (int s = 0; s < hc; s++) job(c, m->mtp_eh, 0, 2 * E, E, c->mp + 8 * (cu_ptr)E * (cu_ptr)s, g->res + 4 * (cu_ptr)E * (cu_ptr)s, DF_POST_NONE);
@@ -1222,6 +1241,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             { df_job *j = job(c, m->mtp_head_up, 0, lr, hcd, g->lo, c->pr, DF_POST_GATE); j->aux = g->xn; }
             c->mtp_up = stage(c, "mtp_head_up", 0);
             c->mh = floats(c, (size_t)hcd);
+            g_defer = 0;
         }
 
 #define K(nm, bx) c->nm = kget(c, #nm, &bx, 1)
@@ -2094,6 +2114,7 @@ int df_card_mtp(df_card *c, int on) {
     pre_drop();
     if (!on) { c->mtp_on = 0; return 0; }
     if (!c->m->mtp) return 1;
+    mtl_wire_deferred();
     if (!c->sd) c->sd = room(c, (size_t)DF_MTP_MAX * (size_t)c->rec_n) - c->rec;     /* a snapshot per draft */
     c->mtp_on = 1;
     return 0;
