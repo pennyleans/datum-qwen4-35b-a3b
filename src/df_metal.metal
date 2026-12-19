@@ -2700,9 +2700,6 @@ static inline half tt_hbyte(threadgroup const uchar4 *v, int e) { return (half)(
 /* SPLIT: two accumulators a stripe (sa on its first 16 terms, sb on the last 16), Q6_K only. Every
    other coded type has sa == sb, so one accumulator d over all 32 terms gives sa * d, the same integer
    (|sa * d| < 2^24) and so the same float as sa * da + sb * db. */
-#ifndef DF_TTX
-#define DF_TTX 0   /* the host defines it only for a measurement: 1 no products, 2 no device reads in staging */
-#endif
 template<int JM, bool SPLIT, int NM>
 static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
                              int ty, int n, int pl, int ncf, int t, thread float *out) {
@@ -2726,7 +2723,7 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
             for (int u0 = t; u0 < (NM * TT_ROWS + TT_COLS) * J; u0 += TT_THREADS) if (u0 < NM * TT_ROWS * J) {
                 const int u = u0;
                 const int rr = (u & (TT_ROWS - 1)) + TT_ROWS * ((u >> 5) % NM), jj = (u >> 5) / NM, k = ch + 32 * jj;
-                const u64 wp = (DF_TTX & 2) ? 0 : wrow[rr];
+                const u64 wp = wrow[rr];
                 run_t R;
                 if (wp) run_load(ty, CU8(wp), pl, k, k & 7, &R);
                 else { UNROLL_ALL for (int c = 0; c < 4; c++) { R.A[c] = 0u; R.B[c] = 0u; } R.sa = R.sb = R.mn = 0; R.dw = R.dmin = 0.0f; }
@@ -2737,7 +2734,7 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
             } else {
                 const int u = u0 - NM * TT_ROWS * J;
                 const int cc = u & (TT_COLS - 1), jj = u >> 5, k = ch + 32 * jj;
-                const u64 xp = (DF_TTX & 2) ? 0 : xcol[cc];
+                const u64 xp = xcol[cc];
                 tt_col h; h.fx = 0.0f; h.xs = 0;
                 uint4 a = uint4(0u), b = uint4(0u);
                 if (xp) {
@@ -2758,7 +2755,7 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
                 sh.cs[jj][cc] = h;
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
-            for (int jj = 0; jj < ((DF_TTX & 1) ? 0 : J); jj++) {
+            for (int jj = 0; jj < J; jj++) {
                 simdgroup_float8x8 da[NM][4], db[NM][SPLIT ? 4 : 1];
                 UNROLL_ALL for (int m = 0; m < NM; m++) {
                     UNROLL_ALL for (int cf = 0; cf < 4; cf++) da[m][cf] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
