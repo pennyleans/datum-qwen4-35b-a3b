@@ -19,11 +19,16 @@ struct df_run {
     float *lg;                  /* the logits of the last fed position */
     int n_ctx, n_keep, pos;
     int32_t *ids;               /* the ids the context holds */
+    int32_t *ps;                /* per cell: the first cell of its picture, or -1 for a text cell */
+    uint8_t (*key)[32];         /* per picture cell: its picture's key */
+    /* the prompt being fed: its cells' pictures and keys, and where its rows come from */
+    int32_t *nps; uint8_t (*nkey)[32];
+    const df_run_pic *pics; int n_pics; df_rows_fn rows; void *rows_user;
     int *ck_pos;                /* each checkpoint's position (-1: none) */
     unsigned *ck_used, tick;    /* when each checkpoint was last saved or used */
     char device[160];
     /* the stash: conversations set aside in host memory, each a checkpoint and the caches before it */
-    struct stash { int32_t *ids; int pos; void *host; size_t bytes; unsigned used; } *st;
+    struct stash { int32_t *ids, *ps; uint8_t (*key)[32]; int pos; void *host; size_t bytes; unsigned used; } *st;
     int n_st, cap_st, restored;
     size_t st_cap, st_bytes;
 };
@@ -38,6 +43,13 @@ struct df_run {
 #define B_STASH_OUT(r, s, h) df_card_stash_out((r)->c, s, h)
 #define B_STASH_IN(r, h, i, f, p) df_card_stash_in((r)->c, h, i, f, p)
 #define B_BIND(r) df_card_bind((r)->c)
+#ifdef DF_METAL
+#define B_PICTURE(r, rows, nx, ny) ((void)(rows), (void)(nx), (void)(ny), 1)
+#define B_HAS_PICTURES 0
+#else
+#define B_PICTURE(r, rows, nx, ny) df_card_feed_picture((r)->c, rows, nx, ny, NULL, NULL)
+#define B_HAS_PICTURES 1
+#endif
 #else
 #define B_PREFILL(r, t, n, from, fn, u) df_prefill((r)->c, t, n, from, fn, u)
 #define B_STEP(r, id) df_step((r)->c, id, (r)->lg)
@@ -48,6 +60,8 @@ struct df_run {
 #define B_STASH_OUT(r, s, h) df_ctx_stash_out((r)->c, s, h)
 #define B_STASH_IN(r, h, i, f, p) df_ctx_stash_in((r)->c, h, i, f, p)
 #define B_BIND(r) ((void)(r))
+#define B_PICTURE(r, rows, nx, ny) df_feed_picture((r)->c, rows, nx, ny, NULL, NULL)
+#define B_HAS_PICTURES 1
 #endif
 
 df_run *df_run_open(const char *target, const char **paths, int n_paths, int n_ctx, int n_keep, char *err, int cap) {
@@ -58,7 +72,11 @@ df_run *df_run_open(const char *target, const char **paths, int n_paths, int n_c
     r->ids = (int32_t *)calloc((size_t)n_ctx, sizeof(int32_t));
     r->ck_pos = (int *)malloc((size_t)n_keep * sizeof(int));
     r->ck_used = (unsigned *)calloc((size_t)n_keep, sizeof(unsigned));
-    if (!r->ids || !r->ck_pos || !r->ck_used) { snprintf(err, (size_t)cap, "host memory"); df_run_close(r); return NULL; }
+    r->ps = (int32_t *)malloc((size_t)n_ctx * sizeof(int32_t));
+    r->nps = (int32_t *)malloc((size_t)n_ctx * sizeof(int32_t));
+    r->key = (uint8_t (*)[32])calloc((size_t)n_ctx, 32);
+    r->nkey = (uint8_t (*)[32])calloc((size_t)n_ctx, 32);
+    if (!r->ids || !r->ck_pos || !r->ck_used || !r->ps || !r->nps || !r->key || !r->nkey) { snprintf(err, (size_t)cap, "host memory"); df_run_close(r); return NULL; }
     for (int i = 0; i < n_keep; i++) r->ck_pos[i] = -1;
 #ifdef DF_CUDA
     df_model_direct(1);
@@ -109,8 +127,9 @@ void df_run_close(df_run *r) {
     free(r->lg);
 #endif
     if (r->m) df_model_free(r->m);
-    for (int i = 0; i < r->n_st; i++) { free(r->st[i].ids); free(r->st[i].host); }
+    for (int i = 0; i < r->n_st; i++) { free(r->st[i].ids); free(r->st[i].ps); free(r->st[i].key); free(r->st[i].host); }
     free(r->st);
+    free(r->ps); free(r->nps); free(r->key); free(r->nkey);
     free(r->ids); free(r->ck_pos); free(r->ck_used); free(r);
 }
 
@@ -120,6 +139,7 @@ int df_run_ctx(const df_run *r) { return r->n_ctx; }
 int df_run_pos(const df_run *r) { return r->pos; }
 const int32_t *df_run_ids(const df_run *r) { return r->ids; }
 const float *df_run_logits(const df_run *r) { return r->lg; }
+int df_run_has_pictures(const df_run *r) { (void)r; return B_HAS_PICTURES; }
 
 void df_run_reset(df_run *r) {
     B_BIND(r);
@@ -134,13 +154,30 @@ static void last_logits(void *user, int pos, const float *logits) {
     if (logits != r->lg) memcpy(r->lg, logits, sizeof(float) * (size_t)r->m->n_vocab);
 }
 
-/* Feed ids[pos .. to) on top of what the context holds; the logits of the last one when want. */
+/* Feed ids[pos .. to) on top of what the context holds: text in runs, each picture whole; the logits of the
+   last one (a text cell) when want. */
 static int feed(df_run *r, const int32_t *ids, int to, int want) {
-    int T = to - r->pos;
-    if (T <= 0) return 0;
-    memcpy(r->ids + r->pos, ids + r->pos, sizeof(int32_t) * (size_t)T);
-    if (B_PREFILL(r, ids + r->pos, T, want ? T - 1 : T, want ? last_logits : NULL, r)) return 1;
-    r->pos = to;
+    while (r->pos < to) {
+        int pi = -1;
+        for (int i = 0; i < r->n_pics; i++) if (r->pics[i].at >= r->pos && r->pics[i].at < to) { pi = i; break; }
+        int end = pi >= 0 ? r->pics[pi].at : to, T = end - r->pos;
+        if (T > 0) {
+            int w = want && end == to;
+            memcpy(r->ids + r->pos, ids + r->pos, sizeof(int32_t) * (size_t)T);
+            for (int t = r->pos; t < end; t++) r->ps[t] = -1;
+            if (B_PREFILL(r, ids + r->pos, T, w ? T - 1 : T, w ? last_logits : NULL, r)) return 1;
+            r->pos = end;
+        }
+        if (pi < 0) break;
+        const df_run_pic *q = &r->pics[pi];
+        int len = q->nx * q->ny;
+        if (q->at + len > to) return 1;
+        const float *rows = r->rows ? r->rows(r->rows_user, pi) : NULL;
+        if (!rows || B_PICTURE(r, rows, q->nx, q->ny)) return 1;
+        memcpy(r->ids + q->at, ids + q->at, sizeof(int32_t) * (size_t)len);
+        for (int t = q->at; t < q->at + len; t++) { r->ps[t] = q->at; memcpy(r->key[t], q->key, 32); }
+        r->pos = q->at + len;
+    }
     return 0;
 }
 
@@ -160,13 +197,20 @@ static void save(df_run *r, int at) {
 void df_run_stash(df_run *r, size_t bytes) { r->st_cap = bytes; }
 void df_run_stash_stats(const df_run *r, int *n, size_t *bytes, int *restored) { *n = r->n_st; *bytes = r->st_bytes; *restored = r->restored; }
 
-static int lcp(const int32_t *a, int na, const int32_t *b, int nb) {
+/* The cells two sequences share from the start: the same id, and for picture cells the same picture key and
+   start; never part of a picture. */
+typedef struct { const int32_t *ids, *ps; const uint8_t (*key)[32]; int n; } cells;
+static int lcp(cells a, cells b) {
     int k = 0;
-    while (k < na && k < nb && a[k] == b[k]) k++;
+    while (k < a.n && k < b.n && a.ids[k] == b.ids[k] && a.ps[k] == b.ps[k] && (a.ps[k] < 0 || !memcmp(a.key[k], b.key[k], 32))) k++;
+    if (k > 0 && k < a.n && a.ps[k] >= 0 && a.ps[k] == a.ps[k - 1]) k = a.ps[k];
+    if (k > 0 && k < b.n && b.ps[k] >= 0 && b.ps[k] == b.ps[k - 1]) k = b.ps[k];
     return k;
 }
+static cells live(const df_run *r, int n) { cells c = {r->ids, r->ps, (const uint8_t (*)[32])r->key, n}; return c; }
+static cells prompt(const df_run *r, const int32_t *ids, int n) { cells c = {ids, r->nps, (const uint8_t (*)[32])r->nkey, n}; return c; }
 static void drop(df_run *r, int i) {
-    free(r->st[i].ids); free(r->st[i].host);
+    free(r->st[i].ids); free(r->st[i].ps); free(r->st[i].key); free(r->st[i].host);
     r->st_bytes -= r->st[i].bytes;
     r->st[i] = r->st[--r->n_st];
 }
@@ -179,11 +223,12 @@ static void stash_live(df_run *r, int same) {
     int pos = r->ck_pos[k];
     for (int i = 0; i < r->n_st; i++) {
         struct stash *e = &r->st[i];
-        int l = lcp(e->ids, e->pos, r->ids, pos);
+        cells ec = {e->ids, e->ps, (const uint8_t (*)[32])e->key, e->pos};
+        int l = lcp(ec, live(r, pos));
         if (l == pos) { e->used = ++r->tick; return; }             /* held already, or a longer one */
         if (l == e->pos) { drop(r, i); i--; }                       /* this one goes further */
     }
-    size_t bytes = B_STASH_BYTES(r, pos) + (size_t)pos * sizeof(int32_t);
+    size_t bytes = B_STASH_BYTES(r, pos) + (size_t)pos * (2 * sizeof(int32_t) + 32);
     if (bytes > r->st_cap) return;
     while (r->n_st && r->st_bytes + bytes > r->st_cap) {             /* the one used longest ago goes */
         int o = 0;
@@ -196,9 +241,12 @@ static void stash_live(df_run *r, int same) {
         if (!v) return;
         r->st = v; r->cap_st = cap;
     }
-    struct stash e = {(int32_t *)malloc((size_t)pos * sizeof(int32_t)), pos, malloc(bytes - (size_t)pos * sizeof(int32_t)), bytes, ++r->tick};
-    if (!e.ids || !e.host || B_STASH_OUT(r, k, e.host)) { free(e.ids); free(e.host); return; }
+    struct stash e = {(int32_t *)malloc((size_t)pos * sizeof(int32_t)), (int32_t *)malloc((size_t)pos * sizeof(int32_t)),
+                      (uint8_t (*)[32])malloc((size_t)pos * 32), pos, malloc(bytes - (size_t)pos * (2 * sizeof(int32_t) + 32)), bytes, ++r->tick};
+    if (!e.ids || !e.ps || !e.key || !e.host || B_STASH_OUT(r, k, e.host)) { free(e.ids); free(e.ps); free(e.key); free(e.host); return; }
     memcpy(e.ids, r->ids, (size_t)pos * sizeof(int32_t));
+    memcpy(e.ps, r->ps, (size_t)pos * sizeof(int32_t));
+    memcpy(e.key, r->key, (size_t)pos * 32);
     r->st[r->n_st++] = e;
     r->st_bytes += bytes;
 }
@@ -209,13 +257,17 @@ static void restore(df_run *r, const int32_t *ids, int n, int *same) {
         for (int i = 0; i < r->n_keep; i++) if (r->ck_pos[i] > reach && r->ck_pos[i] <= use) reach = r->ck_pos[i];
     for (int i = 0; i < r->n_st; i++) {
         const struct stash *e = &r->st[i];
-        if (e->pos <= n - 1 && e->pos > reach + 16 && (b < 0 || e->pos > r->st[b].pos) && !memcmp(e->ids, ids, (size_t)e->pos * sizeof(int32_t))) b = i;
+        cells ec = {e->ids, e->ps, (const uint8_t (*)[32])e->key, e->pos};
+        if (e->pos <= n - 1 && e->pos > reach + 16 && (b < 0 || e->pos > r->st[b].pos) && lcp(ec, prompt(r, ids, n)) == e->pos) b = i;
     }
     if (b < 0) return;
     struct stash *e = &r->st[b];
-    int from = lcp(r->ids, r->pos, e->ids, e->pos);
+    cells ec = {e->ids, e->ps, (const uint8_t (*)[32])e->key, e->pos};
+    int from = lcp(live(r, r->pos), ec);
     if (B_STASH_IN(r, e->host, e->ids, from, e->pos)) { B_RESET(r); r->pos = 0; *same = 0; for (int i = 0; i < r->n_keep; i++) r->ck_pos[i] = -1; return; }
     memcpy(r->ids + from, e->ids + from, (size_t)(e->pos - from) * sizeof(int32_t));
+    memcpy(r->ps + from, e->ps + from, (size_t)(e->pos - from) * sizeof(int32_t));
+    memcpy(r->key + from, e->key + from, (size_t)(e->pos - from) * 32);
     r->pos = e->pos;
     for (int i = 0; i < r->n_keep; i++) if (r->ck_pos[i] > from) r->ck_pos[i] = -1;     /* the other conversation's */
     save(r, r->pos);
@@ -225,11 +277,26 @@ static void restore(df_run *r, const int32_t *ids, int n, int *same) {
 }
 
 int df_run_feed(df_run *r, const int32_t *ids, int n, const int *marks, int n_marks, int *fed) {
+    return df_run_feed_pics(r, ids, n, NULL, 0, NULL, NULL, marks, n_marks, fed);
+}
+
+int df_run_feed_pics(df_run *r, const int32_t *ids, int n, const df_run_pic *pics, int n_pics, df_rows_fn rows, void *user,
+                     const int *marks, int n_marks, int *fed) {
     if (fed) *fed = 0;
-    if (n < 1 || n > r->n_ctx) return 1;
+    if (n < 1 || n > r->n_ctx || n_pics < 0 || (n_pics && !B_HAS_PICTURES)) return 1;
     B_BIND(r);                                  /* the server drives the model from more than one thread */
-    for (int i = 0; i < n; i++) if (ids[i] < 0 || ids[i] >= r->m->n_vocab) return 1;
-    int same = lcp(r->ids, r->pos, ids, n);
+    for (int i = 0; i < n; i++) { if (ids[i] < 0 || ids[i] >= r->m->n_vocab) return 1; r->nps[i] = -1; }
+    for (int i = 0, end = 0; i < n_pics; i++) {  /* ascending, apart, inside, ending before the last cell */
+        const df_run_pic *q = &pics[i];
+        if (q->nx < 1 || q->ny < 1 || q->at < end || (long)q->nx * q->ny > n - 1 - q->at) return 1;
+        end = q->at + q->nx * q->ny;
+        for (int t = q->at; t < end; t++) {
+            if (ids[t] != (int32_t)r->m->ple_img) return 1;
+            r->nps[t] = q->at; memcpy(r->nkey[t], q->key, 32);
+        }
+    }
+    r->pics = pics; r->n_pics = n_pics; r->rows = rows; r->rows_user = user;
+    int same = lcp(live(r, r->pos), prompt(r, ids, n));
     r->restored = 0;
     if (r->st_cap && same < r->pos) stash_live(r, same);
     if (r->n_st) restore(r, ids, n, &same);
@@ -245,11 +312,13 @@ int df_run_feed(df_run *r, const int32_t *ids, int n, const int *marks, int n_ma
     int from = r->pos, bad = 0;
     for (int i = 0; i < n_marks && !bad; i++) {  /* a mark at the end is kept one id short: a repeat feeds that id again */
         int at = marks[i] < n ? marks[i] : n - 1;
+        if (at > 0 && r->nps[at] >= 0 && r->nps[at] == r->nps[at - 1]) at = r->nps[at];
         if (at <= r->pos) continue;
         bad = feed(r, ids, at, 0);
         if (!bad) save(r, at);
     }
     if (!bad) bad = feed(r, ids, n, 1);
+    r->pics = NULL; r->n_pics = 0; r->rows = NULL;
     if (bad) { df_run_reset(r); return 1; }
     if (fed) *fed = n - from;
     return 0;
@@ -258,7 +327,7 @@ int df_run_feed(df_run *r, const int32_t *ids, int n, const int *marks, int n_ma
 int df_run_step(df_run *r, int32_t id) {
     if (r->pos >= r->n_ctx || id < 0 || id >= r->m->n_vocab) return 1;
     B_BIND(r);
-    r->ids[r->pos] = id;
+    r->ids[r->pos] = id; r->ps[r->pos] = -1;
     if (B_STEP(r, id)) { df_run_reset(r); return 1; }
     r->pos++;
     return 0;

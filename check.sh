@@ -275,6 +275,11 @@ if [ -f "$tiny" ] && [ "$tiny_sha" = "$(pin tiny_file)" ] && [ "$(sum "$mtpf")" 
         [ "$d" = "$(pin tiny_pic_gen)" ] || { note FAIL "picture cells then greedy, $run, gave $d, pinned $(pin tiny_pic_gen)"; ok=0; }
     done
     [ $ok = 1 ] && note PASS "picture cells: logits digest $pic_logits (steps and layer by layer, MTP on, stash after each picture, then greedy with D 0, 3, 7)"
+    # the run layer (chat and serve): pictures among prompt ids, kept, rewound and stashed by their keys
+    $cc $base $fl $omp "$here/src/runpic.c" "$here/src/df_run.c" $fwd $extra -lm -o "$out/runpic"
+    "$out/runpic" --target "$threads" "$tiny" > "$out/runpic.log" 2>&1 &&
+        note PASS "pictures in the run layer: $(grep -c '^PASS' "$out/runpic.log") prompts reuse, rewind and stash by picture key, each as if alone" ||
+        { grep '^FAIL' "$out/runpic.log"; note FAIL "pictures in the run layer (log: $out/runpic.log)"; }
 fi
 
 # ---- 2d. converter: gtcal table (C) writes the n-gram table bytes of tools/quant_gt.py table (numpy) ----
@@ -328,6 +333,17 @@ if [ -n "$tiny_logits" ]; then
             note PASS "datum serve on the synthetic chat model ($be): $(grep -c '^PASS' "$out/serve-cpu.log") checks of the OpenAI and Ollama APIs"
         else
             grep '^FAIL' "$out/serve-cpu.log"; note FAIL "datum serve ($be; log: $out/serve-cpu.log)"
+        fi
+        if [ -n "${VISION:-}" ] && [ "$(sum "$VISION")" = "$(pin vis_file)" ] &&
+           python3 "$here/tools/make_tiny_chat.py" "$tiny" "$here/README.md" "$out/tiny_chat_vis.gguf" --vision; then
+            # an Ollama message's images, then an OpenAI image_url part: the prompt ids with each picture's rows
+            python3 -c 'import base64, json, sys; b = base64.b64encode(open(sys.argv[1], "rb").read()).decode()
+print(json.dumps({"messages": [{"role": "user", "content": "Describe.", "images": [b]}, {"role": "assistant", "content": "A picture."},
+    {"role": "user", "content": [{"type": "image_url", "image_url": "data:image/jpeg;base64," + b}, {"type": "text", "text": "again"}]}]}))' \
+                "$here/fixtures/vis.jpg" > "$out/pic-request.json"
+            d=$("$datum_cpu" ids --mmproj "$VISION" 1 "$out/tiny_chat_vis.gguf" < "$out/pic-request.json" | (sha256sum 2>/dev/null || shasum -a 256) | awk '{print $1}')
+            [ "$d" = "$(pin tiny_vis_ids)" ] && note PASS "datum: picture parts render as vision_start, one image_pad a row, vision_end (Ollama images and image_url)" ||
+                note FAIL "datum: picture request ids gave $d, pinned $(pin tiny_vis_ids)"
         fi
         if [ -n "${ENCODER:-}" ]; then
             python3 "$here/tools/check_chat.py" "$ENCODER" "$datum_cpu" "$out/tiny_chat.gguf" > "$out/chat.log" 2>&1 &&
@@ -448,7 +464,9 @@ elif [ "$card" = 1 ]; then
                 d=$(awk '/logits digest/ {print $NF}' "$out/card-pic.log")
                 [ "$d" = "$want" ] && ! grep -q DIFFER "$out/card-pic.log" || { tail -3 "$out/card-pic.log"; note FAIL "card: picture cells, $run, gave $d"; ok=0; }
             done
-            [ $ok = 1 ] && note PASS "card: picture cells equal the CPU's (steps, layer by layer, MTP, stash, greedy with D 0, 3, 7)"
+            $cc $base $fl $omp -DDF_CUDA "$here/src/runpic.c" "$here/src/df_run.c" "$here/src/df_card.c" $fwd $extra -ldl -lm -o "$out/runpic-card"
+            "$out/runpic-card" --target "$mod_file" "$tiny" > "$out/card-runpic.log" 2>&1 || { grep '^FAIL' "$out/card-runpic.log"; ok=0; }
+            [ $ok = 1 ] && note PASS "card: picture cells equal the CPU's (steps, layer by layer, MTP, stash, greedy with D 0, 3, 7; the run layer's reuse and stash)"
         elif [ -n "$pic_logits" ]; then
             note SKIP "card: picture cells on Metal not built yet (VISION.md)"
         fi

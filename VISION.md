@@ -138,6 +138,24 @@ script on the card; under the CUDA emulator (`DF_EMU`) every run gives the CPU's
 `check.sh`'s card section repeats them on an NVIDIA card. `df_metal.m` keeps its own host side and is the
 next mirror; until then the Metal leg shows SKIP.
 
+## Chat and serve (step 4: built, not yet run on GT1)
+
+`datum serve --mmproj mmproj-BF16.gguf` (and `datum ids`) read pictures in chat requests: an OpenAI `image_url`
+or `image` part with a `data:` URI or bare base64, and the strings of an Ollama message's `images`, which go
+ahead of that message's text. Remote URLs are refused: Datum fetches nothing. Each picture is decoded and sized
+when the request is read (`src/df_pics.c`), and renders as `<|vision_start|>`, one `<|image_pad|>` a row,
+`<|vision_end|>`, which is upstream's encoder with its pad expanded. `--image-max-tokens N` (8 to 4,096,
+default 1,024) bounds the rows. With `--mmproj` the request body may be 64 MB, against 8 MB without it.
+
+The context compares a picture by its key, the SHA-256 of the file's digest and its size, where it compares ids
+(`df_run_feed_pics`), so a later turn that sends the same picture reuses its cells and the tower runs only for
+pictures the context must feed. Checkpoints and the stash carry the keys; a rewind never stops inside a picture.
+`src/runpic.c` (check.sh 2c', and on the card) checks reuse, a changed picture in the same place, a changed
+layout, and a conversation set aside and brought back, each against a fresh context.
+
+Open: the tower runs on the CPU in every build; Metal refuses `--mmproj` until `df_metal.m` has picture cells;
+`datum replay` refuses receipts whose prompt holds pictures; `datum chat` has no picture command yet.
+
 ## LAW additions (draft; the wording is l's)
 
 L-6 gains three rows: `gelu(x)` as above, LayerNorm as above, and the vision RoPE step `0x1.32ef9ap-1f`.

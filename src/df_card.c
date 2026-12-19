@@ -623,7 +623,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     c->mma = fwd80_mod != NULL;
 #else
     (void)ptx_path;
-    DIAG(df_sha256("", 0, ptx_sha));
+    if (ptx_sha) DIAG(df_sha256("", 0, ptx_sha));
     open_driver(ptx, n, name, cap);
     c->mma = opt_tensor;
 #endif

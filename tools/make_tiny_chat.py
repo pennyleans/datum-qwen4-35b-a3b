@@ -3,10 +3,12 @@
 the 256 byte tokens, the 7 control tokens of the Qwen4 chat protocol and BPE merges learned from a text,
 in place of the model's own <N> tokens. Every other key, the tensor table and the tensor bytes stay as they are.
 Python 3 only (no numpy, no gguf).
-usage: make_tiny_chat.py TINY.gguf TEXT OUT.gguf"""
+--vision adds <|vision_start|>, <|vision_end|> and <|image_pad|> after them (a separate file: the merges move).
+usage: make_tiny_chat.py TINY.gguf TEXT OUT.gguf [--vision]"""
 import collections, re, struct, sys
 
 src, corpus, dst = sys.argv[1:4]
+vision = sys.argv[4:5] == ["--vision"]
 d = open(src, "rb").read()
 o = 0
 def rd(fmt):
@@ -45,6 +47,8 @@ B = {b: chr(c) for b, c in zip(bs, cs)}
 toks, types = [B[b] for b in range(256)], [1] * 256
 for t, ty in (("<|endoftext|>", 3), ("<|im_start|>", 3), ("<|im_end|>", 3), ("<think>", 4), ("</think>", 4), ("<tool_call>", 4), ("</tool_call>", 4)):
     toks.append(t); types.append(ty)
+if vision:
+    for t in ("<|vision_start|>", "<|vision_end|>", "<|image_pad|>"): toks.append(t); types.append(3)
 words = collections.Counter("".join(B[b] for b in w.encode()) for w in re.findall(r" ?\w+| ?[^\w\s]+|\s+", open(corpus, encoding="utf-8").read()))
 words = {tuple(w): c for w, c in words.items()}
 merges = []

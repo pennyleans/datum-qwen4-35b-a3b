@@ -13,7 +13,8 @@
  *           and the stash what it set aside
  * FLAGS: --ctx N (positions), --keep N (checkpoints), --max N (answer ids), --effort xhigh|high|low|off,
  *   --think-max N (default 3000; 0: no limit), --temp T --top-k K --top-p P --seed S (L-7; temp 0 is greedy), --hide-think, --name NAME, --segments (ids),
- *   --host H --port P --receipts DIR --stash-mb N --api-key KEY --think-inline --cors-all (serve). */
+ *   --host H --port P --receipts DIR --stash-mb N --api-key KEY --think-inline --cors-all (serve),
+ *   --mmproj FILE (the vision tower: pictures in chat requests) --image-max-tokens N (rows a picture may take, 8 .. 4096). */
 #define _POSIX_C_SOURCE 200809L
 #include "datum.h"
 #include <signal.h>
@@ -80,6 +81,10 @@ static char *slurp(FILE *f, size_t *n) {
     return b;
 }
 
+df_pics *datum_pics(const datum_cfg *cfg) {
+    return cfg->vis ? df_pics_new(cfg->vis, cfg->vis_k, cfg->vis_threads, 8, cfg->image_max) : NULL;
+}
+
 static int cmd_ids(df_chat *c, const datum_cfg *cfg, int segments) {
     size_t n; char *q = slurp(stdin, &n), err[256];
     int32_t *ids = NULL;
@@ -102,7 +107,7 @@ static int cmd_feed(df_run *r, const datum_cfg *cfg, int32_t stop1, int32_t stop
     if (!t) return 3;
     int32_t *ids = (int32_t *)malloc((n / 2 + 2) * sizeof(int32_t));
     stops2 st = {stop1, stop2};
-    df_gen_opts o = {cfg->s, cfg->max, end_on, &st, NULL, NULL, NULL, 0, 0};
+    df_gen_opts o = {cfg->s, cfg->max, end_on, &st, NULL, NULL, NULL, 0, 0, NULL, 0, NULL, NULL};
     int q = 0, bad = 0;
     for (char *line = strtok(t, "\n"); line && !bad; line = strtok(NULL, "\n"), q++) {
         int k = 0;
@@ -144,7 +149,7 @@ int main(int argc, char **argv) {
         "  FLAGS: --ctx N --keep N --max N --effort xhigh|high|low|off --think-max N (3000; 0 none)\n"
         "         --temp T --top-k K --top-p P --seed S\n"
         "         --hide-think (chat) --segments (ids) --name NAME --host H --port P --api-key KEY --receipts DIR\n"
-        "         --stash-mb N --think-inline --cors-all (serve)\n";
+        "         --stash-mb N --think-inline --cors-all (serve) --mmproj FILE --image-max-tokens N\n";
     if (argc < 2) { fputs(usage, stderr); return 2; }
     const char *cmd = argv[1];
     datum_cfg cfg;
@@ -153,6 +158,7 @@ int main(int argc, char **argv) {
     cfg.s = s0; cfg.ctx = 16384; cfg.keep = 8; cfg.effort = "high"; cfg.think = 1;
     cfg.think_max = 3000;       /* reasoning ids before </think> is forced (chat, serve); 0: no limit */
     cfg.host = "127.0.0.1"; cfg.port = 11434;
+    cfg.image_max = 1024; cfg.image_pad = -1;
 #ifdef DF_METAL
     cfg.stash_mb = 512;         /* the model shares this memory */
 #else
@@ -187,6 +193,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(f, "--name")) cfg.name = x;
         else if (!strcmp(f, "--receipts")) cfg.receipts = x;
         else if (!strcmp(f, "--api-key")) cfg.api_key = x;
+        else if (!strcmp(f, "--mmproj")) cfg.mmproj = x;
+        else if (!strcmp(f, "--image-max-tokens")) { if (number(x, 8, 4096, &v)) { fprintf(stderr, "refused: --image-max-tokens %s (8 .. 4096)\n", x); return 2; } cfg.image_max = (int)v; }
         else { fprintf(stderr, "refused: unknown flag %s\n%s", f, usage); return 2; }
     }
     if (!cfg.api_key && getenv("DATUM_API_KEY") && *getenv("DATUM_API_KEY")) cfg.api_key = getenv("DATUM_API_KEY");    /* off the command line */
@@ -211,6 +219,28 @@ int main(int argc, char **argv) {
 
     char err[256];
     df_chat *c = df_chat_open(cfg.model, err, sizeof err);
+    static df_vis vis;
+    if (cfg.mmproj && c) {                     /* the tower: its file mapped, its kernels on the CPU */
+        int32_t *t = NULL;
+        int k = df_tok_encode(df_chat_tok(c), "<|image_pad|>", 13, 0, 1, &t);
+        if (k == 1) cfg.image_pad = t[0];
+        free(t);
+        if (k != 1) { fprintf(stderr, "refused: the model's tokenizer has no <|image_pad|>\n"); df_chat_close(c); return 3; }
+        if (df_vis_open(&vis, cfg.mmproj, err, sizeof err)) { fprintf(stderr, "refused: %s: %s\n", cfg.mmproj, err); df_chat_close(c); return 3; }
+        cfg.vis = &vis;
+#ifdef DF_AVX2
+        cfg.vis_k = &df_avx2;
+#elif defined(DF_NEON)
+        cfg.vis_k = &df_neon;
+#else
+        cfg.vis_k = &df_ref;
+#endif
+        long nc = 1;
+#ifndef _WIN32
+        nc = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+        cfg.vis_threads = nc > 0 ? (int)nc : 1;
+    }
     if (!strcmp(cmd, "ids")) {
         if (!c) { fprintf(stderr, "refused: %s\n", err); return 3; }
         int rc = cmd_ids(c, &cfg, segments);
@@ -233,6 +263,13 @@ int main(int argc, char **argv) {
 
     df_run *run = df_run_open(cfg.target, cfg.paths, cfg.n_paths, cfg.ctx, cfg.keep, err, sizeof err);
     if (!run) { fprintf(stderr, "refused: %s\n", err); df_chat_close(c); return 3; }
+    if (cfg.vis) {
+        const df_model *m = df_run_model(run);
+        const char *why = !df_run_has_pictures(run) ? "this build feeds no pictures yet (Metal)" :
+                          cfg.vis->n_out != m->n_embd ? "the tower's rows are not the model's width" :
+                          cfg.image_pad != (int32_t)m->ple_img ? "the model's image id is not the tokenizer's <|image_pad|>" : NULL;
+        if (why) { fprintf(stderr, "refused: --mmproj: %s\n", why); df_run_close(run); df_chat_close(c); return 3; }
+    }
     if (!strcmp(cmd, "feed")) df_run_stash(run, (size_t)cfg.stash_mb << 20);
     int rc;
     if (!strcmp(cmd, "feed")) rc = cmd_feed(run, &cfg, stop1, stop2);
@@ -241,6 +278,7 @@ int main(int argc, char **argv) {
     else rc = datum_serve(run, c, &cfg);
     df_run_close(run);
     df_chat_close(c);
+    if (cfg.vis) df_vis_close(&vis);
     free(rtext);
     return rc;
 }

@@ -23,6 +23,18 @@ const int32_t *df_run_ids(const df_run *r);     /* the ids the context holds, df
  * so the same prompt again feeds one id), so a later prompt that shares that much goes back there. *fed: the ids fed by this call (n less the ids reused). Nonzero on refusal
  * (n outside 1 .. n_ctx, a bad id, a refused pass); the context then holds nothing. */
 int df_run_feed(df_run *r, const int32_t *ids, int n, const int *marks, int n_marks, int *fed);
+/* Pictures among the prompt: picture i fills cells pics[i].at .. at + nx * ny (ascending, apart, each cell
+ * holding the model's image id, ple_img) with rows of the trunk's width at M-RoPE positions (df_feed_picture).
+ * key: a digest that names the picture's rows (the caller's: its file and size budget); the context compares
+ * keys where it compares ids, so a picture already held is not fed again. rows(user, i) is called only for a
+ * picture that must be fed and gives its nx * ny rows (held by the caller until the next call), or NULL to
+ * refuse. A prompt may not end inside a picture, and a mark inside one moves to its start. */
+typedef struct { int at, nx, ny; uint8_t key[32]; } df_run_pic;
+typedef const float *(*df_rows_fn)(void *user, int i);
+int df_run_feed_pics(df_run *r, const int32_t *ids, int n, const df_run_pic *pics, int n_pics, df_rows_fn rows, void *user,
+                     const int *marks, int n_marks, int *fed);
+/* 1 when this build feeds pictures (df_run_feed_pics); 0 on Metal until its host side has them. */
+int df_run_has_pictures(const df_run *r);
 /* One more id at df_run_pos; its logits in df_run_logits. Nonzero on refusal (full context, bad id). */
 int df_run_step(df_run *r, int32_t id);
 const float *df_run_logits(const df_run *r);
