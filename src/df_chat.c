@@ -59,8 +59,8 @@ static size_t rstrip(const char *s, size_t n) {        /* length without trailin
 
 /* ---- rendering: segments, then ids ---- */
 
-typedef struct { char *s; size_t n; int sp; } seg;
-typedef struct { seg *v; int n, cap; int bad; } segs;
+typedef struct { char *s; size_t n; int sp; } seg;      /* sp 2: a picture, s the pad token, n its rows */
+typedef struct { seg *v; int n, cap; int bad; const df_chat_opts *o; } segs;
 
 static void add(segs *q, const char *s, size_t n, int sp) {
     if (!n || q->bad) return;           /* the encoder skips empty text */
@@ -76,6 +76,10 @@ static void add(segs *q, const char *s, size_t n, int sp) {
     q->v[q->n++] = (seg){p, n, sp};
 }
 static void sp(segs *q, const char *s) { add(q, s, strlen(s), 1); }
+static void pad(segs *q, int rows) {
+    add(q, "<|image_pad|>", 13, 2);
+    if (!q->bad) q->v[q->n - 1].n = (size_t)rows;
+}
 static void dt(segs *q, const char *s, size_t n) { add(q, s, n, 0); }
 static void segs_free(segs *q) { for (int i = 0; i < q->n; i++) free(q->v[i].s); free(q->v); }
 
@@ -92,6 +96,26 @@ static int refuse(fail *f, const char *fmt, ...) {
 }
 #define REFUSE refuse
 
+static int picture(segs *q, const dj *part, fail *f) {
+    if (!q->o || !q->o->image) return REFUSE(f, "content part image: this server reads no pictures (start datum with --mmproj)");
+    int rows = q->o->image(q->o->image_user, part, f->why, f->cap);
+    if (rows < 1) return 1;
+    sp(q, "<|vision_start|>"); pad(q, rows); sp(q, "<|vision_end|>");
+    return 0;
+}
+
+/* an Ollama message's images, ahead of its text */
+static int images(segs *q, const dj *m, fail *f) {
+    const dj *im = dj_get(m, "images");
+    if (!im || im->t == DJ_NULL) return 0;
+    if (im->t != DJ_ARR) return REFUSE(f, "images: expected an array of base64 strings");
+    for (dj *p = im->kid; p; p = p->next) {
+        if (p->t != DJ_STR) return REFUSE(f, "images: expected an array of base64 strings");
+        if (picture(q, p, f)) return 1;
+    }
+    return 0;
+}
+
 static int content(segs *q, const dj *v, fail *f) {
     if (!v || v->t == DJ_NULL) return 0;
     if (v->t == DJ_STR) { dt(q, v->s, v->n); return 0; }
@@ -100,9 +124,9 @@ static int content(segs *q, const dj *v, fail *f) {
             if (p->t == DJ_STR) { dt(q, p->s, p->n); continue; }
             const char *ty = dj_str(dj_get(p, "type"));
             if (ty && !strcmp(ty, "text")) { const dj *x = dj_get(p, "text"); if (x && x->t == DJ_STR) dt(q, x->s, x->n); continue; }
-            if (ty && (!strcmp(ty, "image") || !strcmp(ty, "image_url") || !strcmp(ty, "video") || !strcmp(ty, "video_url") ||
-                       !strcmp(ty, "audio") || !strcmp(ty, "audio_url") || !strcmp(ty, "input_audio")))
-                return REFUSE(f, "content part %s: Datum runs the text model only", ty);
+            if (ty && (!strcmp(ty, "image") || !strcmp(ty, "image_url"))) { if (picture(q, p, f)) return 1; continue; }
+            if (ty && (!strcmp(ty, "video") || !strcmp(ty, "video_url") || !strcmp(ty, "audio") || !strcmp(ty, "audio_url") || !strcmp(ty, "input_audio")))
+                return REFUSE(f, "content part %s: Datum reads text and pictures only", ty);
             return REFUSE(f, "unsupported content part type: %s", ty ? ty : "(none)");
         }
         return 0;
@@ -165,9 +189,10 @@ static int call(segs *q, const dj *tc, fail *f) {
 static int assistant(segs *q, const dj *m, int keep_reasoning, int off, fail *f) {
     sp(q, "<|im_start|>assistant\n");
     segs cb = {0};
-    if (content(&cb, dj_get(m, "content"), f)) { segs_free(&cb); return 1; }
+    cb.o = q->o;
+    if (images(&cb, m, f) || content(&cb, dj_get(m, "content"), f)) { segs_free(&cb); return 1; }
     for (int i = 0; i < cb.n; i++) {            /* outer white space of the content's data text */
-        if (cb.v[i].sp) break;
+        if (cb.v[i].sp) break;      /* a picture (sp 2) ends the trim too */
         size_t k = lstrip(cb.v[i].s, cb.v[i].n);
         memmove(cb.v[i].s, cb.v[i].s + k, cb.v[i].n - k + 1); cb.v[i].n -= k;
         if (cb.v[i].n) break;
@@ -185,7 +210,7 @@ static int assistant(segs *q, const dj *m, int keep_reasoning, int off, fail *f)
     sp(q, "</think>");
     (void)off;
     db_free(&r);
-    for (int i = 0; i < cb.n; i++) add(q, cb.v[i].s, cb.v[i].n, cb.v[i].sp);
+    for (int i = 0; i < cb.n; i++) { if (cb.v[i].sp == 2) pad(q, (int)cb.v[i].n); else add(q, cb.v[i].s, cb.v[i].n, cb.v[i].sp); }
     segs_free(&cb);
     const dj *tcs = dj_get(m, "tool_calls");
     if (tcs && tcs->t == DJ_ARR) for (dj *tc = tcs->kid; tc; tc = tc->next) if (call(q, tc, f)) return 1;
@@ -271,7 +296,14 @@ static int encode(df_chat *c, const segs *q, int32_t **ids, int *at_seg, char *e
     for (int i = 0; i < q->n; i++) {
         if (at_seg) at_seg[i] = (int)n;
         int32_t *t = NULL;
-        int k = df_tok_encode(c->t, q->v[i].s, q->v[i].n, 0, q->v[i].sp ? DF_TOK_SPECIAL : DF_TOK_DATA, &t);
+        int k = q->v[i].sp == 2 ? df_tok_encode(c->t, q->v[i].s, 13, 0, DF_TOK_SPECIAL, &t)
+                                : df_tok_encode(c->t, q->v[i].s, q->v[i].n, 0, q->v[i].sp ? DF_TOK_SPECIAL : DF_TOK_DATA, &t);
+        if (k == 1 && q->v[i].sp == 2) {        /* the pad id, once per row */
+            int32_t id = t[0], *w = (int32_t *)realloc(t, q->v[i].n * sizeof *t);
+            if (!w) { free(v); free(t); snprintf(err, (size_t)cap, "host memory"); return -1; }
+            t = w; k = (int)q->v[i].n;
+            for (int j = 0; j < k; j++) t[j] = id;
+        } else if (q->v[i].sp == 2) k = -1;
         if (k < 0) { free(v); free(t); snprintf(err, (size_t)cap, "host memory"); return -1; }
         if (n + (size_t)k > cp) {
             while (n + (size_t)k > cp) cp *= 2;
@@ -307,6 +339,7 @@ int df_chat_render(df_chat *c, const dj *msgs, const dj *tools, const df_chat_op
     int has_tools = tools && tools->t == DJ_ARR && tools->kid;
     if (tools && tools->t != DJ_ARR && tools->t != DJ_NULL) { free(ord); REFUSE(&f, "tools: expected an array"); return -1; }
     segs q = {0};
+    q.o = o;
     int *seg_of_msg = (int *)malloc(((size_t)n + 2) * sizeof(int));
     if (!seg_of_msg) { free(ord); REFUSE(&f, "host memory"); return -1; }
     /* the effort's system turn comes first and carries the tools */
@@ -322,7 +355,7 @@ int df_chat_render(df_chat *c, const dj *msgs, const dj *tools, const df_chat_op
         seg_of_msg[i] = q.n;
         if (lead && strcmp(r, "system")) { lead = 0; lead_end = q.n; }
         if (!strcmp(r, "system")) { sp(&q, "<|im_start|>system\n"); bad = content(&q, dj_get(m, "content"), &f); sp(&q, "<|im_end|>\n"); }
-        else if (!strcmp(r, "user")) { sp(&q, "<|im_start|>user\n"); bad = content(&q, dj_get(m, "content"), &f); sp(&q, "<|im_end|>\n"); }
+        else if (!strcmp(r, "user")) { sp(&q, "<|im_start|>user\n"); bad = images(&q, m, &f) || content(&q, dj_get(m, "content"), &f); sp(&q, "<|im_end|>\n"); }
         else if (!strcmp(r, "tool")) { sp(&q, "<|im_start|>tool\n"); bad = content(&q, dj_get(m, "content"), &f); sp(&q, "\n<|im_end|>\n"); }
         else {
             /* the original index decides whether reasoning stays: preserve, or after the last user turn */
@@ -338,7 +371,7 @@ int df_chat_render(df_chat *c, const dj *msgs, const dj *tools, const df_chat_op
     free(ord);
     if (q.bad) bad = REFUSE(&f, "host memory");
     int k = -1;
-    if (!bad && o && o->seg) for (int j = 0; j < q.n; j++) o->seg(o->seg_user, q.v[j].sp, q.v[j].s, q.v[j].n);
+    if (!bad && o && o->seg) for (int j = 0; j < q.n; j++) o->seg(o->seg_user, q.v[j].sp != 0, q.v[j].s, q.v[j].sp == 2 ? 13 : q.v[j].n);
     if (!bad) {
         int *at = (int *)malloc(((size_t)q.n + 1) * sizeof(int));
         if (!at) REFUSE(&f, "host memory");

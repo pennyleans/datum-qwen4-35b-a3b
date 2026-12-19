@@ -41,7 +41,8 @@ typedef struct {
     int n_rot;
     float theta_scale, eps, kq_scale, expert_scale;
     int ple_layer, ple_ngram, ple_per_gram, ple_heads, ple_head_dim, ple_kern;
-    int64_t ple_eos;
+    int64_t ple_eos, ple_img;            /* ple_img: the token a picture cell's n-gram rows read (ple.image_token_id, else ple_eos) */
+    int rope_sec[3];                     /* RoPE pairs of the t, y and x sections (IMROPE: pair i takes section i % 3) */
     uint64_t ple_mult[8];
     uint32_t ple_off[DF_MAX_PLE_HEADS], ple_vocab[DF_MAX_PLE_HEADS];
     uint8_t recr[DF_MAX_LAYER];
@@ -88,7 +89,8 @@ size_t df_model_release_span(const df_model *m, const uint8_t *p, size_t bytes);
  * does not depend on the thread count. */
 df_ctx *df_ctx_new(const df_model *m, const df_kernels *k, int n_ctx, int threads);
 void df_ctx_free(df_ctx *c);
-int df_ctx_pos(const df_ctx *c);
+int df_ctx_pos(const df_ctx *c);    /* cells fed */
+int df_ctx_rpos(const df_ctx *c);   /* the RoPE position the next text token takes: the cells fed, until a picture */
 int df_ctx_size(const df_ctx *c);    /* n_ctx */
 
 /* Checkpoints: going back to an earlier position of the same token path (a chat's earlier turn) without
@@ -122,6 +124,12 @@ int df_step(df_ctx *c, int32_t token, float *logits);
 typedef void (*df_logits_fn)(void *user, int pos, const float *logits);
 int df_prefill(df_ctx *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user);
 
+/* Feed a picture: nx * ny rows of n_embd (row i is the cell at column i % nx, row i / nx), each in place of
+ * a token's embedding. Row i takes RoPE position [t, y, x] = [r, r + i / nx, r + i % nx] with r = df_ctx_rpos,
+ * its n-gram rows read the token ple_img, and the next text position is r + max(nx, ny) (stock mtmd's
+ * M-RoPE layout). Layer by layer as df_prefill; fn (or NULL) receives each cell's logits. Nonzero on refusal. */
+int df_feed_picture(df_ctx *c, const float *rows, int nx, int ny, df_logits_fn fn, void *user);
+
 /* MTP. With it on (nonzero when the model has no MTP block), feeding the token at position q also
  * runs the block at index q - 1 on the pair (the trunk's residual streams at q - 1, the token), so
  * the block's caches follow the trunk. The trunk's bytes do not change. */
@@ -140,6 +148,9 @@ int df_generate(df_ctx *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, 
 /* Host-side parts the card path shares: the RoPE table of one position (cos and sin, n_rot / 2
  * each; nonzero = refused) and the n-gram rows of position p as binary32 [n_embd]. */
 int df_rope_table(const df_model *m, int pos, float *rc, float *rs);
+/* The same for M-RoPE position [t, y, x]: one binary32 chain per section, pair i from section i % 3. With
+ * t = y = x it is df_rope_table's. */
+int df_rope_table3(const df_model *m, int t, int y, int x, float *rc, float *rs);
 void df_ple_rows(const df_model *m, const int32_t *tok, int p, float *emb);
 
 #ifndef DF_INFERENCE

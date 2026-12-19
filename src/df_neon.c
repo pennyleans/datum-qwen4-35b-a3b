@@ -130,6 +130,82 @@ static inline float acc_tree(const acc32 *c) {
 
 static float dot(const float *a, const float *b, int n) { acc32 c = acc_zero(); acc_fma(&c, a, b, n); return acc_tree(&c); }
 
+/* Short products (n <= 128: the attention scores of the vision tower's 72-wide heads), where a tree per
+   output would cost as much as its terms. Four rows sit side by side in the lanes, transposed once;
+   each lane runs the 32 stripes of its own output, ascending k, and the tree in registers. */
+#define DOTS_SHORT 128
+static void dots_short(const float *W, int ldw, int rows, const float *X, int ldx, int nv, int n, float *Y, int ldy) {
+    const int r4 = rows / 4 * 4;
+    float wt[DOTS_SHORT * 4];
+    for (int r0 = 0; r0 < r4; r0 += 4) {
+        for (int k = 0; k < n; k++)
+            for (int l = 0; l < 4; l++) wt[4 * k + l] = W[(size_t)(r0 + l) * ldw + k];
+        for (int t = 0; t < nv; t++) {
+            const float *x = X + (size_t)t * ldx;
+            float32x4_t b[8];
+            for (int s = 0; s < 8; s++) {
+                float32x4_t p[4];     /* stripes s, s + 8, s + 16, s + 24 */
+                for (int q = 0; q < 4; q++) {
+                    float32x4_t a = vdupq_n_f32(0.0f);
+                    for (int k = s + 8 * q; k < n; k += 32) a = vfmaq_f32(a, vld1q_f32(wt + 4 * k), vdupq_n_f32(x[k]));
+                    p[q] = a;
+                }
+                b[s] = vaddq_f32(vaddq_f32(p[0], p[2]), vaddq_f32(p[1], p[3]));     /* +16, then +8 */
+            }
+            float32x4_t c0 = vaddq_f32(b[0], b[4]), c1 = vaddq_f32(b[1], b[5]), c2 = vaddq_f32(b[2], b[6]), c3 = vaddq_f32(b[3], b[7]);
+            vst1q_f32(Y + (size_t)t * ldy + r0, vaddq_f32(vaddq_f32(c0, c2), vaddq_f32(c1, c3)));
+        }
+    }
+    for (int t = 0; t < nv; t++)
+        for (int r = r4; r < rows; r++) Y[(size_t)t * ldy + r] = dot(W + (size_t)r * ldw, X + (size_t)t * ldx, n);
+}
+
+/* ---- L-4 for many pairs: Y[t][r] = dot(row r of W, vector t of X) ----
+   The 32 stripes of an output are eight groups of 4 that never meet before the tree, so one group at a
+   time runs for a block of 4 rows by 4 vectors: 16 accumulators, 8 loads for 16 fma. Each group keeps
+   its terms in ascending k; the tail past n is read from copies padded with +0. The partial sums go to
+   the tree of dot. */
+static void dots(const float *W, int ldw, int rows, const float *X, int ldx, int nv, int n, float *Y, int ldy) {
+    if (n <= DOTS_SHORT) { dots_short(W, ldw, rows, X, ldx, nv, n, Y, ldy); return; }
+    const int nj = n / 32, rem = n % 32, r4 = rows / 4 * 4, t4 = nv / 4 * 4;
+    for (int t0 = 0; t0 < t4; t0 += 4) {
+        const float *x[4];
+        for (int t = 0; t < 4; t++) x[t] = X + (size_t)(t0 + t) * ldx;
+        for (int r0 = 0; r0 < r4; r0 += 4) {
+            const float *w[4];
+            for (int r = 0; r < 4; r++) w[r] = W + (size_t)(r0 + r) * ldw;
+            float p[16][32], tw[4][32] = {{0}}, tx[4][32] = {{0}};
+            if (rem)
+                for (int i = 0; i < 4; i++) {
+                    memcpy(tw[i], w[i] + 32 * nj, sizeof(float) * (size_t)rem);
+                    memcpy(tx[i], x[i] + 32 * nj, sizeof(float) * (size_t)rem);
+                }
+            for (int g = 0; g < 8; g++) {
+                float32x4_t a[4][4];
+                for (int r = 0; r < 4; r++)
+                    for (int t = 0; t < 4; t++) a[r][t] = vdupq_n_f32(0.0f);
+                for (int j = 0, k = 4 * g; j <= nj; j++, k += 32) {
+                    if (j == nj && !rem) break;
+                    float32x4_t v[4], u;
+                    for (int t = 0; t < 4; t++) v[t] = vld1q_f32(j < nj ? x[t] + k : tx[t] + 4 * g);
+                    for (int r = 0; r < 4; r++) {
+                        u = vld1q_f32(j < nj ? w[r] + k : tw[r] + 4 * g);
+                        for (int t = 0; t < 4; t++) a[r][t] = vfmaq_f32(a[r][t], u, v[t]);
+                    }
+                }
+                for (int r = 0; r < 4; r++)
+                    for (int t = 0; t < 4; t++) vst1q_f32(p[4 * r + t] + 4 * g, a[r][t]);
+            }
+            for (int r = 0; r < 4; r++)
+                for (int t = 0; t < 4; t++) Y[(size_t)(t0 + t) * ldy + r0 + r] = df_tree32(p[4 * r + t]);
+        }
+        for (int r = r4; r < rows; r++)
+            for (int t = 0; t < 4; t++) Y[(size_t)(t0 + t) * ldy + r] = dot(W + (size_t)r * ldw, X + (size_t)(t0 + t) * ldx, n);
+    }
+    for (int t = t4; t < nv; t++)
+        for (int r = 0; r < rows; r++) Y[(size_t)t * ldy + r] = dot(W + (size_t)r * ldw, X + (size_t)t * ldx, n);
+}
+
 static void quant_float(const uint8_t *w, int bytes, void (*dec)(const uint8_t *, float *),
                         int n_in, int n_out, const float *x, float *y) {
     int nb = n_in / DF_QK;
@@ -350,4 +426,4 @@ static void int_matvec(int type, const uint8_t *w, int n_in, int n_out, const df
 
 const df_kernels df_neon = {"neon", act_quant, iq4xs_exact, q4k_exact, iq4xs_float, q4k_float,
                             bf16_matvec, f32_matvec, sum, sumsq, rmsnorm, expv, softmax, df_topk, matvec, dot,
-    df_act32_quant, int_matvec};
+    df_act32_quant, int_matvec, dots};
