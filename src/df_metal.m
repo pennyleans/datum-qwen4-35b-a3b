@@ -1944,7 +1944,8 @@ static int pre_ok(const df_card *c) {
 }
 
 #ifndef DF_INFERENCE
-/* DF_STEP_T: a step's mean host times (input, logits out, the caller between steps), printed every 64 steps. */
+/* DF_STEP_T: a step's mean host times (input, logits out, the caller between steps), printed every 64 steps.
+   m3's caller time is its own logits digests (sha256 of every step's logits), which its tok/s leaves out. */
 static void step_t(int what, double t) {   /* what: 0 host input (counts the step), 1 logits out, 2 the caller's time since the last step returned */
     static int on = -1; static double sum[3]; static long n;
     if (on < 0) on = getenv("DF_STEP_T") != NULL;
