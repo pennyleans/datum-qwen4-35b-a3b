@@ -14,7 +14,12 @@ typedef struct df_card df_card;
 /* Shared command-line defaults for m3 and ask. */
 enum {
     DF_CARD_BLOCK = 64, DF_CARD_WIDE = 256, DF_CARD_DEEP = 256,
-    DF_CARD_F32_DOWN = 0, DF_CARD_PAR = 1, DF_CARD_FUSE = 15, DF_CARD_MMA_MIN = 9, DF_CARD_SHORT = 8, DF_CARD_SHORT_KINDS = 12,
+    DF_CARD_F32_DOWN = 0, DF_CARD_MMA_MIN = 9, DF_CARD_SHORT = 8, DF_CARD_SHORT_KINDS = 12,
+#ifdef DF_METAL
+    DF_CARD_PAR = 0, DF_CARD_FUSE = 13,     /* the M4 decodes 21.9 tok/s with these, 19.4 with the CUDA pair */
+#else
+    DF_CARD_PAR = 1, DF_CARD_FUSE = 15,
+#endif
     DF_CARD_BATCH = 64, DF_CARD_GRAPH = 1
 };
 
