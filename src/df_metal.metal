@@ -2673,7 +2673,6 @@ struct tt_share {
     uchar4 x[TT_COLS][JM * 8];
     tt_row rs[JM][NM * TT_ROWS];
     tt_col cs[JM][TT_COLS];
-    float l1[NM * 8][TT_THREADS];   /* the tree's last level, each thread's own column: off the registers */
 };
 struct tt_place { short fm, fn; };
 static inline tt_place tt_at(int s) {
@@ -2699,7 +2698,7 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
     const int nt = n >> 5, sg = t >> 5, s = t & 31, r = 8 * sg;
     const tt_place q = tt_at(s);
     const int kmin = ty == 12 || ty == 13;
-    float l2[NM * 8], l4[NM * 8], l8[NM * 8], l16[NM * 8];
+    float l1[NM * 8], l2[NM * 8], l4[NM * 8], l8[NM * 8], l16[NM * 8];
     LOOP1 for (int i1 = 0; i1 < 2; i1++) {
     LOOP1 for (int i2 = 0; i2 < 4; i2 += 2) {
     LOOP1 for (int i4 = 0; i4 < 8; i4 += 4) {
@@ -2788,9 +2787,9 @@ static inline void tt_fold_q(threadgroup tt_share<JM, NM> &sh, threadgroup const
     }
         UNROLL_ALL for (int e = 0; e < NM * 8; e++) l2[e] = i2 ? l2[e] + l4[e] : l4[e];
     }
-        UNROLL_ALL for (int e = 0; e < NM * 8; e++) sh.l1[e][t] = i1 ? sh.l1[e][t] + l2[e] : l2[e];
+        UNROLL_ALL for (int e = 0; e < NM * 8; e++) l1[e] = i1 ? l1[e] + l2[e] : l2[e];
     }
-    UNROLL_ALL for (int e = 0; e < NM * 8; e++) out[e] = sh.l1[e][t];
+    UNROLL_ALL for (int e = 0; e < NM * 8; e++) out[e] = l1[e];
 }
 template<int JM, int NM>
 static inline void tt_fold(threadgroup tt_share<JM, NM> &sh, threadgroup const u64 *wrow, threadgroup const u64 *xcol,
