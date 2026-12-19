@@ -3,8 +3,11 @@
 # questions, scrubbed against every eval prompt), the base's thinking-on answers to them (tools/think.sh; DRAWS
 # of each), the points to train at (train_think.py plan, or best when DRAWS > 1: the shortest right draw of each
 # question), the records of LAYERS at those points (gtcal tap-res-card), the mod (train_think.py train) and a
-# probe of Datum's own logits under it on PROBE held-out lines (train_think.py probe). With BASE_OUT, then the dev
-# slices again with the mod in front, judged, graded and paired with the base's (tools/mod_ratchet.py).
+# probe of Datum's own logits under it on PROBE held-out lines (train_think.py probe). With BASE_OUT, then a screen
+# of the base's dev answers under the mod in one prefill each (think.sh SCREEN=1: where the mod's picks first part
+# from the base's, and where it picks </think> when the base thought on), and, when the mod closes early on at least
+# a tenth of them (GATE=0: always), the dev slices again with the mod in front (each answer drawn from where it
+# parts from the base's), judged, graded and paired with the base's (tools/mod_ratchet.py).
 # usage: sh tools/think_compact.sh WORK MODEL.dpf TABLE.dpf DATA EVAL_DIR [BASE_OUT]
 #   DATA holds osci.jsonl (fetched when missing: think.py fetch-train, 48 MB) and the eval datasets (for grading);
 #   EVAL_DIR the eval prompts (think.py prompts: the dev slices and --holdout), which no training prompt may hold
@@ -18,7 +21,8 @@
 #   (held-out lines of at most 1024 ids for the probe, 6; 0: none), DEV_SLICES (the dev slices to run, e.g.
 #   "gpqa-dev"; default every slice of BASE_OUT), BASE_SHA (the model file's SHA-256, else hashed by the trainer),
 #   LAYER (39), CLOSE_ID (the id of </think>, else from the tokenizer), PREP=1 (stop after the scrub and the
-#   layer check: no card work), CC, CPU=1 (taps, training and probe on the CPU).
+#   layer check: no card work), GATE (1: no dev legs unless the screen finds early closes in a tenth of the base's
+#   dev answers), CC, CPU=1 (taps, training and probe on the CPU).
 # Each step is skipped when its output exists, so a stopped run resumes.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -145,15 +149,32 @@ fi
 [ -s "$work/mod/probe.json" ] && stamp "probe: $(tr -d '\n ' < "$work/mod/probe.json")"
 [ -n "$base_out" ] || exit 0
 
-# ---- the dev slices with the mod in front, paired with the base's ----
+# ---- the screen: the base's dev answers under the mod, one prefill each ----
 dev_out=$work/dev
 mkdir -p "$dev_out"
+slices=""
 for f in "$base_out"/*.grade.json; do
     b=$(basename "$f" .grade.json)
-    case " ${DEV_SLICES:-$b} " in *" $b "*) ;; *) continue ;; esac
+    case " ${DEV_SLICES:-$b} " in *" $b "*) slices="$slices $b" ;; esac
+done
+early=0; answers=0
+for b in $slices; do
     cp -n "$base_out/$b.ids" "$base_out/$b.tasks" "$dev_out/"
+    SEED=${DEV_SEED:-0} MAX=${DEV_MAX:-8192} MODS="$mod" ANSWERS="$base_out/$b.answers" SCREEN=1 WATCH=$close \
+        sh "$here/tools/think.sh" "$dev_out" "$b" "$model" "$table"
+    stamp "screen $b: $(awk '{ n++; same += $1 < 0; e += $4 >= 0; w += $5; c += $2; r += $3 }
+        END { printf "%d of %d answers unchanged, %d picks of %d differ, </think> early in %d answers (%d places)", same, n, c, r, e, w }' "$dev_out/$b.screen")"
+    early=$((early + $(awk '$4 >= 0' "$dev_out/$b.screen" | wc -l))); answers=$((answers + $(grep -c . "$dev_out/$b.screen")))
+done
+if [ "${GATE:-1}" = 1 ] && [ $((10 * early)) -lt "$answers" ]; then
+    stamp "gate: the mod closes the thinking early in $early of $answers base answers (needs a tenth); no dev legs (GATE=0 runs them)"
+    exit 0
+fi
+
+# ---- the dev slices with the mod in front, each answer drawn from where it parts from the base's ----
+for b in $slices; do
     [ "$(grep -c . "$dev_out/$b.answers" 2>/dev/null || echo 0)" = "$(grep -c . "$dev_out/$b.ids")" ] ||
-        SEED=${DEV_SEED:-0} MAX=${DEV_MAX:-8192} MODS="$mod" sh "$here/tools/think.sh" "$dev_out" "$b" "$model" "$table"
+        SEED=${DEV_SEED:-0} MAX=${DEV_MAX:-8192} MODS="$mod" ANSWERS="$base_out/$b.answers" sh "$here/tools/think.sh" "$dev_out" "$b" "$model" "$table"
 done
 "$PY" "$here/tools/think.py" judge "$data" "$out/tok" "$model" "$dev_out"
 for f in "$dev_out"/*-judge.ids; do

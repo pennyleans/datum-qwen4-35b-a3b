@@ -7,7 +7,13 @@
 #   FIRST and LAST (a shard: lines FIRST to LAST of BENCH.ids, from 1; default all), CC, CPU=1, STOPS (two stop ids),
 #   SEEDS (a file of one seed a line, one for each line of BENCH.ids, used instead of SEED + n).
 #   MODS (mod files, LAW L-9, loaded in front of the model in this order; paths without spaces).
-# Writes OUT/BENCH[.FIRST-LAST].answers (one line a prompt) and .log; a stopped run resumes after the last whole line.
+#   ANSWERS (answers drawn earlier for these prompts with the same seeds and MAX, by the base say: each is fed
+#   in one pass and drawn only from its first id this model picks otherwise; the same answers as without it).
+#   SCREEN=1 (with ANSWERS): draw nothing; per prompt the line of generate --first --watch WATCH (WATCH: the id
+#   of </think> unless set): the first id this model picks otherwise (-1: none), how many, the answer's length,
+#   the first place it picks WATCH where the answer has another (-1: none) and how many; into BENCH.screen.
+# Writes OUT/BENCH[.FIRST-LAST].answers (one line a prompt; .screen with SCREEN=1) and .log; a stopped run
+# resumes after the last whole line.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 [ $# -eq 3 ] || [ $# -eq 4 ] || { echo "usage: sh tools/think.sh OUT BENCH MODEL.gguf [TABLE.gguf_file]" >&2; exit 2; }
@@ -37,11 +43,13 @@ done
 n=$(wc -l < "$o/$b.ids"); first=${FIRST:-1}; last=${LAST:-$n}
 [ "$first" -ge 1 ] && [ "$last" -le "$n" ] && [ "$first" -le "$last" ] || { echo "FIRST and LAST must be within 1 .. $n" >&2; exit 2; }
 name=$b; [ "$first" = 1 ] && [ "$last" = "$n" ] || name=$b.$first-$last
-touch "$o/$name.answers"
-done=$(wc -l < "$o/$name.answers")         # whole lines only: a cut last line is dropped
-head -n "$done" "$o/$name.answers" > "$o/$name.keep" && mv "$o/$name.keep" "$o/$name.answers"
+kind=answers; [ "${SCREEN:-0}" = 1 ] && kind=screen
+[ "$kind" = answers ] || [ -n "${ANSWERS:-}" ] || { echo "SCREEN=1 needs ANSWERS" >&2; exit 2; }
+touch "$o/$name.$kind"
+done=$(wc -l < "$o/$name.$kind")         # whole lines only: a cut last line is dropped
+head -n "$done" "$o/$name.$kind" > "$o/$name.keep" && mv "$o/$name.keep" "$o/$name.$kind"
 from=$((first + done))
-[ "$from" -le "$last" ] || { echo "$name: $((last - first + 1)) of $((last - first + 1)) answered"; exit 0; }
+[ "$from" -le "$last" ] || { echo "$name: $((last - first + 1)) of $((last - first + 1)) $([ $kind = answers ] && echo answered || echo screened)"; exit 0; }
 seed=$(( ${SEED:-0} + from - 1 ))
 echo "$(date -u +%H:%M:%SZ) $name: prompts $from to $last, $([ -n "${SEEDS:-}" ] && echo "seeds from $SEEDS" || echo "seed $seed on"), at most ${MAX:-16384} answer ids"
 seeds="--seed $seed"
@@ -49,7 +57,17 @@ if [ -n "${SEEDS:-}" ]; then
     [ "$(grep -c . "$SEEDS")" = "$n" ] || { echo "SEEDS must hold one seed for each of the $n lines of $o/$b.ids" >&2; exit 2; }
     grep . "$SEEDS" | sed -n "${from},${last}p" > "$out/$name.seeds"; seeds="--seeds $out/$name.seeds"     # out: never SEEDS itself
 fi
+rec=""
+if [ -n "${ANSWERS:-}" ]; then
+    [ "$(grep -c . "$ANSWERS")" = "$n" ] || { echo "ANSWERS must hold one answer for each of the $n lines of $o/$b.ids" >&2; exit 2; }
+    grep . "$ANSWERS" | sed -n "${from},${last}p" > "$out/$name.recorded"; rec="--answers $out/$name.recorded"
+    if [ "$kind" = screen ]; then
+        w=${WATCH:-$(printf '%s' '</think>' | "$out/tok" "$model" encode --special)}
+        case $w in *' '*|'') echo "the model file has no single token </think> (set WATCH)" >&2; exit 1 ;; esac
+        rec="$rec --first --watch $w"
+    fi
+fi
 sed -n "${from},${last}p" "$o/$b.ids" |
-    "$out/generate" --temp "${TEMPERATURE:-0.6}" --top-k "${TOP_K:-20}" --top-p "${TOP_P:-0.95}" $seeds \
-        "$target" 0 "${MAX:-16384}" $stop ${MODS:-} "$model" ${table:+"$table"} >> "$o/$name.answers" 2>> "$o/$name.log"
-echo "$(date -u +%H:%M:%SZ) $name: $(wc -l < "$o/$name.answers") of $((last - first + 1)) answered"
+    "$out/generate" --temp "${TEMPERATURE:-0.6}" --top-k "${TOP_K:-20}" --top-p "${TOP_P:-0.95}" $seeds $rec \
+        "$target" 0 "${MAX:-16384}" $stop ${MODS:-} "$model" ${table:+"$table"} >> "$o/$name.$kind" 2>> "$o/$name.log"
+echo "$(date -u +%H:%M:%SZ) $name: $(wc -l < "$o/$name.$kind") of $((last - first + 1)) $([ $kind = answers ] && echo answered || echo screened)"
