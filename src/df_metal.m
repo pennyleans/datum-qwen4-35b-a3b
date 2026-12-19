@@ -1437,7 +1437,8 @@ static void codes(df_card *c, stage_t s) {
 }
 
 /* DF_MVC (default 3): bit 1 dense products of passes of at most 4 positions by k_mvc2/k_mvc4, bit 2 their
-   picked experts by k_ffx_c/k_ffd_c; 0 = tiles for small passes too. */
+   picked experts by k_ffx_c/k_ffd_c; 0 = tiles for small passes too. On the M4 a D 2 verify pass is ~3.2
+   plain steps: these kernels are latency-bound per position, like the step's. */
 static int mvc_on(void) {
     static int v = -1;
     if (v < 0) { const char *e = getenv("DF_MVC"); v = e && *e ? atoi(e) : 3; }
