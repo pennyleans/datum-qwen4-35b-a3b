@@ -148,6 +148,12 @@ static const void *g_pre_c;
 static int g_pre_pos = -1, g_pre_lg, g_pre_encoding, opt_pre = -1;
 static void pre_drop(void) { g_pre_cb = nil; g_pre_c = NULL; g_pre_pos = -1; }
 
+static int g_committed;   /* g_cb was committed by cu_commit and is not yet waited for */
+/* Commit the encoded work without waiting (the host works meanwhile; nothing is encoded until cu_wait). */
+static void cu_commit(void) {
+    if (g_enc) { [g_enc endEncoding]; g_enc = nil; }
+    if (g_cb && !g_committed) { [g_cb commit]; g_committed = 1; }
+}
 static void cu_wait(void) {
     if (g_pre_encoding && (g_enc || g_cb)) refuse("a wait inside a step encoded ahead", 0);
     if (g_enc) {
@@ -155,7 +161,8 @@ static void cu_wait(void) {
         g_enc = nil;
     }
     if (g_cb) {
-        [g_cb commit];
+        if (!g_committed) [g_cb commit];
+        g_committed = 0;
         [g_cb waitUntilCompleted];
         if (g_cb.status != MTLCommandBufferStatusCompleted) {
             const char *msg = g_cb.error ? [[g_cb.error localizedDescription] UTF8String] : "command buffer failed";
@@ -664,7 +671,7 @@ struct df_card {
     int n_ctx, pos, bad;
     int32_t *tok;
     float *host, *logits;
-    float *host_all; cu_ptr stage;
+    float *host_all, *host_nx; cu_ptr stage;   /* host_nx: the next pass's host parts, formed while the GPU runs this pass */
     float rope[128]; int rope_pos, rope_bad;
     df_dev g;
     cu_ptr G, head_norm;
@@ -992,6 +999,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         n_qreg = 0; qa_used = 0; qa_cap = 4 * qa_floats;
         c->n_slot = opt_slots; c->job_cap = (m->n_layer + m->mtp) * 36 + 8 + (m->mtp ? hc + 2 : 0);
         c->host_all = (float *)host_alloc(sizeof(float) * ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot);
+        c->host_nx = c->n_slot > 1 ? (float *)host_alloc(sizeof(float) * ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot) : NULL;
         c->stage = floats(c, ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot);
         c->head = HEAD_G + sizeof(df_job) * (size_t)c->job_cap;
         c->img = (uint8_t *)xalloc(c->head, 1);
@@ -1320,7 +1328,7 @@ void df_card_free(df_card *c) {
             free(c->L[il].spill_dn);
         }
     }
-    free(c->tok); free(c->img); free(c->host); free(c->logits); free(c->host_all); free(c);
+    free(c->tok); free(c->img); free(c->host); free(c->logits); free(c->host_all); free(c->host_nx); free(c);
     n_seen = n_qreg = 0;
 }
 
@@ -1840,10 +1848,8 @@ static int host_mtp(df_card *c, int i, int32_t token, float *in) {
 /* The host parts of n slots into host_all (nw floats each), the slots on the cores at once (each
    slot's part reads only the model and the tokens). tok: 0 for pass positions c->pos + b (host_in),
    else the MTP pairs, slot b at index i0 + b with token tok[b] (host_mtp). Nonzero on refusal. */
-static int host_all_in(df_card *c, int n, int nw, int i0, const int32_t *tok) {
+static int host_all_at(df_card *c, int n, int nw, int i0, const int32_t *tok, int p0, float *h) {
     __block int bad = 0;
-    float *h = c->host_all;
-    const int p0 = c->pos;
     void (^part)(size_t) = ^(size_t b) {
         float *o = h + b * (size_t)nw;
         int r = tok ? host_mtp(c, i0 + (int)b, tok[b], o) : host_in(c, p0 + (int)b, o, 1);
@@ -1853,6 +1859,7 @@ static int host_all_in(df_card *c, int n, int nw, int i0, const int32_t *tok) {
     else dispatch_apply((size_t)n, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), part);
     return bad;
 }
+static int host_all_in(df_card *c, int n, int nw, int i0, const int32_t *tok) { return host_all_at(c, n, nw, i0, tok, c->pos, c->host_all); }
 /* The MTP host parts of the c->nb positions of the running launches (a step: one), indices i0 ..
    with tokens tok[0] ..: into the slots' n-gram inputs. Nonzero on refusal. */
 static int mtp_in(df_card *c, int i0, const int32_t *tok) {
@@ -1976,6 +1983,13 @@ static int pass_size(const df_model *m, int pos, int n) {
     return n;
 }
 
+/* DF_NX (default 1): form the next pass's host parts while the GPU runs the current pass; 0 = in turn. */
+static int opt_nx(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("DF_NX"); v = e && *e ? atoi(e) : 1; }
+    return v;
+}
+
 int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_fn fn, void *user) {
     pre_drop();
     @autoreleasepool {
@@ -1986,6 +2000,7 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
         if (c->last_only && fn && T > 1 && from < T - 1) return c->bad = 1;
         for (int t = 0; t < T; t++) if (tok[t] < 0 || tok[t] >= m->n_vocab) return c->bad = 1;
         memcpy(c->tok + c->pos, tok, sizeof(int32_t) * (size_t)T);
+        int nx_n = 0, nx_pos = -1;
         for (int t0 = 0, n; t0 < T; t0 += n) {
             int w0;
 #ifndef DF_INFERENCE
@@ -2003,7 +2018,9 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
                 cu_ptr res = g->res;
                 void *a[] = {&c->stage, &res, &nw, &n, &c->slab};
                 (void)b;
-                bad = host_all_in(c, n, nw, 0, 0);
+                if (nx_n == n && nx_pos == c->pos) { float *h = c->host_all; c->host_all = c->host_nx; c->host_nx = h; }   /* formed during the last pass */
+                else bad = host_all_in(c, n, nw, 0, 0);
+                nx_n = 0;
                 if (bad) return c->bad = 1;
                 htod(c->stage, c->host_all, 4 * (size_t)nw * (size_t)n);
                 fire(c, c->f_in_b, (size_t)nw * (size_t)n, BXW, a);
@@ -2024,6 +2041,12 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
                 } else copy(c, c->mh, g->res + (cu_ptr)(n - 1) * c->slab, (size_t)hcd);
             }
             c->nb = 0;
+            if (c->host_nx && opt_nx() && t0 + n < T) {   /* the next pass's host parts while the GPU runs this one */
+                const int pn = c->pos + n, rem = T - t0 - n;
+                cu_commit();
+                nx_n = pass_size(m, pn, rem < c->n_slot ? rem : c->n_slot); nx_pos = pn;
+                if (host_all_at(c, nx_n, hcd + E + 128 + DF_ST_N, 0, 0, pn, c->host_nx)) nx_n = 0;
+            }
             wait_all();
             DIAG(tp2 = now_s());
             mark(c, P_HEAD);
