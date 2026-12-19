@@ -125,6 +125,36 @@ int main(void) {
         printf("tool call arguments: got %.*s, want %s\n", (int)args.n, args.p ? args.p : "", want); bad++;
     }
     db_free(&name); db_free(&args); dj_free(tl);
+    /* calls left at the end of a reasoning the model never closed */
+    static const char sh_tools[] = "[{\"type\":\"function\",\"function\":{\"name\":\"shell\",\"parameters\":{\"type\":\"object\",\"properties\":"
+        "{\"command\":{\"type\":\"string\"},\"workdir\":{\"type\":\"string\"}}}}},{\"type\":\"function\",\"function\":{\"name\":\"read\"}}]";
+#define SH "<function=shell>\n<parameter=command>\nls -la tests/ && pwd\n</parameter>\n<parameter=workdir>\n/w/t3\n</parameter>\n</function>"
+#define RD "<function=read>\n<parameter=path>\na.py\n</parameter>\n</function>"
+    static const struct { const char *r; int calls; size_t cut; } tails[] = {
+        {SH, 1, 0},                                                   /* the whole reasoning is the call */
+        {"Let me look.\n" SH "\n\n", 1, 12},                          /* thought, then the call */
+        {"Two reads.\n<tool_call>\n" RD "\n</tool_call>\n<tool_call>\n" SH "\n</tool_call>", 2, 10},
+        {"Plan.\n" SH "\nThen I will write the file.", 0, 0},         /* prose after it: a thought about a call */
+        {"Plan.\n<function=write>\n<parameter=path>\nx\n</parameter>\n</function>", 0, 0},   /* not one of the tools */
+        {"Plan.\n<function=shell>\n<parameter=command>\nls\n</parameter>\n", 0, 0},           /* not closed */
+        {"no calls here", 0, 0},
+    };
+    dj *st = dj_parse(sh_tools, strlen(sh_tools), err, sizeof err);
+    for (size_t i = 0; i < sizeof tails / sizeof *tails; i++) {
+        size_t at[16], to[16], cut = 0;
+        n++;
+        int k = st ? df_chat_tail_calls(tails[i].r, strlen(tails[i].r), st, &cut, at, to, 16) : -1;
+        if (k != tails[i].calls || (k && cut != tails[i].cut)) { printf("tail calls %zu: got %d (cut %zu), want %d (cut %zu)\n", i, k, cut, tails[i].calls, tails[i].cut); bad++; continue; }
+        if (i == 2 && (strncmp(tails[i].r + at[0], "<function=read>", 15) || strncmp(tails[i].r + at[1], "<function=shell>", 16))) { printf("tail calls %zu: out of order\n", i); bad++; }
+        if (i == 0) {
+            db m = {0}, nm = {0}, ar = {0};
+            db_s(&m, "\n"); db_put(&m, tails[i].r + at[0], to[0] - at[0]); db_s(&m, "\n");
+            static const char want_sh[] = "{\"command\":\"ls -la tests/ && pwd\",\"workdir\":\"/w/t3\"}";
+            if (df_chat_call(m.p, m.n, st, &nm, &ar) || ar.n != strlen(want_sh) || memcmp(ar.p, want_sh, ar.n)) { printf("tail calls 0: arguments %.*s\n", (int)ar.n, ar.p ? ar.p : ""); bad++; }
+            db_free(&m); db_free(&nm); db_free(&ar);
+        }
+    }
+    dj_free(st);
     printf("%d of %d JSON mode cases hold\n", n - bad, n);
     return bad != 0;
 }

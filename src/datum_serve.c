@@ -416,9 +416,10 @@ static int prompt_of(df_chat *c, int api, const params *p, const df_chat_opts *s
     return k;
 }
 
-static void usage_json(db *b, const df_gen_out *g) {
-    db_printf(b, "\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d,\"prompt_tokens_details\":{\"cached_tokens\":%d}}",
-              g->n_prompt, g->n, g->n_prompt + g->n, g->n_prompt - g->fed);
+/* n_think: answer ids spent in the reasoning, its close included; clients count them apart from the answer. */
+static void usage_json(db *b, const df_gen_out *g, int n_think) {
+    db_printf(b, "\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d,\"prompt_tokens_details\":{\"cached_tokens\":%d},"
+              "\"completion_tokens_details\":{\"reasoning_tokens\":%d}}", g->n_prompt, g->n, g->n_prompt + g->n, g->n_prompt - g->fed, n_think);
 }
 
 static void write_receipt(server *s, const job *j, const request *q, const db *rc, const int32_t *prompt, int n, const df_gen_out *g) {
@@ -497,17 +498,41 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     int ran = !j.failed;
     if (ran) df_gen(s->r, ids, n, marks, nm, &o, &g);
     df_stream_end(j.st);
+    int n_think = 0;                            /* the answer starts in the think block when thinking */
+    if (ran && thinking) {
+        int32_t close = df_chat_id(s->c, DF_THINK_C);
+        while (n_think < g.n && g.ids[n_think] != close) n_think++;
+        if (n_think < g.n) n_think++;
+    }
+    /* A call written in the reasoning, with the think block never closed: the turn would end with no answer and
+       no call, and an agent would take that as done. The call goes out as a call. */
+    int taken = 0;
+    if (ran && !j.failed && j.has_tools && !j.n_calls && !j.text.n && j.reasoning.n && g.finish == DF_FIN_STOP) {
+        size_t at[16], to[16], cut;
+        taken = df_chat_tail_calls(j.reasoning.p, j.reasoning.n, j.tools, &cut, at, to, 16);
+        for (int i = 0; i < taken; i++) {
+            db m = {0};
+            db_s(&m, "\n"); db_put(&m, j.reasoning.p + at[i], to[i] - at[i]); db_s(&m, "\n");
+            emit(&j, DF_PART_CALL, m.p, m.n);
+            db_free(&m);
+        }
+        if (taken) { j.reasoning.n = cut; j.reasoning.p[cut] = 0; }
+    }
     db rc = {0};
     datum_receipt(&rc, s->cfg, df_run_device(s->r), &p.s, p.effort, o.think_max, &g);
     if (ran) write_receipt(s, &j, q, &rc, ids, n, &g);
     int n_st, restored; size_t st_bytes;
     df_run_stash_stats(s->r, &n_st, &st_bytes, &restored);
+    char flags[128] = "";                       /* what an agent would not see: worth a line in the log */
+    if (ran && !j.failed) snprintf(flags, sizeof flags, "%s%s%s", g.think_capped ? "; the think budget closed the reasoning" : "",
+                                   taken ? "; a call taken from the reasoning" : "", !j.text.n && !j.n_calls ? "; no text and no call" : "");
     int vis_rows = 0; double vis_s = 0;
     if (pics) df_pics_stats(pics, &vis_rows, &vis_s);
     char vis_note[96] = "";
     if (pics && df_pics_count(pics)) snprintf(vis_note, sizeof vis_note, ", %d picture(s), %d rows from the tower in %.2f s", df_pics_count(pics), vis_rows, vis_s);
-    fprintf(stderr, "datum: %s %s: prompt %d ids (%d reused%s%s), answer %d ids in %.2f s, %s; %d set aside (%zu MiB)\n", q->path, j.id, n, n - g.fed,
-            restored ? ", from the stash" : "", vis_note, g.n, g.t_feed + g.t_gen, !ran ? "client gone before its turn" : j.failed ? "client gone" : datum_finish(g.finish), n_st, st_bytes >> 20);
+    fprintf(stderr, "datum: %s %s: prompt %d ids (%d reused%s%s), answer %d ids in %.2f s, %s%s; %d set aside (%zu MiB)\n", q->path, j.id, n, n - g.fed,
+            restored ? ", from the stash" : "", vis_note, g.n, g.t_feed + g.t_gen, !ran ? "client gone before its turn" : j.failed ? "client gone" : datum_finish(g.finish),
+            flags, n_st, st_bytes >> 20);
     pthread_mutex_lock(&s->mu);
     s->serving++;
     pthread_cond_broadcast(&s->cv);
@@ -529,11 +554,11 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
             if (j.in_think_inline) { db t = {0}; chunk_open(&j, &t); db_s(&t, "\"content\":\"\\n</think>\\n\\n\"},\"finish_reason\":null}]}"); sse(&j, &t); db_free(&t); }
             if (j.n_calls) { chunk_open(&j, &b); db_s(&b, "\"tool_calls\":["); db_put(&b, j.calls.p, j.calls.n); db_s(&b, "]},\"finish_reason\":null}]}"); sse(&j, &b); b.n = 0; }
             chunk_open(&j, &b); db_printf(&b, "},\"finish_reason\":\"%s\"}]", fin);
-            if (!j.include_usage) { db_s(&b, ","); usage_json(&b, &g); }
+            if (!j.include_usage) { db_s(&b, ","); usage_json(&b, &g, n_think); }
             db_s(&b, ",\"datum\":"); db_put(&b, rc.p, rc.n); db_s(&b, "}"); sse(&j, &b); b.n = 0;
             if (j.include_usage) {
                 db_printf(&b, "{\"id\":\"%s\",\"object\":\"chat.completion.chunk\",\"created\":%lld,\"model\":", j.id, j.created);
-                db_str(&b, s->cfg->name, strlen(s->cfg->name)); db_s(&b, ",\"choices\":[],"); usage_json(&b, &g); db_s(&b, "}"); sse(&j, &b); b.n = 0;
+                db_str(&b, s->cfg->name, strlen(s->cfg->name)); db_s(&b, ",\"choices\":[],"); usage_json(&b, &g, n_think); db_s(&b, "}"); sse(&j, &b); b.n = 0;
             }
             if (!j.failed) send_all(k->fd, "data: [DONE]\n\n", 14);
         } else {
@@ -547,20 +572,20 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
             if (j.reasoning.n && !j.think_inline) { db_s(&b, ",\"reasoning_content\":"); db_str(&b, j.reasoning.p, j.reasoning.n); }
             if (j.n_calls) { db_s(&b, ",\"tool_calls\":["); db_put(&b, j.calls.p, j.calls.n); db_s(&b, "]"); }
             db_printf(&b, "},\"finish_reason\":\"%s\"}],", fin);
-            usage_json(&b, &g);
+            usage_json(&b, &g, n_think);
             db_s(&b, ",\"datum\":"); db_put(&b, rc.p, rc.n); db_s(&b, "}");
             reply_db(k, q, 200, &b);
         }
     } else if (api == API_OPENAI_TEXT) {
         if (j.stream) {
-            chunk_open(&j, &b); db_printf(&b, "\"\",\"finish_reason\":\"%s\"}],", fin); usage_json(&b, &g);
+            chunk_open(&j, &b); db_printf(&b, "\"\",\"finish_reason\":\"%s\"}],", fin); usage_json(&b, &g, n_think);
             db_s(&b, ",\"datum\":"); db_put(&b, rc.p, rc.n); db_s(&b, "}"); sse(&j, &b);
             if (!j.failed) send_all(k->fd, "data: [DONE]\n\n", 14);
         } else {
             db_printf(&b, "{\"id\":\"%s\",\"object\":\"text_completion\",\"created\":%lld,\"model\":", j.id, j.created);
             db_str(&b, s->cfg->name, strlen(s->cfg->name));
             db_s(&b, ",\"choices\":[{\"index\":0,\"text\":"); db_str(&b, j.text.p ? j.text.p : "", j.text.n);
-            db_printf(&b, ",\"finish_reason\":\"%s\"}],", fin); usage_json(&b, &g);
+            db_printf(&b, ",\"finish_reason\":\"%s\"}],", fin); usage_json(&b, &g, n_think);
             db_s(&b, ",\"datum\":"); db_put(&b, rc.p, rc.n); db_s(&b, "}");
             reply_db(k, q, 200, &b);
         }

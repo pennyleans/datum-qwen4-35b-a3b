@@ -54,4 +54,9 @@ void df_stream_free(df_stream *s);
  * type the tool's schema gives, when that type admits a string, stays the string: "2024" for a string path).
  * tools: the request's tools, or NULL. Nonzero when the markup is not a call. */
 int df_chat_call(const char *s, size_t n, const dj *tools, db *name, db *args);
+/* Tool calls written at the end of a reasoning that the model never closed: it put its call in the think block and
+ * ended its turn there. Each is a <function=NAME> block naming one of tools, optionally in <tool_call> markup written
+ * as text, and the last ends r (white space aside). Returns how many (at most max, in order), each one's markup in
+ * [at[i], to[i]) as df_chat_call takes it once a new line goes before and after, and *cut: the reasoning before them. */
+int df_chat_tail_calls(const char *r, size_t n, const dj *tools, size_t *cut, size_t *at, size_t *to, int max);
 #endif
