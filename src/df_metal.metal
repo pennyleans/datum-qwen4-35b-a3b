@@ -2668,8 +2668,9 @@ kernel void k_mtp_pair_b(constant u64 &g0 [[buffer(0)]], constant u64 &hnorm [[b
 struct tt_row { int sa, sb, mn; float dw, dmin; };
 struct tt_col { float fx; int xs; };
 /* TT_HX(JM): the columns' codes are staged as binary16 (exact: |code| <= 127), so a simdgroup reads its
-   8 x 8 B operand with one simdgroup_load in place of byte loads and converts; JM 8 keeps bytes (32 KB). */
-#define TT_HX(JM) ((JM) <= 4)
+   8 x 8 B operand with one simdgroup_load in place of byte loads and converts. JM 1 and 2 only: JM 4
+   measured slower (k_mvt4 attn_out +0.12 ms/pos), JM 8 would not fit 32 KB. */
+#define TT_HX(JM) ((JM) <= 2)
 #define TT_XS(JM) (32 * (JM) + 8)
 template<int JM, int NM = 1>
 struct tt_share {
