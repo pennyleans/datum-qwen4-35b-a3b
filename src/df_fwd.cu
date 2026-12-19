@@ -335,6 +335,43 @@ DEV u64 gt_run(const u8 *q, int j) {
     const u32 top = (e1 >> 16) >> 4 | (o1 >> 16) << 6;
     return gt_window(lo, mid, top, o);
 }
+/* The base-4 form of every PT5 byte, by the byte as stored: digit i of u = (byte ^ 0x80) - 7 in base 3 at bits
+   2i, u + q1 + 4 q2 + 16 q3 + 64 q4 with q_i = u / 3^i, what pt5_pair gives a canonical byte (-121 .. +121,
+   df_gt_check); the bytes no canonical plane holds get 0. */
+#define GT_F5(u) ((u) + (u) / 3 + 4 * ((u) / 9) + 16 * ((u) / 27) + 64 * ((u) / 81))
+#define GT_FB(b) ((((b) ^ 0x80) - 7) < 0 || (((b) ^ 0x80) - 7) > 242 ? 0u : (u32)GT_F5(((b) ^ 0x80) - 7))
+#define GT_F4(b) GT_FB(b), GT_FB((b) + 1), GT_FB((b) + 2), GT_FB((b) + 3)
+#define GT_F16(b) GT_F4(b), GT_F4((b) + 4), GT_F4((b) + 8), GT_F4((b) + 12)
+#define GT_F64(b) GT_F16(b), GT_F16((b) + 16), GT_F16((b) + 32), GT_F16((b) + 48)
+#ifdef DF_EMU
+static const u32 gt_f5[256] = {GT_F64(0), GT_F64(64), GT_F64(128), GT_F64(192)};
+/* the emulation reads the table where it lies */
+DEV const u32 *gt_tab(void) { return gt_f5; }
+DEV void gt_tab_fill(void) { }
+#else
+static __attribute__((device)) const u32 gt_f5[256] __attribute__((aligned(16))) = {GT_F64(0), GT_F64(64), GT_F64(128), GT_F64(192)};
+/* A block's copy in shared memory: a warp's 32 reads of it take a few passes, against some 70 integer
+   operations a run of pt5_four's multiplies. */
+DEV u32 *gt_tab(void) { static __attribute__((shared)) u32 t[256] __attribute__((aligned(16))); return t; }
+/* Every thread of the block comes here before any thread reads gt_tab. */
+DEV void gt_tab_fill(void) {
+    const int n = (int)__nvvm_read_ptx_sreg_ntid_x();
+    for (int i = (int)__nvvm_read_ptx_sreg_tid_x(); i < 64; i += n) ((v4u *)gt_tab())[i] = ld16((const u8 *)gt_f5 + 16 * i);
+    __nvvm_barrier_sync(0);
+}
+#endif
+/* gt_run with the base-4 forms from the table: the same 64 bits for a canonical plane. */
+DEV u64 gt_run_t(const u8 *q, int j) {
+    const u32 *tab = gt_tab();
+    const int p0 = 32 * j / 5, o = 32 * j - 5 * p0, s = p0 & 3;
+    const u32 *w = (const u32 *)(q + p0 - s);
+    const u32 w0 = w[0], w1 = w[1], w2 = s ? w[2] : 0;      /* gt_run's guard */
+    const u32 b0 = bytes_at(w0, w1, s), b1 = bytes_at(w1, w2, s);
+    u32 f[8];
+    UNROLL_ALL for (int m = 0; m < 4; m++) { f[m] = tab[b0 >> (8 * m) & 255]; f[m + 4] = tab[b1 >> (8 * m) & 255]; }
+    const u32 lo = f[0] | f[1] << 10 | f[2] << 20 | f[3] << 30, mid = f[3] >> 2 | f[4] << 8 | f[5] << 18 | f[6] << 28;
+    return gt_window(lo, mid, f[6] >> 4 | f[7] << 6, o);
+}
 /* Signed bytes v - k from bytes v >= 0 of at most 8, k = 1 or 4: no borrow crosses a byte. */
 DEV u32 minus_k(u32 x, u32 k) { return ((x | 0x80808080u) - k * 0x01010101u) ^ 0x80808080u; }
 /* Bytes of a (0..3) and b (4..7) picked by the nibbles of sel, each below 8 (PTX prmt.b32, default mode). */
@@ -360,11 +397,11 @@ DEV void digits16(u32 h, u32 *w) {
 /* The words of run j of a GT1_XS or GT2_XS block as digits: t + 1 (GT1_XS, 0..2) or 3 t_hi + t_lo + 4
    (GT2_XS, 0..8), the weights plus 1 or 4; run_term takes 1 or 4 times the run's sum of codes (L-5) off
    the integer. */
-DEV void gt_digits(int type, const u8 *blk, int j, u32 *A, u32 *B) {
-    const u64 lo = gt_run(blk + 12, j);
+DEV void gt_digits(int type, const u8 *blk, int j, u32 *A, u32 *B, int tab) {
+    const u64 lo = tab ? gt_run_t(blk + 12, j) : gt_run(blk + 12, j);
     digits16((u32)lo, A); digits16((u32)(lo >> 32), B);
     if (type == 1002) {
-        const u64 hi = gt_run(blk + 64, j);
+        const u64 hi = tab ? gt_run_t(blk + 64, j) : gt_run(blk + 64, j);
         u32 ha[4], hb[4];
         digits16((u32)hi, ha); digits16((u32)(hi >> 32), hb);
         UNROLL_ALL for (int c = 0; c < 4; c++) { A[c] += 3 * ha[c]; B[c] += 3 * hb[c]; }
@@ -385,7 +422,7 @@ DEV void gt_four(u32 w, int oa, int ob, u32 *a, u32 *b) {
 typedef float w_t;
 #define W_HALF(h) half_f(h)
 typedef struct { u32 A[4], B[4]; int sa, sb, mn; w_t dw, dmin; } run_t;
-DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j, run_t *R) {
+DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j, run_t *R, int tab = 0) {
     const int b = k >> 3;
     R->mn = 0; R->dmin = 0;
     if (type == 8) {
@@ -419,7 +456,7 @@ DEV void run_load(int type, const u8 *row, const float *ws, int pl, int k, int j
         R->dw = W_HALF(h & 65535); R->dmin = W_HALF(h >> 16);
     } else if (type == 1001 || type == 1002) {          /* edition 3: s = ls * sum(w * q), the same integer as df_int_block */
         const u8 *blk = row + (type == 1002 ? 116 : 64) * b;
-        gt_digits(type, blk, j, R->A, R->B);
+        gt_digits(type, blk, j, R->A, R->B, tab);
         R->sa = R->sb = (int)(i8)blk[4 + j];
         R->dw = W_HALF(ld32(blk) & 65535);
     } else {                                            /* 14 */
@@ -450,22 +487,22 @@ DEV float run_term(int type, const run_t *R, const u8 *xq, int n, int k, float a
     return acc;
 }
 /* Stripe s of a coded row against the codes xq of one input vector. */
-DEV float lane_runs(int type, const u8 *row, const float *ws, int pl, const u8 *xq, int n, int s) {
+DEV float lane_runs(int type, const u8 *row, const float *ws, int pl, const u8 *xq, int n, int s, int tab) {
     const int nt = n / 32, j = s & 7;                      /* a lane's runs all have the same place j in their 256 block */
     float acc = 0.0f;
     for (int k = s; k < nt; k += 32) {
         run_t R;
-        run_load(type, row, ws, pl, k, j, &R);
+        run_load(type, row, ws, pl, k, j, &R, tab);
         acc = run_term(type, &R, xq, n, k, acc);
     }
     return acc;
 }
 /* GT1_XS and GT2_XS each get a loop of their own: a kernel of the family 1001 takes both (TYPE_OF), and
    one loop for both tests the type in every run. */
-DEV float lane_int(int type, const u8 *row, const float *ws, int pl, const u8 *xq, int n, int s) {
-    if (type == 1001) return lane_runs(1001, row, ws, pl, xq, n, s);
-    if (type == 1002) return lane_runs(1002, row, ws, pl, xq, n, s);
-    return lane_runs(type, row, ws, pl, xq, n, s);
+DEV float lane_int(int type, const u8 *row, const float *ws, int pl, const u8 *xq, int n, int s, int tab = 0) {
+    if (type == 1001) return lane_runs(1001, row, ws, pl, xq, n, s, tab);
+    if (type == 1002) return lane_runs(1002, row, ws, pl, xq, n, s, tab);
+    return lane_runs(type, row, ws, pl, xq, n, s, 0);
 }
 
 /* The codes of the inputs of a stage (L-5), warp per run of 32 elements, lane e its element e. A job
@@ -630,16 +667,17 @@ DEV float q8_stripe(const u8 *row, const float *sc, const u8 *xq, int s) {
     return acc;
 }
 #endif
-DEV float row_lane(const df_job *b, dptr w, dptr ws, u64 row, int deep, int ty, int s) {
+DEV float row_lane(const df_job *b, dptr w, dptr ws, u64 row, int deep, int ty, int s, int tab = 0) {
     const u8 *r = (const u8 *)w + row * (u64)b->rb;
 #ifdef DF_PACKED
     if (ty == 8 && deep && b->n_in == 8192)
         return q8_stripe(r, scale_row(b, ws, row), (const u8 *)b->xq, s);
 #endif
-    if (CODED(ty)) return lane_int(ty, r, scale_row(b, ws, row), (int)b->pl, (const u8 *)b->xq, b->n_in, s);
+    if (CODED(ty)) return lane_int(ty, r, scale_row(b, ws, row), (int)b->pl, (const u8 *)b->xq, b->n_in, s, tab);
     return lane_dot(ty, r, CF(b->x), b->n_in, s, deep);
 }
 #define ROW_DOT(b, w, ws, row, deep, TY) wsum(row_lane(b, w, ws, row, deep, TY, s), s)
+#define ROW_DOT_T(b, w, ws, row, deep, TY, tab) wsum(row_lane(b, w, ws, row, deep, TY, s, tab), s)
 /* Coded rows of at most 16 runs leave lanes idle in ROW_DOT, so a warp takes 32 / L of them side by
    side (L = 8 lanes a row of at most 8 runs, else 16): lane s is on run s & (L - 1) of row s / L.
    grp_sum is the L-4 tree of every row at once: a level that reaches past the row's lanes adds the
@@ -689,8 +727,10 @@ DEV float mv_row(int t, const df_job *jobs, int njobs, const int *pp, int deep, 
     u64 row = (u64)r;
     if (b->pick) row += (u64)((const int *)b->pick)[b->pick_i] * (u64)b->pick_rows;
     float v;
-#define MV_DOT(TY) do { v = ROW_DOT(b, b->w, b->ws, row, deep, TY); \
-                        if (b->post == DF_POST_SWIGLU) v = silu1(v) * ROW_DOT(b, b->w2, b->ws2, row, deep, TY); } while (0)
+    /* tab: the GT kernels (family 1001) decode the planes' bytes from the block's table (gt_tab_fill) */
+    const int tab = T == 1001;
+#define MV_DOT(TY) do { v = ROW_DOT_T(b, b->w, b->ws, row, deep, TY, tab); \
+                        if (b->post == DF_POST_SWIGLU) v = silu1(v) * ROW_DOT_T(b, b->w2, b->ws2, row, deep, TY, tab); } while (0)
     /* a kernel of one family also takes rows held as binary32 (type 0): the small products of a
        stage ride in the launch of its large one */
     if (!deep && T >= 0 && b->type == 0) MV_DOT(0); else MV_DOT(TYPE_OF(b, T));
@@ -705,7 +745,10 @@ DEV void mv_body(int t, const df_job *jobs, int njobs, const int *pp, int deep, 
 #define K_MV(name, deep, T) \
     KERNEL name(const df_job *jobs, int njobs, const int *pp) { mv_body(tid(), jobs, njobs, pp, deep, T, 0, 0); } \
     KERNEL name##_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { SLOT_OPEN_W; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), deep, T, 0, 0); }
-K_MV(k_mv, 0, -1) K_MV(k_mv_q8, 0, 8) K_MV(k_mv_qk, 0, 12) K_MV(k_mv_q6, 0, 14) K_MV(k_mv_iq4, 0, 23) K_MV(k_mv_gt, 0, 1001)
+K_MV(k_mv, 0, -1) K_MV(k_mv_q8, 0, 8) K_MV(k_mv_qk, 0, 12) K_MV(k_mv_q6, 0, 14) K_MV(k_mv_iq4, 0, 23)
+/* GT1_XS and GT2_XS rows: the block fills its table first, before any thread can leave */
+KERNEL k_mv_gt(const df_job *jobs, int njobs, const int *pp) { gt_tab_fill(); mv_body(tid(), jobs, njobs, pp, 0, 1001, 0, 0); }
+KERNEL k_mv_gt_b(const df_job *jobs, int njobs, const int *pp, SLOT_ARGS) { gt_tab_fill(); SLOT_OPEN_W; mv_body(t, AT(const df_job *, jobs), njobs, AT(const int *, pp), 0, 1001, 0, 0); }
 /* The same with 64 terms read ahead in the F32, BF16 and Q8_0 folds: for few long rows. */
 #define K_MVD(name, T) \
     KERNEL name(const df_job *jobs, int njobs, const int *pp, u8 *xq, int n) { mv_body(tid(), jobs, njobs, pp, 1, T, xq, n); } \
@@ -1473,7 +1516,7 @@ DEV void ffn_out_body(int t, const df_dev *g, const df_job *jobs, int TE, int TS
                 const df_job *b = jobs + a;
                 u64 row = (u64)i;
                 if (b->pick) row += (u64)((const int *)b->pick)[b->pick_i] * (u64)b->pick_rows;
-                y = row_lane(b, b->w, b->ws, row, 0, a == U ? TYPE_OF(b, TS) : TYPE_OF(b, TE), s & (L - 1));
+                y = row_lane(b, b->w, b->ws, row, 0, a == U ? TYPE_OF(b, TS) : TYPE_OF(b, TE), s & (L - 1), TE == 1001);
             }
             y = grp_sum(y, L, s);
             WALL(yy, y);
@@ -1494,7 +1537,8 @@ K_GJ(k_ffn_out, ffn_out_body, -1, -1)
 /* the picked experts in a K type of 4 or 5 bits, the shared expert in Q8_0 */
 K_GJ(k_ffn_out_qk8, ffn_out_body, 12, 8)
 /* the picked experts in GT1_XS or GT2_XS (edition 3), the shared expert in Q8_0 */
-K_GJ(k_ffn_out_gt8, ffn_out_body, 1001, 8)
+KERNEL k_ffn_out_gt8(const df_dev *g, const df_job *b) { gt_tab_fill(); ffn_out_body(tid(), g, b, 1001, 8); }
+KERNEL k_ffn_out_gt8_b(const df_dev *g, const df_job *b, SLOT_ARGS) { gt_tab_fill(); SLOT_OPEN_W; ffn_out_body(t, AT(const df_dev *, g), AT(const df_job *, b), 1001, 8); }
 
 /* ---- sparse attention (QSA) ---- */
 
