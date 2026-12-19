@@ -1991,6 +1991,10 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
 #ifndef DF_INFERENCE
             long l0 = c->launches;
             if (c->profile) c->t_last = now_s();
+            static int pass_t = -1;
+            if (pass_t < 0) pass_t = getenv("DF_PASS_T") != NULL;   /* per pass: host input, encode + run, GPU, logits (wall ms) */
+            const double tp0 = now_s(), gp0 = g_gpu_s;
+            double tp1 = tp0, tp2 = tp0;
 #endif
             n = pass_size(m, c->pos, T - t0 < c->n_slot ? T - t0 : c->n_slot);
             w0 = !fn ? n : from > t0 ? from - t0 : 0;
@@ -2005,6 +2009,7 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
                 fire(c, c->f_in_b, (size_t)nw * (size_t)n, BXW, a);
             }
             mark(c, P_IO);
+            DIAG(tp1 = now_s());
             c->nb = n;
             layers(c);
             { void *a[] = {&c->G}; kick(c, c->k_finite, (size_t)hcd, a, 1); }
@@ -2020,6 +2025,7 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
             }
             c->nb = 0;
             wait_all();
+            DIAG(tp2 = now_s());
             mark(c, P_HEAD);
             dtoh(&flag, g->flag, 4);
             if (flag) return c->bad = 1;
@@ -2031,6 +2037,8 @@ int df_card_prefill(df_card *c, const int32_t *tok, int T, int from, df_logits_f
             mark(c, P_IO);
             c->pos += n;
 #ifndef DF_INFERENCE
+            if (pass_t) fprintf(stderr, "pass at %d, %d positions: host in %.1f ms, encode + run %.1f ms (GPU %.1f), logits %.1f ms\n", c->pos - n, n,
+                                1e3 * (tp1 - tp0), 1e3 * (tp2 - tp1), 1e3 * (g_gpu_s - gp0), 1e3 * (now_s() - tp2));
             c->pre_n += n;
             c->pre_launches += c->launches - l0; c->launches = l0;
 #endif
