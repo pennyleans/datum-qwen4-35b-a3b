@@ -109,7 +109,7 @@ static void gt_load(ld_t *l, df_model *m) {
     for (int pass = 0; pass < 2; pass++)
     for (int i = 0; i < df_gguf_n_tensors(g) && !l->bad; i++) {
         const df_tensor *t = df_gguf_tensor_at(g, i);
-        if (!DF_IS_GT(t->type) || !strcmp(t->name, "per_layer_token_embd.weight") == pass) continue;
+        if (!DF_IS_GT(t->type) || (strcmp(t->name, "per_layer_token_embd.weight") == 0) == pass) continue;
         m->gt = 1;
         int xs = t->type == DF_GT1_XS || t->type == DF_GT2_XS;
         int routed = !strncmp(t->name, "blk.", 4) && (ends(t->name, ".ffn_gate_exps.weight") || ends(t->name, ".ffn_up_exps.weight")

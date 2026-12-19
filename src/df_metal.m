@@ -1321,10 +1321,10 @@ static void fire(df_card *c, void *fn, size_t threads, unsigned bx, void **p) {
     if (c->kprof) {
         int i = 0;
         wait_all();
-        double t0 = now_s();
+        double t0 = g_gpu_s;   /* the launch alone in a command buffer: its GPU time, not the host's wait */
         go(fn, threads, bx, p);
         wait_all();
-        double t = now_s() - t0;
+        double t = g_gpu_s - t0;
         for (; i < c->n_kt; i++) if (c->kt[i].fn == real && c->kt[i].threads == threads && c->kt[i].tag == tag) break;
         if (i == 256) return;
         if (i == c->n_kt) { c->kt[i].fn = real; c->kt[i].threads = threads; c->kt[i].tag = tag; c->kt[i].tmin = t; c->n_kt++; }
