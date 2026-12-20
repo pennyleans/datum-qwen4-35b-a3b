@@ -1,0 +1,88 @@
+{
+  "wasmtime": "51.0.0",
+  "cpython": "b14b2a33a64ab8b48cc21ab0fcc87d6164de8b60edb174d75a031ccea5112a81",
+  "fuel": 2000000000,
+  "memory": 134217728,
+  "raw": "23bb91a45202852d8293ae7a989ce8eecb77eb1709d7bf832703507a21624f0b",
+  "matched": 13,
+  "tasks": {
+    "abc487_a": {
+      "total": 8,
+      "passed": 8,
+      "status": "pass",
+      "failures": {}
+    },
+    "abc487_b": {
+      "total": 10,
+      "passed": 7,
+      "status": "wrong",
+      "failures": {
+        "4": "wrong",
+        "6": "wrong",
+        "8": "wrong"
+      }
+    },
+    "abc487_c": {
+      "total": 11,
+      "passed": 10,
+      "status": "wrong",
+      "failures": {
+        "1": "wrong"
+      }
+    },
+    "abc488_a": {
+      "total": 8,
+      "passed": 8,
+      "status": "pass",
+      "failures": {}
+    },
+    "abc488_b": {
+      "total": 7,
+      "passed": 7,
+      "status": "pass",
+      "failures": {}
+    },
+    "abc488_c": {
+      "total": 9,
+      "passed": 2,
+      "status": "wrong",
+      "failures": {
+        "3": "wrong",
+        "4": "wrong",
+        "5": "wrong",
+        "6": "wrong",
+        "7": "wrong",
+        "8": "wrong",
+        "9": "wrong"
+      }
+    }
+  },
+  "search": {
+    "function": [
+      4,
+      6
+    ]
+  },
+  "functions": {
+    "python/psf/black": false,
+    "cpp/apache/logging-log4cxx": false,
+    "java/google/gson": true,
+    "typescript/xenova/transformers.js": true,
+    "rust/rust-bakery/nom": true,
+    "go/junegunn/fzf": true
+  },
+  "prompt_tokens": 114809,
+  "choices": 1034,
+  "cases_total": 53,
+  "strict": 3,
+  "cases_passed": 42,
+  "peak_mib": 13562,
+  "free_mib": 2289,
+  "graph_steps": 1021,
+  "placement_bytes": [
+    12960399360,
+    10738532352,
+    4429856768,
+    330880
+  ]
+}

@@ -382,3 +382,16 @@ cmp replay.json "$t/receipts/live/replay.json"
 | 5060 Ti | 651.4 µs | 0 µs | 4 µs | 667 µs |
 
 The extra time is concentrated in waiting for the GPU. This timer cannot distinguish a cache miss, an extra launch on the device, or the cost of reading weights indirectly. To separate those costs, use the same routed IDs on a card with enough memory for GT1. Compare a fully resident control with direct indexing, an all-resident identity slot map, the same map with empty planning and refill kernels, and real tiering. Compare token and logit digests before using the timings.
+
+### Did it keep the same mistakes?
+
+The [5060 Ti replay](receipts/live/5060-code/report.json) used the overlap build. The 3090 controls and that build agreed on the final prompt logit hash and every choice in all 13 requests. Six contest exercises, six code searches and one reset produced 1,034 choices and 1,021 graph steps from 114,809 input tokens.
+
+The local WASI judge gave the same failures by case. Three of six programs passed every test. The totals were 42/53 individual cases and 4/6 function names. Both builds missed the Python and C++ searches. These adapted samples check whether moving data changed model behavior. The six SWE issues still need independent patch attempts and isolated judging.
+
+With the pinned WASI environment above, use the recorded coding outputs and the same CPython archive as the reference.
+
+```sh
+python3 "$t/code_live.py" "$work" "$GT1" "$WASI_ARCHIVE" >coding.json
+cmp coding.json "$t/receipts/live/5060-code/report.json"
+```

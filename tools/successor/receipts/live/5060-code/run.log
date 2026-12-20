@@ -1,0 +1,5 @@
+2026-12-20T10:17:48Z code tier ctx 16384 batch 768 code.ids
+code exit 0
+card memory: 12.86 GiB held by this context, 2.24 of 15.48 GiB free on the card
+launches per step 833.1; 1021 of 1021 steps ran as one recorded graph
+panel finished 0
