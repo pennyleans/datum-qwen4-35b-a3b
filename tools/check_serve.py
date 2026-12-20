@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Checks datum serve over HTTP, as editors, Open WebUI and the OpenAI and Ollama clients call it.
-usage: check_serve.py DATUM TARGET MODEL... [--port P] [--max N]
+usage: check_serve.py DATUM TARGET MODEL... [--port P] [--max N] [--ctx N]
 Starts the server, runs the checks, stops it. Prints PASS or FAIL per check; exit 0 only when all pass.
 Any model works: the checks compare answers with each other (temperature 0 and seeded answers repeat
 byte for byte, whatever was asked before, streamed or not), and JSON answers must parse and follow the
@@ -11,6 +11,8 @@ args = [a for a in sys.argv[1:]]
 port, mx = 18000 + os.getpid() % 1000, 24
 if "--port" in args: i = args.index("--port"); port = int(args[i + 1]); del args[i:i + 2]
 if "--max" in args: i = args.index("--max"); mx = int(args[i + 1]); del args[i:i + 2]
+ctx = 4096
+if "--ctx" in args: i = args.index("--ctx"); ctx = int(args[i + 1]); del args[i:i + 2]
 datum, target, models = args[0], args[1], args[2:]
 fails = 0
 
@@ -42,7 +44,7 @@ def sse(path, body):
     c.close()
     return r.status, r.getheader("Content-Type"), events
 
-proc = subprocess.Popen([datum, "serve", "--port", str(port), "--ctx", "4096", target] + models, stderr=subprocess.PIPE, text=True)
+proc = subprocess.Popen([datum, "serve", "--port", str(port), "--ctx", str(ctx), target] + models, stderr=subprocess.PIPE, text=True)
 for _ in range(600):
     try: socket.create_connection(("127.0.0.1", port), 0.2).close(); break
     except OSError:
@@ -185,7 +187,7 @@ try:
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=30); c.request("POST", "/v1/chat/completions", "{not json", {"Content-Type": "application/json"}); r1 = c.getresponse().status; c.close()
     r2, _ = call("POST", "/v1/chat/completions", {"model": name})
     r3, _ = call("POST", "/v1/chat/completions", dict(A, n=2))
-    r4, e4 = call("POST", "/v1/chat/completions", dict(A, messages=[{"role": "user", "content": "word " * 5000}]))
+    r4, e4 = call("POST", "/v1/chat/completions", dict(A, messages=[{"role": "user", "content": "word " * (ctx + 1)}]))
     r5, _ = call("POST", "/v1/chat/completions", dict(A, messages=[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:,"}}]}]))
     r6, _ = call("GET", "/v1/nothing")
     codes = (r1, r2, r3, r4, r5, r6)
