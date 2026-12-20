@@ -10,3 +10,7 @@ NVIDIA GeForce RTX 5060 Ti, 615.71.09, 3, 8, 16311 MiB, 100 %
 name, driver_version, pcie.link.gen.current, pcie.link.width.current, memory.total [MiB], utilization.gpu [%]
 NVIDIA GeForce RTX 5070 Ti, 595.112.13, 4, 16, 16303 MiB, 87 %
 2026-12-20T12:52:29Z big96 tier ctx 98304 batch 256 w98304.ids
+2026-12-20T13:07:30Z
+name, driver_version, pcie.link.gen.current, pcie.link.width.current, memory.total [MiB], utilization.gpu [%]
+NVIDIA GeForce RTX 5070 Ti, 615.71.09, 4, 8, 16303 MiB, 12 %
+2026-12-20T13:06:49Z live tier ctx 16384 batch 128 sanity.ids

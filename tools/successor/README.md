@@ -720,3 +720,22 @@ We checked the original 12 full pairs again. [The audit](placement_audit.py) reb
 The probe holds its explicit device allocations until exit. The context total printed by df_card_report therefore gives their high-water mark, rounded to 0.01 GiB. Allowing for rounding on both builds bounds the difference between 2,109.44 and 2,129.92 MiB in all twelve pairs. The separate 50 ms samples showed 2,106 MiB less peak device use on each GPU. The explicit byte count excludes driver and graph overhead. Sampling can miss a transient. All three measures support a saving above 2 GiB on these runs.
 
 Recheck with `python3 tools/successor/placement_audit.py narrow` and compare with [the saved counts](receipts/live/selection/narrow-memory.json). Use `compact` or `thin` for the other builds. This check covers the matched 64K runs only.
+
+### Is better eviction enough?
+
+We replayed the archived GT1 routes with the exact same backing bank, per-layer capacity and hit protection. Within a pass we use the first occurrence of each requested expert. After serving the hits, we admit misses in order, evicting the oldest unrequested records. Each document starts empty. The zero-bonus policy reproduced the existing calibration and development traffic at all four batch sizes.
+
+A single change gives an expert extra time if it was already resident when requested. We chose the bonus from 0, 16, 64, 256 and 1,024 input tokens on 20 calibration documents. We weighted decode and the mean of three prefill sizes equally. The selected bonus was 256. Only that choice and the original queue are scored on the eight development documents. Each excludes the first 512 tokens, for 12,288 scored tokens.
+
+| Batch | Original MiB/token | Extra time for hits | Optimistic minimum |
+| ---: | ---: | ---: | ---: |
+| 1 | 1.651 | 1.603 | 0.953 |
+| 64 | 1.557 | 1.500 | 0.943 |
+| 128 | 1.476 | 1.431 | 0.936 |
+| 256 | 1.352 | 1.322 | 0.927 |
+
+For the last column we let a simulator see the future. It can start with any previously requested experts that fit, bypass any admission and keep the records needed soonest after each pass. Within a layer all records cost the same. If we retain a later request instead of an earlier one, exchanging them saves the earlier fetch and costs at most one subsequent fetch. We can therefore use the relaxed nearest-use policy as a lower bound on traffic. [An exhaustive check](test_reuse.py) compares all allowed evictions over 2,500 small cases. This lookahead is confined to analysis.
+
+The practical rule saved only 2.2–3.7% of transferred bytes. At batch 128 that is 0.045 MiB per token. Neither replay measures latency or includes overlap. Keep both out of the shipping path.
+
+Run `python3 tools/successor/reuse.py CAPTURE/control/picks.dat CAPTURE/results` in the NumPy environment and compare with [the saved traffic](receipts/live/reuse.json). The trace and layout are pinned to the previous allocation experiment.
