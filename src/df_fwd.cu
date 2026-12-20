@@ -1859,6 +1859,68 @@ DEV void qsa_rank_body(int t, const df_dev *g) {
     if (s == 0) MI(g->sel)[j] = rank < (g->max_sel - g->kpool) / g->kpool;
 }
 K_G(k_qsa_rank, qsa_rank_body)
+/* The same pick for a long row: a block of 32 warps per position (k_qsa_rank has every pool count
+   every pool, nv squared work a position). The block bisects the 32 bits of the n_top-th largest key,
+   then keeps the pools above it and, of those equal to it, the lowest indices: sel[j] = rank(j) <
+   n_top, as k_qsa_rank. Keys order as the scores (sums of non-negative terms; -0 counts as +0).
+   Counts are sums of small integers: exact in any order. Each thread of a block comes to every
+   barrier, or none does (DF_ST_IDENT is the position's, so the block's). */
+DEV u32 qsa_key(float v) {
+    u32 u = __builtin_bit_cast(u32, v);
+    if (u == 0x80000000u) u = 0;
+    return u & 0x80000000u ? ~u : u | 0x80000000u;
+}
+DEV int block_count(int n, int s, int w) {
+    float *sb = SM_BLOCK();
+    const float v = wsum((float)n, s);
+    if (s == 0) sb[w] = v;
+    BSYNC();
+    int tot = 0;
+    for (int i = 0; i < 32; i++) tot += (int)sb[i];
+    BSYNC();
+    return tot;
+}
+DEV void qsa_top_body(int t, const df_dev *g) {
+    const int s = t & 31, w = t >> 5, nv = DF_STEP(g)[DF_ST_NV], n_top = (g->max_sel - g->kpool) / g->kpool;
+    if (DF_STEP(g)[DF_ST_IDENT]) return;
+    const float *sc = CF(g->score);
+    int *sel = MI(g->sel);
+    u32 T = 0;          /* the largest key with n_top or more keys at or above it */
+    for (int b = 31; b >= 0; b--) {
+        const u32 cand = T | 1u << b;
+        int n = 0;
+        for (int i = t; i < nv; i += 1024) n += qsa_key(sc[i]) >= cand;
+        if (block_count(n, s, w) >= n_top) T = cand;
+    }
+    int n = 0, e = 0;
+    for (int i = t; i < nv; i += 1024) { const u32 k = qsa_key(sc[i]); n += k > T; e += k == T; }
+    const int need = n_top - block_count(n, s, w);
+    if (block_count(e, s, w) == need) {         /* every key equal to T is kept */
+        for (int i = t; i < nv; i += 1024) sel[i] = qsa_key(sc[i]) >= T;
+        return;
+    }
+    int before = 0;     /* keys equal to T at indices below this tile of 1024 */
+    for (int i0 = 0; i0 < nv; i0 += 1024) {
+        const int i = i0 + t;
+        const u32 k = i < nv ? qsa_key(sc[i]) : 0;
+        const int f = i < nv && k == T;
+        float pre = (float)f;                   /* inclusive count within the warp */
+        UNROLL_ALL for (int d = 1; d < 32; d *= 2) {
+            const float earlier = wget(pre, s, (s - d) & 31);
+            if (s >= d) pre = pre + earlier;
+        }
+        float *sb = SM_BLOCK();
+        const float wt = wget(pre, s, 31);
+        if (s == 0) sb[w] = wt;
+        BSYNC();
+        int below = 0, tile = 0;
+        for (int q = 0; q < 32; q++) { const int x = (int)sb[q]; below += q < w ? x : 0; tile += x; }
+        BSYNC();
+        if (i < nv) sel[i] = k > T || (f && before + below + (int)pre - 1 < need);
+        before += tile;
+    }
+}
+K_G(k_qsa_top, qsa_top_body)
 /* The kept cells in ascending order. Warp per visible pool j, after k_qsa_rank: a kept pool's place
    is the count of kept pools before it, and lane k writes its cell k there (kpool <= 32). Warp 0
    also writes the cells of the open pool: the positions after the last closed pool, up to p. */

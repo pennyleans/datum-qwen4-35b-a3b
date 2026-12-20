@@ -206,7 +206,7 @@ struct df_card {
     int n_gdep, n_gbase, n_gnew, par;
     kern k_act32, k_mv, k_mv_q8, k_mv_qk, k_mv_q6, k_mv_iq4, k_mv_deep, k_mv_q8_deep, k_rms, k_out_res, k_out_res_q8, k_up_mix, k_up_mix_q6,
          k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route, k_ffn_out, k_ffn_out_qk8, k_mv_gt, k_ffn_out_gt8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
-         k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64, k_act64r;
+         k_qsa_score, k_qsa_rank, k_qsa_top, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64, k_act64r;
     cu_ptr xr;                  /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
     void *f_gdn_hist_b, *f_gdn_ab_w, *f_ple_hist_b, *f_mvf_b, *f_in_b, *f_qsa_valc, *f_softmax1, *f_qsa_logit_s;
     /* The recurrent state of every layer (GDN st and cs, the n-gram history ph) in one region, so a
@@ -834,7 +834,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 #else
     K(k_gdn_norm, BXW); K(k_route, BXW);
 #endif
-    K(k_softmax, BXW); K(k_qsa_norm, BXW); K(k_qsa_pool, BXW); K(k_qsa_dot, BXW); K(k_qsa_score, BXW); K(k_qsa_rank, BXW); K(k_qsa_cells, BXW);
+    K(k_softmax, BXW); K(k_qsa_norm, BXW); K(k_qsa_pool, BXW); K(k_qsa_dot, BXW); K(k_qsa_score, BXW); K(k_qsa_rank, BXW); K(k_qsa_top, BX32W); K(k_qsa_cells, BXW);
     K(k_qsa_logit, BXW);
 #ifdef DF_PACKED_QSA
     /* Different entry names prevent a host and a module with different grids from running together. */
@@ -1243,7 +1243,9 @@ static void sparse(df_card *c, clayer *L) {
         size_t grid = c->gmode ? (size_t)256 << pool_tier(nv) : (size_t)nv;
         kick(c, c->k_qsa_dot, (size_t)g->idx_heads * grid * 32, a, 2);
         kick(c, c->k_qsa_score, grid, a, 1);
-        kick(c, c->k_qsa_rank, grid * 32, a, 1);
+        /* a pass, or a step past 4096 pools: a block per position (k_qsa_top); else a warp per pool */
+        if (c->nb || (256 << pool_tier(nv)) > 4096) kick(c, c->k_qsa_top, 1024, a, 1);
+        else kick(c, c->k_qsa_rank, grid * 32, a, 1);
         kick(c, c->k_qsa_cells, grid * 32, a, 1);
         mark(c, P_SELECT);
     }
