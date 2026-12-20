@@ -155,3 +155,25 @@ panel finished 0'''
         self.assertRaises(ValueError,parity,answers,{k:partial for k in traces})
         traces['trace-cpu'][-1]=(0,STEPS,'e'*64)
         self.assertRaises(ValueError,parity,answers,traces)
+
+    def test_combined_verdict(self):
+        from hardware import MACHINES
+        from joint_batch import verdict
+        from review_live import CHECKS
+        data={d:dict(schedule='joint',edit=dict(rotation=i),paired_batch=64 if i else 128,
+                     stats=dict(saved_mib=2106),checks=dict.fromkeys(CHECKS,True))
+              for i,d in enumerate(MACHINES)}
+        memory=dict(schedule='joint',devices={
+            d:dict(pairs=4,above_target=True,sampled_saved_mib=2106) for d in MACHINES})
+        self.assertTrue(verdict(data,memory)['physical_checks_passed'])
+        data['4060']['checks']['prefill']=False
+        memory['devices']['5070']['above_target']=False
+        self.assertEqual(verdict(data,memory)['failed'],dict(prefill=['4060'],allocator=['5070']))
+        self.assertRaises(ValueError,verdict,data,dict(memory,schedule='compact'))
+        data['4060']['checks']['prefill']=1
+        self.assertRaises(ValueError,verdict,data,memory)
+        data['4060']['checks']['prefill']=True
+        data['5060']['paired_batch']=128
+        self.assertRaises(ValueError,verdict,data,memory)
+        del data['5060']
+        self.assertRaises(ValueError,verdict,data,memory)

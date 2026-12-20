@@ -18,18 +18,20 @@ def reaches(row):
     return last//4>512
 
 
-def coverage(work,*,joint=False):
+def coverage(work,*,joint=False,paired=False):
     control=compare(work)
     inputs=questions(work)
     tasks=json.loads((work/'dev-2/keys.json').read_bytes())['tasks']
     sanity=[tasks[i] for i in ROWS]
     cpu=read_rows((LIVE/'4060-cpu/results/cpu.jsonl').read_bytes(),[sanity[i] for i in SHORT])
-    panels=[(card,'compact') for card in MACHINES]
+    if paired and joint:
+        raise ValueError('use separate reports for the screen and the new batch')
+    panels=[(card,'joint' if paired else 'compact') for card in MACHINES]
     if joint:panels.append(('5070','joint'))
     reference=None
     checked=[]
     for card,kind in panels:
-        name=card+'-'+kind
+        name=card+'-'+kind+('-paired' if paired else '')
         d=source(LIVE/name,card,kind)
         if manifest(d/'pins.sha')['sanity.ids']!=digest(inputs['sanity.ids']):
             raise ValueError('changed short prompts')
@@ -51,5 +53,6 @@ if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('work',type=Path)
     p.add_argument('--joint',action='store_true')
+    p.add_argument('--paired',action='store_true')
     args=p.parse_args()
-    print(json.dumps(coverage(args.work,joint=args.joint),indent=2))
+    print(json.dumps(coverage(args.work,joint=args.joint,paired=args.paired),indent=2))
