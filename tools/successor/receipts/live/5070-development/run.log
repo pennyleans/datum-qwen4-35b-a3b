@@ -1,0 +1,9 @@
+2026-12-20T12:09:15Z dev tier ctx 131072 batch 256 dev.ids
+dev exit 0
+card memory: 14.09 GiB held by this context, 0.99 of 15.56 GiB free on the card
+launches per step 804.6; 1437 of 1437 steps ran as one recorded graph
+2026-12-20T12:20:20Z g0 tier ctx 2048 batch 128 g0.ids
+g0 exit 0
+card memory: 12.68 GiB held by this context, 2.43 of 15.56 GiB free on the card
+launches per step 0.0; 0 of 0 steps ran as one recorded graph
+panel finished 0

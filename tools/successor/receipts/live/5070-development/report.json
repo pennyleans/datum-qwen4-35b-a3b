@@ -1,0 +1,133 @@
+{
+  "exact": true,
+  "requests": 88,
+  "scored": 87,
+  "choices": 1525,
+  "reset": true,
+  "candidate": {
+    "math": [
+      0,
+      12
+    ],
+    "reasoning": [
+      2,
+      12
+    ],
+    "instructions": [
+      0,
+      12
+    ],
+    "french": [
+      11,
+      12
+    ],
+    "japanese": [
+      5,
+      12
+    ],
+    "code": [
+      12,
+      12
+    ],
+    "edit-8K": [
+      3,
+      3
+    ],
+    "edit-32K": [
+      3,
+      3
+    ],
+    "edit-64K": [
+      3,
+      3
+    ],
+    "edit-96K": [
+      3,
+      3
+    ],
+    "edit-128K": [
+      3,
+      3
+    ]
+  },
+  "control": {
+    "math": [
+      0,
+      12
+    ],
+    "reasoning": [
+      2,
+      12
+    ],
+    "instructions": [
+      0,
+      12
+    ],
+    "french": [
+      11,
+      12
+    ],
+    "japanese": [
+      5,
+      12
+    ],
+    "code": [
+      12,
+      12
+    ],
+    "edit-8K": [
+      3,
+      3
+    ],
+    "edit-32K": [
+      3,
+      3
+    ],
+    "edit-64K": [
+      3,
+      3
+    ],
+    "edit-96K": [
+      3,
+      3
+    ],
+    "edit-128K": [
+      3,
+      3
+    ]
+  },
+  "paired": {
+    "wins": [],
+    "losses": []
+  },
+  "mismatches": {},
+  "dev_memory": {
+    "peak_mib": 14920,
+    "free_mib": 1014,
+    "graph_steps": 1437,
+    "placement_bytes": [
+      12960399360,
+      10738532352,
+      4429856768,
+      330880
+    ]
+  },
+  "loss_memory": {
+    "peak_mib": 13450,
+    "free_mib": 2484,
+    "graph_steps": 0,
+    "placement_bytes": [
+      12960399360,
+      10738532352,
+      4429856768,
+      330880
+    ]
+  },
+  "g0": {
+    "documents": 24,
+    "predictions": 49128,
+    "mismatches": {},
+    "nats": 0.9640490562447221,
+    "control_nats": 0.9640490562447221
+  }
+}

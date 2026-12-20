@@ -605,3 +605,9 @@ In [Ontario](receipts/live/5070-pass/report.json) all 512 sampled states agreed 
 The [Alberta panel](receipts/live/5060-narrow/report.json) also completed all four 64K pairs with exact answers and prompt-end scores. On the 5060 Ti the difference between sampled peaks was 2,106 MiB. Median paired prefill fell 5.27% and decode fell 4.20%. The [negotiated PCIe rates](receipts/live/link) differed under load. Compare each GPU against itself.
 
 The [first development launcher](receipts/live/development-initial.manifest) tried to pass 256 as the default for the shared runner's 64K comparison. The runner accepts 64 or 128 for that comparison and exited before inference. The corrected runner uses 128 as its unused default. Both actual trials keep their explicit batch sizes, 256 for generation and 128 for likelihood.
+
+### What did the extra room change?
+
+The [5070 Ti replay](receipts/live/5070-development/report.json) matched the [3090 reference](receipts/activation/scores.json) on all 88 prompt-end score digests and 1,525 generated choices, including the repeated request that checks state reset. Both scored 45/87. That includes all 15 long edits, three problems repeated at five lengths. They passed the same 30 short prompts and failed the same 42. The requested JSON format matters here. The expected sequence appeared in all 12 answers and none satisfied the strict array check. No grades were revised.
+
+Both runs scored 0.9640490562 nats per token over 49,128 G0 predictions. All 24 documents matched individually on loss sums, hit counts and final prompt scores. These are development documents. The 255 confirmation tasks and 19 held-out passages remain sealed. This sample cannot establish exactness on other backends or explain the Arizona failures.
