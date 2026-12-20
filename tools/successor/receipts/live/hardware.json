@@ -1,0 +1,587 @@
+{
+  "4060": {
+    "schedule": "serial",
+    "smoke": {
+      "live": {
+        "peak_mib": 13126,
+        "free_mib": 2874,
+        "graph_steps": 246,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330560
+        ],
+        "prefill_8k": 596.6812110124646,
+        "decode": 71.90581340215066,
+        "different_last": [],
+        "different_tokens": []
+      },
+      "control": {
+        "peak_mib": 15234,
+        "free_mib": 766,
+        "graph_steps": 246,
+        "placement_bytes": null,
+        "prefill_8k": 834.793945893099,
+        "decode": 77.17939897439084,
+        "different_last": [],
+        "different_tokens": []
+      }
+    },
+    "edit": {
+      "task": "dev/edit/128/0",
+      "rotation": 0,
+      "prompt": 126976,
+      "output": 31,
+      "correct": true,
+      "text": "{\"build\": 920177, \"expr\": \"(n * 93 + 94) % 44\"}",
+      "peak_mib": 14808,
+      "free_mib": 1192,
+      "graph_steps": 30,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    },
+    "98304": {
+      "prompt": 98049,
+      "steps": 255,
+      "prefill": 698.1975920098489,
+      "decode": 60.8829915706832,
+      "picks": "755f8ad4fc6173c55642728c41fa53d6dfe060b4cd987d0989a4f421c3f390b1",
+      "batch": 256,
+      "peak_mib": 14346,
+      "free_mib": 1654,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330560
+      ]
+    },
+    "131072": {
+      "prompt": 130817,
+      "steps": 255,
+      "prefill": 657.3758472125535,
+      "decode": 58.60766304442824,
+      "picks": "65e3ffda00aed92013731813945abc94783e6939e6ed99efad224b073cac3f50",
+      "batch": 256,
+      "peak_mib": 14806,
+      "free_mib": 1194,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330560
+      ]
+    },
+    "g0_predictions": 8188,
+    "larger_batch": {
+      "prompt": 65281,
+      "steps": 255,
+      "prefill": 1091.8537051426908,
+      "decode": 63.22722647961084,
+      "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+      "batch": 768,
+      "peak_mib": 14356,
+      "free_mib": 1644,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    },
+    "pairs": {
+      "batch": 128,
+      "stats": {
+        "ratios": {
+          "prefill": 0.7594481435178548,
+          "decode": 0.9454740801913584
+        },
+        "median": {
+          "base": {
+            "prefill": 784.2575426349813,
+            "decode": 67.63502612254484
+          },
+          "tier": {
+            "prefill": 595.6029347940114,
+            "decode": 63.9462411664186
+          }
+        },
+        "peak_mib": [
+          15876,
+          13768
+        ],
+        "saved_mib": 2108
+      },
+      "checks": {
+        "memory": true,
+        "headroom": true,
+        "capacity": true,
+        "prefill": false,
+        "decode": false
+      }
+    },
+    "alternate96": {
+      "prompt": 98049,
+      "steps": 255,
+      "prefill": 998.1943405118142,
+      "decode": 60.77212862631224,
+      "picks": "755f8ad4fc6173c55642728c41fa53d6dfe060b4cd987d0989a4f421c3f390b1",
+      "batch": 768,
+      "peak_mib": 14912,
+      "free_mib": 1088,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    },
+    "overlap_smoke": {
+      "live": {
+        "peak_mib": 13128,
+        "free_mib": 2872,
+        "graph_steps": 246,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ],
+        "prefill_8k": 682.0413700877214,
+        "decode": 71.92855826123849,
+        "different_last": [],
+        "different_tokens": []
+      }
+    },
+    "transfer_overlap": {
+      "prompt": 65281,
+      "steps": 255,
+      "prefill": 667.0643909457115,
+      "decode": 63.98072718641337,
+      "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+      "batch": 128,
+      "peak_mib": 13770,
+      "free_mib": 2230,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    },
+    "step": {
+      "decA": {
+        "peak_mib": 15024,
+        "free_mib": 976,
+        "graph_steps": 2048,
+        "placement_bytes": null,
+        "decode": 78.70821888851813
+      },
+      "decB": {
+        "peak_mib": 12918,
+        "free_mib": 3082,
+        "graph_steps": 2048,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ],
+        "decode": 75.50175082331634
+      },
+      "smoke": {
+        "peak_mib": 13128,
+        "free_mib": 2872,
+        "graph_steps": 246,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ],
+        "prefill_8k": 679.1792103748844,
+        "decode": 72.78647784010785,
+        "different_last": [],
+        "different_tokens": []
+      },
+      "mid": {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 671.6475622979988,
+        "decode": 64.6926081266728,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "batch": 128,
+        "peak_mib": 13770,
+        "free_mib": 2230,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ]
+      },
+      "fast": {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 1094.2349750979542,
+        "decode": 63.97665948413506,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "batch": 768,
+        "peak_mib": 14356,
+        "free_mib": 1644,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ]
+      }
+    }
+  },
+  "5060": {
+    "schedule": "overlap",
+    "smoke": {
+      "live": {
+        "peak_mib": 13132,
+        "free_mib": 2719,
+        "graph_steps": 246,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ],
+        "prefill_8k": 671.4664229979521,
+        "decode": 89.35039885707502,
+        "different_last": [],
+        "different_tokens": []
+      },
+      "control": {
+        "peak_mib": 15238,
+        "free_mib": 613,
+        "graph_steps": 246,
+        "placement_bytes": null,
+        "prefill_8k": 727.0005265031529,
+        "decode": 94.50585436568551,
+        "different_last": [],
+        "different_tokens": []
+      }
+    },
+    "edit": {
+      "task": "dev/edit/128/1",
+      "rotation": 1,
+      "prompt": 126976,
+      "output": 31,
+      "correct": true,
+      "text": "{\"build\": 314472, \"expr\": \"(n * 63 + 44) % 81\"}",
+      "peak_mib": 14816,
+      "free_mib": 1035,
+      "graph_steps": 30,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    },
+    "98304": {
+      "prompt": 98049,
+      "steps": 255,
+      "prefill": 749.0970885632827,
+      "decode": 72.94176263765982,
+      "picks": "755f8ad4fc6173c55642728c41fa53d6dfe060b4cd987d0989a4f421c3f390b1",
+      "batch": 256,
+      "peak_mib": 14356,
+      "free_mib": 1495,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    },
+    "131072": {
+      "prompt": 130817,
+      "steps": 255,
+      "prefill": 700.3857272327992,
+      "decode": 69.73707200478403,
+      "picks": "65e3ffda00aed92013731813945abc94783e6939e6ed99efad224b073cac3f50",
+      "batch": 256,
+      "peak_mib": 14816,
+      "free_mib": 1035,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    },
+    "g0_predictions": 8188,
+    "larger_batch": {
+      "prompt": 65281,
+      "steps": 255,
+      "prefill": 1046.6320261714402,
+      "decode": 76.06435142208578,
+      "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+      "batch": 768,
+      "peak_mib": 14364,
+      "free_mib": 1487,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    },
+    "pairs": {
+      "batch": 64,
+      "stats": {
+        "ratios": {
+          "prefill": 0.943365556020371,
+          "decode": 0.9500792624237435
+        },
+        "median": {
+          "base": {
+            "prefill": 481.3220514336986,
+            "decode": 80.6478966874206
+          },
+          "tier": {
+            "prefill": 456.1699845644713,
+            "decode": 76.64384906944106
+          }
+        },
+        "peak_mib": [
+          15826,
+          13720
+        ],
+        "saved_mib": 2106
+      },
+      "checks": {
+        "memory": true,
+        "headroom": true,
+        "capacity": true,
+        "prefill": false,
+        "decode": false
+      }
+    },
+    "alternate96": {
+      "prompt": 98049,
+      "steps": 255,
+      "prefill": 884.962955840309,
+      "decode": 72.94149479837681,
+      "picks": "755f8ad4fc6173c55642728c41fa53d6dfe060b4cd987d0989a4f421c3f390b1",
+      "batch": 512,
+      "peak_mib": 14638,
+      "free_mib": 1213,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    }
+  },
+  "5070": {
+    "schedule": "overlap",
+    "smoke": {
+      "live": {
+        "peak_mib": 13691,
+        "free_mib": 2149,
+        "graph_steps": 246,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ],
+        "prefill_8k": 1191.3169058624146,
+        "decode": 138.86350615780285,
+        "different_last": [],
+        "different_tokens": []
+      },
+      "control": {
+        "peak_mib": 15795,
+        "free_mib": 45,
+        "graph_steps": 246,
+        "placement_bytes": null,
+        "prefill_8k": 1453.0678651510043,
+        "decode": 156.38652621216403,
+        "different_last": [],
+        "different_tokens": []
+      },
+      "small": {
+        "peak_mib": 15631,
+        "free_mib": 209,
+        "graph_steps": 246,
+        "placement_bytes": null,
+        "prefill_8k": 1445.5952425221644,
+        "decode": 156.33036079583104,
+        "different_last": [],
+        "different_tokens": []
+      }
+    },
+    "edit": {
+      "task": "dev/edit/128/2",
+      "rotation": 2,
+      "prompt": 126976,
+      "output": 31,
+      "correct": true,
+      "text": "{\"build\": 111148, \"expr\": \"(n * 44 + 30) % 39\"}",
+      "peak_mib": 15333,
+      "free_mib": 507,
+      "graph_steps": 30,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    },
+    "98304": {
+      "prompt": 98049,
+      "steps": 255,
+      "prefill": 1377.0547195101587,
+      "decode": 114.29746332217039,
+      "picks": "755f8ad4fc6173c55642728c41fa53d6dfe060b4cd987d0989a4f421c3f390b1",
+      "batch": 256,
+      "peak_mib": 14873,
+      "free_mib": 967,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    },
+    "131072": {
+      "prompt": 130817,
+      "steps": 255,
+      "prefill": 1275.7165238219466,
+      "decode": 107.15135474052542,
+      "picks": "65e3ffda00aed92013731813945abc94783e6939e6ed99efad224b073cac3f50",
+      "batch": 256,
+      "peak_mib": 15333,
+      "free_mib": 507,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    },
+    "g0_predictions": 8188,
+    "larger_batch": {
+      "prompt": 65281,
+      "steps": 255,
+      "prefill": 2004.7520755472997,
+      "decode": 120.1776331740171,
+      "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+      "batch": 768,
+      "peak_mib": 14923,
+      "free_mib": 917,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    },
+    "first_attempt": {
+      "live": {
+        "peak_mib": 13691,
+        "free_mib": 2149,
+        "graph_steps": 246,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ],
+        "prefill_8k": 1191.3169058624146,
+        "decode": 138.86350615780285,
+        "different_last": [],
+        "different_tokens": []
+      },
+      "control": {
+        "peak_mib": 15797,
+        "free_mib": 43,
+        "graph_steps": 246,
+        "placement_bytes": null,
+        "prefill_8k": 1451.9053281372471,
+        "decode": 156.90962177875852,
+        "different_last": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13
+        ],
+        "different_tokens": []
+      }
+    },
+    "pairs": null,
+    "cause": "64K control out of memory",
+    "batch64": {
+      "prompt": 65281,
+      "steps": 255,
+      "prefill": 864.1026815476511,
+      "decode": 121.48424192953348,
+      "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+      "batch": 64,
+      "peak_mib": 14279,
+      "free_mib": 1561,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    },
+    "alternate96": {
+      "prompt": 98049,
+      "steps": 255,
+      "prefill": 1136.3375782589062,
+      "decode": 116.44459876464043,
+      "picks": "755f8ad4fc6173c55642728c41fa53d6dfe060b4cd987d0989a4f421c3f390b1",
+      "batch": 128,
+      "peak_mib": 14773,
+      "free_mib": 1067,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    }
+  }
+}

@@ -351,3 +351,23 @@ To repeat the coding panel, stage the overlap binaries and manifest with their i
 At 64K and batch 64, the [four pairs](receipts/live/5060/report.json) all agreed on final prompt logits and every generated ID. The first pair warmed up each build. For the other three, the overlapping implementation used 13,720 MiB at peak against GT1's 15,826 MiB. Prefill fell from 481.3 to 456.2 tok/s. Decode fell from 80.6 to 76.6 tok/s. The median paired ratios were 94.34% and 95.01%. The memory saving clears 2 GiB. Both speeds miss their targets.
 
 At [batch 768](receipts/live/5060-room) the same prompt ran at 1,046.6 prefill and 76.1 decode tok/s. That buys prompt throughput. The comparison against GT1 still uses batch 64.
+
+### How fast can it fill 96K with at least 1 GiB free?
+
+All three alternate settings used overlapping transfers and 98,049 prompt tokens plus 255 forced decode steps. Every choice and final prompt logit hash agreed. The measurements use a different batch per card. These single observations test the headroom target. They do not rank GPUs or establish a context recommendation.
+
+| Card and trace | Batch | Prefill tok/s | Decode tok/s | Minimum free MiB |
+| --- | ---: | ---: | ---: | ---: |
+| [4060 Ti](receipts/live/4060-boost) | 768 | 998.2 | 60.8 | 1,088 |
+| [5060 Ti](receipts/live/5060-boost) | 512 | 885.0 | 72.9 | 1,213 |
+| [5070 Ti](receipts/live/5070-slim) | 128 | 1,136.3 | 116.4 | 1,067 |
+
+The [physical report](receipts/live/hardware.json) includes both the common batch and these alternatives. Keep the 5070 Ti's failed first control and missing baseline in the report. The check requires the original mismatch to remain visible. To regenerate the reports from the frozen development inputs and archived GPU outputs, start in the repo root.
+
+```sh
+t=tools/successor
+python3 "$t/hardware.py" "$work" --model "$GT1" >physical.json
+cmp physical.json "$t/receipts/live/hardware.json"
+python3 "$t/replay_live.py" "$work" >replay.json
+cmp replay.json "$t/receipts/live/replay.json"
+```
