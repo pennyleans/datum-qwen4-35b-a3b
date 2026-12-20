@@ -1,0 +1,40 @@
+Sun Dec 20 12:49:08 UTC 2026
+base.dpf: OK
+table.dpf: OK
+execute: OK
+rotation: OK
+batch: OK
+execute: OK
+rotation: OK
+batch: OK
+2026-12-20T12:50:25Z live tier ctx 16384 batch 128 sanity.ids
+live exit 0
+card memory: 12.44 GiB held by this context, 2.55 of 15.46 GiB free on the card
+launches per step 806.6; 246 of 246 steps ran as one recorded graph
+2026-12-20T12:51:06Z control base ctx 16384 batch 128 sanity.ids
+control exit 0
+card memory: 14.51 GiB held by this context, 0.49 of 15.46 GiB free on the card
+launches per step 766.6; 246 of 246 steps ran as one recorded graph
+match live control
+2026-12-20T12:51:53Z loss tier ctx 2048 batch 128 g0.ids
+loss exit 0
+card memory: 12.68 GiB held by this context, 2.33 of 15.46 GiB free on the card
+launches per step 0.0; 0 of 0 steps ran as one recorded graph
+2026-12-20T12:52:29Z big96 tier ctx 98304 batch 256 w98304.ids
+big96 exit 0
+card memory: 13.64 GiB held by this context, 1.35 of 15.46 GiB free on the card
+launches per step 822.0; 255 of 255 steps ran as one recorded graph
+2026-12-20T12:53:44Z big128 tier ctx 131072 batch 256 w131072.ids
+big128 exit 0
+card memory: 14.09 GiB held by this context, 0.90 of 15.46 GiB free on the card
+launches per step 822.0; 255 of 255 steps ran as one recorded graph
+2026-12-20T12:55:17Z edit2 tier ctx 131072 batch 256 edit2.ids
+edit2 exit 0
+card memory: 14.09 GiB held by this context, 0.90 of 15.46 GiB free on the card
+launches per step 822.0; 30 of 30 steps ran as one recorded graph
+2026-12-20T12:56:49Z base0 base ctx 65536 batch 64 w65536.ids
+base0 exit 3
+df_cuda: asked the card for 444989440 bytes; it reports 388104192 of 16602497024 free
+df_cuda: refused: cuMemAlloc (2)
+panel finished 3
+finished 3

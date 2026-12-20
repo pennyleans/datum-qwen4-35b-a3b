@@ -1,0 +1,12 @@
+2026-12-20T12:53:30Z
+name, driver_version, pcie.link.gen.current, pcie.link.width.current, memory.total [MiB], utilization.gpu [%]
+NVIDIA GeForce RTX 4060 Ti, 595.112.07, 4, 4, 16380 MiB, 100 %
+2026-12-20T12:51:19Z big128 tier ctx 131072 batch 256 w131072.ids
+2026-12-20T12:53:30Z
+name, driver_version, pcie.link.gen.current, pcie.link.width.current, memory.total [MiB], utilization.gpu [%]
+NVIDIA GeForce RTX 5060 Ti, 615.71.09, 3, 8, 16311 MiB, 100 %
+2026-12-20T12:52:41Z big128 tier ctx 131072 batch 256 w131072.ids
+2026-12-20T12:53:30Z
+name, driver_version, pcie.link.gen.current, pcie.link.width.current, memory.total [MiB], utilization.gpu [%]
+NVIDIA GeForce RTX 5070 Ti, 595.112.13, 4, 16, 16303 MiB, 87 %
+2026-12-20T12:52:29Z big96 tier ctx 98304 batch 256 w98304.ids

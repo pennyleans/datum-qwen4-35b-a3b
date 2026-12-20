@@ -41,3 +41,31 @@ panel finished 0'''
         losses=[pair[0],dict(pair[1],prefill=999)]
         result=report('4060',[pair,losses,pair,losses])
         self.assertEqual(result['checks'],dict(memory=True,prefill=False,decode=True))
+
+    def test_no_splicing_the_best_scores(self):
+        from compact_report import MACHINES,CHECKS,verdict
+        main={d:{k:True for k in CHECKS} for d in MACHINES}
+        follow={d:dict(memory=True,prefill=True,decode=True) for d in MACHINES}
+        self.assertRaises(ValueError,verdict,main,follow)
+        follow['5060']=None
+        main['4060']['prefill']=False
+        result=verdict(main,follow)
+        self.assertEqual(result['compact_failures'],{'prefill':['4060']})
+        self.assertFalse(result['thin_capacity_checked'])
+        self.assertEqual(result['thin_unmeasured'],['5060'])
+        self.assertFalse(result['confirmation_included'])
+        self.assertFalse(result['independent_backend_included'])
+        main['4060']['prefill']=1
+        self.assertRaises(ValueError,verdict,main,follow)
+
+    def test_failed_control_is_not_a_pair(self):
+        from no_fit import allocation,interruption,LIVE
+        root=LIVE/'5070-nebraska'
+        log=(root/'run.log').read_text()
+        interruption(log)
+        self.assertRaises(ValueError,interruption,log.replace('base0 exit 3','base0 exit 0'))
+        failed=(root/'results/base0.log').read_text()
+        self.assertEqual(allocation(failed)['short'],56885248)
+        for bad in [failed.replace('388104192','444989440'),failed.replace('cuMemAlloc','upload'),
+                    failed.replace('388104192','-1')]:
+            self.assertRaises(ValueError,allocation,bad)

@@ -1,0 +1,2 @@
+df_cuda: asked the card for 444989440 bytes; it reports 388104192 of 16602497024 free
+df_cuda: refused: cuMemAlloc (2)
