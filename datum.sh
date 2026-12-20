@@ -23,6 +23,8 @@
 #                  request starts a new one and waits for the load. Each connection carries one request.
 #   --stash-mb N   serve: host memory for conversations set aside, for switching between them
 #                  (default 2048; 512 on a Mac, whose GPU shares that memory)
+#   --store DIR    serve: conversation starts kept on disk across restarts, each checked by its digest on the way back
+#   --store-mb N   serve: the store's bound on disk (default 4096); the files used longest ago go
 #   --name NAME    serve: the model's name in the API (default: the file name)
 # Environment: CC, OUT (build directory), THREADS, CPU=1 (the CPU even when a card is present).
 set -eu

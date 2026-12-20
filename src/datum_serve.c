@@ -54,6 +54,7 @@ typedef struct {
     pthread_mutex_t hand;                    /* front: one handoff at a time */
     pid_t worker; int pass;                  /* front: the worker and the socket connections go over */
     time_t handed;                           /* front: when the worker last took a connection */
+    int leaving, turn_held;                  /* worker: on its way out (no connection is taken); the keeper holds the turn */
 } server;
 
 #define BODY_MAX (8L << 20)                 /* bytes a request body may take */
@@ -458,20 +459,39 @@ static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t
 /* The worker (it holds the model) exits after keep_alive seconds with no connection open and no answer running or
    waiting: only the process ending gives the card and host memory back. The front starts a new worker at the
    next request that needs the model. */
+/* The one way out of a server holding the model (the keeper, a stop signal, the front gone): with a store and no
+   answer running, the context's conversation goes to the store first. */
+static void leave(server *s, int code) {
+    static pthread_mutex_t once = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&once);                  /* never unlocked: a second caller waits for the exit */
+    pthread_mutex_lock(&s->mu);
+    s->leaving = 1;
+    int turn = s->turn_held || s->serving == s->next_ticket;
+    if (turn && !s->turn_held) s->next_ticket++;    /* no answer starts after this */
+    pthread_mutex_unlock(&s->mu);
+    if (turn && s->r && s->cfg->store) {
+        df_run_park(s->r);
+        int n; size_t b;
+        df_run_store_stats(s->r, &n, &b);
+        fprintf(stderr, "datum: the store holds %d conversation start(s), %zu MiB\n", n, b >> 20);
+    }
+    fflush(stderr);
+    _exit(code);
+}
+
 static void *keeper(void *arg) {
     server *s = (server *)arg;
     pid_t front = getppid();
     for (;;) {
         struct timespec w = {1, 0}; nanosleep(&w, NULL);
-        if (getppid() != front) _exit(0);       /* the front is gone */
+        if (getppid() != front) leave(s, 0);    /* the front is gone */
         pthread_mutex_lock(&s->mu);
         int idle = s->serving == s->next_ticket && s->live == 0 && now_s() - s->last >= s->cfg->keep_alive;
-        if (idle) s->next_ticket++;             /* no answer starts after this */
+        if (idle) { s->next_ticket++; s->turn_held = 1; s->leaving = 1; }     /* no answer starts, no connection comes */
         pthread_mutex_unlock(&s->mu);
         if (!idle) continue;
         fprintf(stderr, "datum: the model left memory after %d s with no request; the next request loads it again\n", s->cfg->keep_alive);
-        fflush(stderr);
-        _exit(0);
+        leave(s, 0);
     }
     return NULL;
 }
@@ -568,7 +588,7 @@ static void answer(conn *k, const request *q, int api, const dj *body) {
     char vis_note[96] = "";
     if (pics && df_pics_count(pics)) snprintf(vis_note, sizeof vis_note, ", %d picture(s), %d rows from the tower in %.2f s", df_pics_count(pics), vis_rows, vis_s);
     fprintf(stderr, "datum: %s %s: prompt %d ids (%d reused%s%s), answer %d ids in %.2f s, %s%s; %d set aside (%zu MiB)\n", q->path, j.id, n, n - g.fed,
-            restored ? ", from the stash" : "", vis_note, g.n, g.t_feed + g.t_gen, !ran ? "client gone before its turn" : j.failed ? "client gone" : datum_finish(g.finish),
+            restored == 2 ? ", from the store" : restored ? ", from the stash" : "", vis_note, g.n, g.t_feed + g.t_gen, !ran ? "client gone before its turn" : j.failed ? "client gone" : datum_finish(g.finish),
             flags, n_st, st_bytes >> 20);
     pthread_mutex_lock(&s->mu);
     s->serving++;
@@ -804,7 +824,10 @@ static int spawn(server *s) {
     for (int i = 2; i < n; i++) av[i + 2] = s->cfg->argv[i];
     fflush(stderr);
     pid_t pid = fork();
-    if (pid == 0) { fcntl(sv[1], F_SETFD, 0); execv(exe_path, av); _exit(127); }
+    if (pid == 0) {                             /* the front's blocked stop signals are the worker's again */
+        sigset_t none; sigemptyset(&none); sigprocmask(SIG_SETMASK, &none, NULL);
+        fcntl(sv[1], F_SETFD, 0); execv(exe_path, av); _exit(127);
+    }
     free(av); close(sv[1]);
     if (pid < 0) { close(sv[0]); return 1; }
     pthread_mutex_lock(&s->mu); s->worker = pid; s->pass = sv[0]; pthread_mutex_unlock(&s->mu);
@@ -829,6 +852,20 @@ static void *reaper(void *arg) {
         pthread_mutex_unlock(&s->hand);
     }
     return NULL;
+}
+
+/* SIGTERM, SIGINT, SIGHUP at the front go to the worker, and the front ends after it (a worker with a store
+   keeps the context's conversation there first). */
+static void *front_signals(void *arg) {
+    server *s = (server *)arg;
+    sigset_t set;
+    sigemptyset(&set); sigaddset(&set, SIGTERM); sigaddset(&set, SIGINT); sigaddset(&set, SIGHUP);
+    int sig = 0;
+    sigwait(&set, &sig);
+    pthread_mutex_lock(&s->mu); pid_t w = s->worker; pthread_mutex_unlock(&s->mu);
+    if (w > 0) { kill(w, SIGTERM); waitpid(w, NULL, 0); }
+    fflush(stderr);
+    _exit(0);
 }
 
 /* 0: the worker took the connection (the front closes its copy). 1: no worker could; the front answers. */
@@ -987,6 +1024,26 @@ out:
     return rcode;
 }
 
+/* SIGTERM, SIGINT, SIGHUP with a store: taken by the parker from before the model loads. Once the server runs, it
+   leaves: with no answer running, the context's conversation goes to the store first. */
+static server *volatile parked;
+static void *parker(void *arg) {
+    sigset_t *set = (sigset_t *)arg;
+    int sig = 0;
+    sigwait(set, &sig);
+    if (!parked) _exit(128 + sig);              /* still loading: nothing to keep */
+    leave(parked, 0);
+    return NULL;
+}
+void datum_serve_signals(void) {
+    static sigset_t set;
+    sigemptyset(&set); sigaddset(&set, SIGTERM); sigaddset(&set, SIGINT); sigaddset(&set, SIGHUP);
+    pthread_t th;
+    if (pthread_sigmask(SIG_BLOCK, &set, NULL)) return;
+    if (pthread_create(&th, NULL, parker, &set)) { pthread_sigmask(SIG_UNBLOCK, &set, NULL); return; }
+    pthread_detach(th);
+}
+
 static void start_conn(server *s, int cfd) {    /* s->live already counts it */
     conn *k = (conn *)calloc(1, sizeof *k);
     if (!k) { close(cfd); pthread_mutex_lock(&s->mu); s->live--; pthread_mutex_unlock(&s->mu); return; }
@@ -1017,16 +1074,26 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
     s.loopback = !strcmp(cfg->host, "127.0.0.1") || !strcmp(cfg->host, "localhost") || !strcmp(cfg->host, "::1");
     pthread_mutex_init(&s.mu, NULL); pthread_mutex_init(&s.hand, NULL); pthread_cond_init(&s.cv, NULL);
     if (cfg->receipts) mkdir(cfg->receipts, 0755);
+    if (r && cfg->store) {                           /* the parker (datum_serve_signals) may keep the start from here on */
+        int n; size_t b;
+        df_run_store_stats(r, &n, &b);
+        fprintf(stderr, "datum: the store %s holds %d conversation start(s), %zu MiB of %d MiB\n", cfg->store, n, b >> 20, cfg->store_mb);
+        parked = &s;
+    }
     pthread_t th;
     if (r && cfg->worker >= 0) {                /* the worker: connections come from the front */
         fprintf(stderr, "datum: the model is in memory on %s, %d positions (worker %d)\n", s.device, s.ctx, (int)getpid());
         if (!pthread_create(&th, NULL, keeper, &s)) pthread_detach(th);
         for (;;) {
             int cfd = recv_fd(cfg->worker);
-            if (cfd < 0) { fflush(stderr); _exit(0); }     /* the front is gone */
-            pthread_mutex_lock(&s.mu); s.live++; s.last = now_s(); pthread_mutex_unlock(&s.mu);
+            if (cfd < 0) leave(&s, 0);                  /* the front is gone */
+            pthread_mutex_lock(&s.mu);
+            int going = s.leaving;
+            if (!going) { s.live++; s.last = now_s(); }
+            pthread_mutex_unlock(&s.mu);
+            if (going) { close(cfd); leave(&s, 0); }    /* no byte back: the front starts a new worker for it */
             char a = 'k';
-            if (write(cfg->worker, &a, 1) != 1) { fflush(stderr); _exit(0); }
+            if (write(cfg->worker, &a, 1) != 1) leave(&s, 0);
             start_conn(&s, cfd);
         }
     }
@@ -1048,6 +1115,9 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
     freeaddrinfo(ai);
     if (s.front) {
         find_exe(cfg->argv[0]);
+        sigset_t set;                           /* blocked here, before the other threads, and taken by one */
+        sigemptyset(&set); sigaddset(&set, SIGTERM); sigaddset(&set, SIGINT); sigaddset(&set, SIGHUP);
+        if (!pthread_sigmask(SIG_BLOCK, &set, NULL) && !pthread_create(&th, NULL, front_signals, &s)) pthread_detach(th);
         if (!pthread_create(&th, NULL, reaper, &s)) pthread_detach(th);
         fprintf(stderr, "Datum %s serving %s, %d positions: the model loads at the first request and leaves memory after %d s with none (--keep-alive; 0 keeps it)\n",
                 DATUM_VERSION, cfg->name, s.ctx, cfg->keep_alive);
