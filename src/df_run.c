@@ -11,6 +11,7 @@
 #include <dirent.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 #include <utime.h>
@@ -103,6 +104,15 @@ df_run *df_run_open(const char *target, const char **paths, int n_paths, int n_c
     int queued = df_card_graph(r->c, DF_CARD_GRAPH);
 #ifdef DF_CUDA
     df_model_release_host(r->m);
+#endif
+#if defined(DF_CUDA) && defined(MADV_PAGEOUT)
+    if (getenv("DATUM_TABLE_PAGEOUT") && r->m->ple_table) {    /* experiment: the n-gram table out of memory, rows read on demand */
+        long pg = sysconf(_SC_PAGESIZE);
+        uintptr_t a0 = ((uintptr_t)r->m->ple_table->data + (uintptr_t)pg - 1) / (uintptr_t)pg * (uintptr_t)pg;
+        uintptr_t b0 = ((uintptr_t)r->m->ple_table->data + r->m->ple_table->bytes) / (uintptr_t)pg * (uintptr_t)pg;
+        int rc = b0 > a0 ? madvise((void *)a0, (size_t)(b0 - a0), MADV_PAGEOUT) : -1;
+        fprintf(stderr, "datum: n-gram table paged out (%zu MiB, %s)\n", (size_t)(b0 - a0) >> 20, rc ? "failed" : "ok");
+    }
 #endif
     if (df_card_keep(r->c, n_keep)) { snprintf(err, (size_t)cap, "checkpoints on the card"); df_run_close(r); return NULL; }
     r->lg = df_card_logits(r->c);
