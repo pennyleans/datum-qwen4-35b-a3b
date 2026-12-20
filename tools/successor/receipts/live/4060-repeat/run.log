@@ -1,0 +1,5 @@
+2026-12-20T11:50:35Z big128 tier ctx 131072 batch 256 w131072.ids
+big128 exit 0
+card memory: 14.09 GiB held by this context, 1.16 of 15.62 GiB free on the card
+launches per step 832.0; 255 of 255 steps ran as one recorded graph
+panel finished 0

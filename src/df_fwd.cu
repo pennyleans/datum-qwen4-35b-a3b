@@ -411,19 +411,23 @@ DEV void digits16(u32 h, u32 *w) {
     const u32 a = prmt(d0, d1, 0x5140u), b = prmt(d0, d1, 0x7362u), c = prmt(d2, d3, 0x5140u), d = prmt(d2, d3, 0x7362u);
     w[0] = prmt(a, c, 0x5410u); w[1] = prmt(a, c, 0x7632u); w[2] = prmt(b, d, 0x5410u); w[3] = prmt(b, d, 0x7632u);
 }
-#if defined(DF_TIER_NIBBLE) && !defined(DF_SM80) && !defined(DF_EMU)
+#if defined(DF_TIER_NIBBLE) && !defined(DF_SM80)
 /* Each canonical PT5 byte expands to five nibbles. Merge a pair of
    planes while the digits are still packed. No digit exceeds 2+3*2. */
 #define GT_N5(x) (((x)&3) | (((x)&12)<<2) | (((x)&48)<<4) | (((x)&192)<<6) | (((x)&768)<<8))
 #define GT_N4(b) GT_N5(GT_FB(b)),GT_N5(GT_FB((b)+1)),GT_N5(GT_FB((b)+2)),GT_N5(GT_FB((b)+3))
 #define GT_N16(b) GT_N4(b),GT_N4((b)+4),GT_N4((b)+8),GT_N4((b)+12)
 #define GT_N64(b) GT_N16(b),GT_N16((b)+16),GT_N16((b)+32),GT_N16((b)+48)
+#ifdef DF_EMU
+static const u32 gt_n5[256] = {GT_N64(0),GT_N64(64),GT_N64(128),GT_N64(192)};
+#else
 static __attribute__((device)) const u32 gt_n5[256] __attribute__((aligned(16))) = {GT_N64(0),GT_N64(64),GT_N64(128),GT_N64(192)};
 DEV void gt_tab_fill4(void) {
     const int n = (int)__nvvm_read_ptx_sreg_ntid_x();
     for (int i = (int)__nvvm_read_ptx_sreg_tid_x(); i < 64; i += n) ((v4u *)gt_tab())[i] = ld16((const u8 *)gt_n5 + 16 * i);
     __nvvm_barrier_sync(0);
 }
+#endif
 DEV void gt_plane_bytes(const u8 *q, int p, u32 *b) {
     const int s = p & 3;
     const u32 *w = (const u32 *)(q + p - s);
@@ -431,7 +435,11 @@ DEV void gt_plane_bytes(const u8 *q, int p, u32 *b) {
     b[0] = bytes_at(w0, w1, s); b[1] = bytes_at(w1, w2, s);
 }
 DEV void gt_pair32(const u8 *blk, int j, u32 *A, u32 *B) {
+#ifdef DF_EMU
+    const u32 *tab = gt_n5;
+#else
     const u32 *tab = gt_tab();
+#endif
     const int p = 32 * j / 5, o = 32 * j - 5 * p;
     u32 lo[2], hi[2], f[8];
     gt_plane_bytes(blk + 12, p, lo); gt_plane_bytes(blk + 64, p, hi);
@@ -455,7 +463,7 @@ DEV void gt_pair32(const u8 *blk, int j, u32 *A, u32 *B) {
    (GT2_XS, 0..8), the weights plus 1 or 4; run_term takes 1 or 4 times the run's sum of codes (L-5) off
    the integer. */
 DEV void gt_digits(int type, const u8 *blk, int j, u32 *A, u32 *B, int tab) {
-#if defined(DF_TIER_NIBBLE) && !defined(DF_SM80) && !defined(DF_EMU)
+#if defined(DF_TIER_NIBBLE) && !defined(DF_SM80)
     if (type == 1002 && tab == 2) { gt_pair32(blk, j, A, B); return; }
 #endif
     const u64 lo = tab ? gt_run_t(blk + 12, j) : gt_run(blk + 12, j);

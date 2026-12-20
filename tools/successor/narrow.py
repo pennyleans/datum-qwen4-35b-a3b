@@ -63,6 +63,7 @@ def differences(observed,expected):
 
 def inspect(work,model,device,bank=LIVE):
     folder=bank/(device+'-narrow')
+    if device=='4060-iowa':device='4060'
     index=MACHINES.index(device)
     trial_order((folder/'run.log').read_text(),index)
     d=source(folder,device,'narrow')
@@ -97,7 +98,7 @@ if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('work',type=Path)
     p.add_argument('model',type=Path)
-    p.add_argument('device',choices=MACHINES)
+    p.add_argument('device',choices=(*MACHINES,'4060-iowa'))
     a=p.parse_args()
     result=inspect(a.work,a.model,a.device)
     print(json.dumps(result,indent=2,allow_nan=False))

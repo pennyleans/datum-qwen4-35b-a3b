@@ -568,3 +568,26 @@ python3 "$t/unfold.py" "$work" micro | cmp - "$t/receipts/live/columns/unfold.js
 Keep the original result, including every changed token. The narrow grader reports changes to the prompt-end digest independently of changes in generated IDs. A correct edit alone cannot satisfy the exactness requirement. A new process on the same card runs the identical 128K capacity request using physical.sh. In a separate experiment [trace_pass.sh](trace_pass.sh) makes an instrumented copy of the host code in a build directory. It reads the final slot's residual streams after each pass has completed. The emitted position is zero-based. This only samples one position per batch and does not locate the first differing internal operation. Do not use this executable for timing.
 
 Run `bash tools/successor/trace_pass.sh OUTPUT S8_BUILD` from the repository root. [repeat.sh](repeat.sh) runs the [pinned](receipts/live/pass.manifest) fixed-width module once, then the adaptive module twice. Put the files in a fresh directory under the original run, with the model pair linked from its parent. Use `python3 tools/successor/pass_state.py WORK DEVICE` to verify the pass boundaries and count changed states. Use `reread` in place of DEVICE to check the independent uninstrumented 4060 Ti replay.
+
+### Arizona, 4060 Ti, interrupted
+
+The [first 4060 Ti panel](receipts/live/4060-narrow/report.json) stopped during the third 64K comparison. The unmodified GT1 process changed its final prompt scores and 205 of the generated choices. All three adaptive 64K runs matched the earlier GT1 result. Two completed pairs, including warmup, cannot supply a median of three measured pairs. We reject the entire speed comparison.
+
+The same host produced two other discrepancies earlier in this panel. The 128K capacity run filled 130,817 prompt positions and performed 255 decode steps, with 1,192 MiB free at minimum. Its final prompt digest changed. The first 80 response choices agreed and 147 of the remaining choices differed. The 126,976-token edit still passed, including all 31 expected choices. Its prompt-end scores differed too. The [unchanged 128K rerun](receipts/live/4060-repeat/report.json) matched the archived reference exactly. Neither observation erases the other. A difference in a stock run rules out adaptive widths as a complete explanation. It does not identify the cause.
+
+Use `python3 tools/successor/interrupted.py WORK GT1` to inspect this failure. The program certifies that the interruption and mismatch set were reproduced from the raw data. The report is always marked unqualified. The independent Iowa panel uses the same trial plan, model and module hashes. Keep the two hosts separate.
+
+### Does every pair of packed bytes decode correctly?
+
+```sh
+g++ -std=c++17 -O2 -fno-strict-aliasing -ffp-contract=off -Isrc \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections tools/successor/test_trit_pair.cpp \
+    -o "$dest/test_trit_pair"
+"$dest/test_trit_pair"
+```
+
+For every byte position with five valid digits, the offsets permute both input alphabets independently over all 243 × 243 possible pairs. The last byte has only one real digit per plane. The CUDA source in CPU emulation agreed with the original unpacker and a separate division-based calculation for all 15,116,544 digits. This tests arithmetic and addressing. It cannot establish the reliability of a GPU, its driver or the complete program.
+
+### Development replay
+
+The [extended run](development.sh) reuses the checked model and the adaptive projection modules on one 5070 Ti. The two inputs are dev-2/questions.ids as dev.ids and loss.ids as g0.ids. Send no grading keys. Keep the [manifest](receipts/live/development.manifest) and all output rows. Run `python3 tools/successor/development.py WORK GT1` on the results. The 88 rows include 87 scored prompts and one reset. Strict grades and the exactness check answer different questions. The 24 G0 loss rows are development evidence only.

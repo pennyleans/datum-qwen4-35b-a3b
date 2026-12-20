@@ -113,3 +113,13 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(compare(first,second)['first_end'],256)
         for bad in (lines[::-1],lines[:1],lines*2,lines+['pass 9 0 '],[]):
             self.assertRaises(ValueError,stamps,bad,257)
+
+
+class DevelopmentTests(unittest.TestCase):
+    def test_reset_counts_even_if_text_is_unchanged(self):
+        from development import compare_set
+        row=dict(n=8,budget=4,loss_sum=0.0,hits=0,ids=[5,8,11],last='b',prompt='p')
+        for a,b in [([row],[]),([],[]),([row],[row,row])]:
+            self.assertRaises(ValueError,compare_set,a,b)
+        self.assertEqual(compare_set([row,row],[row,row]),{})
+        self.assertEqual(set(compare_set([row,dict(row,last='d')],[row,row])),{'1'})

@@ -91,7 +91,7 @@ def inspect(work,device):
     folder=LIVE/(device+'-unfold')
     verify_order((folder/'run.log').read_text())
     d=folder/'results'
-    parent=source(LIVE/(device+'-narrow'),device,'narrow')
+    parent=source(LIVE/(device+'-narrow'),device[:4],'narrow')
     verify_files(d)
     pins=stage(work,None)
     if (any((parent/k).read_bytes()!=(d/k).read_bytes() for k in ['pins.log','device.csv'])
@@ -125,7 +125,7 @@ def inspect(work,device):
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('work',type=Path)
-    p.add_argument('device',choices=(*MACHINES,'micro'))
+    p.add_argument('device',choices=(*MACHINES,'4060-iowa','micro'))
     args=p.parse_args()
     result=micro(LIVE/'columns') if args.device=='micro' else inspect(args.work,args.device)
     print(json.dumps(result,indent=2,allow_nan=False))
