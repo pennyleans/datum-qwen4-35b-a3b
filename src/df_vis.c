@@ -229,6 +229,12 @@ static void pairs(const df_kernels *K, const float *W, int ldw, int rows, const 
 #define VIS_TILE 32
 #define VIS_Q 32
 static int mm(const df_kernels *K, int threads, df_vis_w w, int n_in, int n_out, const float *X, int n, float *Y) {
+#ifdef DF_VK_PROBE
+    (void)threads;
+    for (int i = 0; i < n; i++)
+        K->matvec(w.type, w.p, n_in, n_out, X + (size_t)i * n_in, Y + (size_t)i * n_out);
+    return 0;
+#else
     const int tiles = (n_out + VIS_TILE - 1) / VIS_TILE;
     const size_t rb = df_row_bytes(w.type, n_in);
     int bad = 0, *badp = &bad;
@@ -242,6 +248,7 @@ static int mm(const df_kernels *K, int threads, df_vis_w w, int n_in, int n_out,
             free(wt);
         });
     return bad;
+#endif
 }
 
 /* Learned positions resized bilinearly with the corners aligned to pw x ph, as ggml_interpolate. */

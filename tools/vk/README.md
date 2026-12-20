@@ -67,3 +67,17 @@ Run `cc -std=c17 tools/vk/cache_test.c -lvulkan -o /tmp/vk-cache-test`
 and `/tmp/vk-cache-test` to check splitting, coalescing and repeated reuse
 under pressure without a GPU. For device checks, run
 `VK_WEIGHT_MIB=8 VK_AUDIT=1 sh tools/vk/forward.sh`.
+
+## Pictures
+
+Run `sh tools/vk/forward.sh --pictures` to exercise picture cells in the
+tiny graph. Add the absolute path to the pinned BF16 projector to also
+check the tower on `fixtures/vis.png`. A 1024 MiB weight pool is enough
+to reuse the tower's BF16 matrices in this test.
+
+The tower checks the final 30 rows against `vis_rows`. Vulkan runs its
+matrix projections. The CPU runs image processing, attention, activation
+functions and normalization. The separate picture script uses synthetic
+rows, restores after each picture and checks 12 generated tokens with
+zero, three and seven drafts. It covers both `tiny_pic_logits` and
+`tiny_pic_gen`.
