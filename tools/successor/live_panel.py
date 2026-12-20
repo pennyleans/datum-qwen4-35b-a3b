@@ -51,9 +51,10 @@ def prepare(root,dest,extra=False):
 def check_pairs(a,b):
     if not a or len(a)!=len(b):
         raise ValueError('unpaired rows')
-    for r,s in zip(a,b):
-        if any(r[k]!=s[k] for k in ('prompt','last','hits','loss_sum','ids','n','budget')):
-            raise ValueError('GT1 replay mismatch')
+    for i,(r,s) in enumerate(zip(a,b)):
+        changed=[k for k in ('prompt','last','hits','loss_sum','ids','n','budget') if r[k]!=s[k]]
+        if changed:
+            raise ValueError(f'GT1 replay mismatch in row {i} on {changed}')
 
 
 def verify_files(d):
@@ -62,6 +63,23 @@ def verify_files(d):
     actual={p.name:sha(p) for p in d.iterdir() if p.suffix in ('.log','.jsonl','.csv')}
     if len(lines)!=len(declared) or declared!=actual:
         raise ValueError('incomplete result or changed digest')
+
+
+def schedule(d):
+    manifest=(d/'pins.sha').read_bytes()
+    for kind,name in [('overlap','overlap/manifest'),('serial','serial.manifest')]:
+        if manifest==(HERE/'receipts/live'/name).read_bytes():
+            return kind
+    return 'unrecognized'
+
+
+def smoke_summary(rows):
+    edits=[r for r in rows if r['n']==7680]
+    n=sum(max(0,len(r['ids'])-1) for r in rows)
+    if len(edits)!=3 or len(rows)!=len(ROWS) or n!=246:
+        raise ValueError('unexpected smoke set')
+    return dict(prefill_8k=3*7680/sum(r['prefill_s'] for r in edits),
+                decode=n/sum(r['decode_s'] for r in rows))
 
 
 def meters(d,key,hybrid,batch,rows):
@@ -137,7 +155,7 @@ def follow(root,d,parent,tok,model):
     rows=read_rows((d/'live.jsonl').read_bytes(),tasks)
     check_pairs(rows,read_rows((parent/'control.jsonl').read_bytes(),tasks))
     edit=read_edit(root,d,tok,model)
-    result=dict(matches=len(rows),edit=edit,smoke=meters(d,'live',True,128,rows))
+    result=dict(schedule=schedule(d),matches=len(rows),edit=edit,smoke=dict(**meters(d,'live',True,128,rows),**smoke_summary(rows)))
     task=capacity(root/'dev-2',65536)[1]
     single=read_rows((d/'pipe0.jsonl').read_bytes(),[task])
     check_pairs(single,read_rows((parent/'base0.jsonl').read_bytes(),[task]))
@@ -168,7 +186,7 @@ def assess(root,d):
     for k in ('control','live'):
         rows=read_rows((d/(k+'.jsonl')).read_bytes(),pack)
         check_pairs(rows,[baseline[i] for i in ROWS])
-        diag[k]=meters(d,k,k=='live',128,rows)
+        diag[k]=dict(**meters(d,k,k=='live',128,rows),**smoke_summary(rows))
     g0=development_keys(root)['tasks']
     rows=read_rows((d/'loss.jsonl').read_bytes(),g0[:4])
     check_pairs(rows,read_rows((EXPECTED/'g0.jsonl').read_bytes(),g0)[:4])
@@ -193,7 +211,7 @@ def assess(root,d):
                 capacity=full['131072']['steps']==255,
                 prefill=stats['ratios']['prefill']>=TARGETS['min_prefill_ratio'],
                 decode=stats['ratios']['decode']>=TARGETS['min_decode_ratio'])
-    return dict(device=gpu[1],paired_batch=batch,matches=len(pack),g0_predictions=sum(r['n']-1 for r in rows),
+    return dict(device=gpu[1],schedule=schedule(d),paired_batch=batch,matches=len(pack),g0_predictions=sum(r['n']-1 for r in rows),
                 sanity=diag,full=full,runs=runs,stats=stats,checks=checks)
 
 

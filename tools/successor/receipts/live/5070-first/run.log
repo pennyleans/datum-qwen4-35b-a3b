@@ -1,0 +1,18 @@
+Sun Dec 20 09:37:36 UTC 2026
+base.dpf: OK
+table.dpf: OK
+execute: OK
+rotation: OK
+execute: OK
+rotation: OK
+2026-12-20T09:39:00Z live tier ctx 16384 batch 128 sanity.ids
+live exit 0
+card memory: 12.44 GiB held by this context, 2.10 of 15.47 GiB free on the card
+launches per step 846.6; 246 of 246 steps ran as one recorded graph
+2026-12-20T09:40:03Z control base ctx 16384 batch 128 sanity.ids
+control exit 0
+card memory: 14.51 GiB held by this context, 0.04 of 15.47 GiB free on the card
+launches per step 766.6; 246 of 246 steps ran as one recorded graph
+/dev/fd/63 /dev/fd/62 differ: byte 94, line 1
+panel finished 1
+finished 1

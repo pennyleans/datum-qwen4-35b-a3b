@@ -1,0 +1,236 @@
+{
+  "device": [
+    "NVIDIA GeForce RTX 4060 Ti",
+    "620.85.02",
+    "16380 MiB",
+    "16000 MiB"
+  ],
+  "schedule": "serial",
+  "paired_batch": 128,
+  "matches": 14,
+  "g0_predictions": 8188,
+  "sanity": {
+    "control": {
+      "peak_mib": 15234,
+      "free_mib": 766,
+      "graph_steps": 246,
+      "placement_bytes": null,
+      "prefill_8k": 834.793945893099,
+      "decode": 77.17939897439084
+    },
+    "live": {
+      "peak_mib": 13126,
+      "free_mib": 2874,
+      "graph_steps": 246,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330560
+      ],
+      "prefill_8k": 596.6812110124646,
+      "decode": 71.90581340215066
+    },
+    "g0": {
+      "peak_mib": 13342,
+      "free_mib": 2658,
+      "graph_steps": 0,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330560
+      ]
+    }
+  },
+  "full": {
+    "98304": {
+      "prompt": 98049,
+      "steps": 255,
+      "prefill": 698.1975920098489,
+      "decode": 60.8829915706832,
+      "picks": "755f8ad4fc6173c55642728c41fa53d6dfe060b4cd987d0989a4f421c3f390b1",
+      "last": "56ba5b956b18cc16cc646b3fe4f9793205475dcebe8030880cbdaabbe53b54d0",
+      "peak_mib": 14346,
+      "free_mib": 1654,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330560
+      ]
+    },
+    "131072": {
+      "prompt": 130817,
+      "steps": 255,
+      "prefill": 657.3758472125535,
+      "decode": 58.60766304442824,
+      "picks": "65e3ffda00aed92013731813945abc94783e6939e6ed99efad224b073cac3f50",
+      "last": "c3081b88c9e42926ea7957702a405e40f3064404cf7a0ebd52f10648b0cde67d",
+      "peak_mib": 14806,
+      "free_mib": 1194,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330560
+      ]
+    }
+  },
+  "runs": [
+    [
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 781.9833417421311,
+        "decode": 67.61058113623207,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 15876,
+        "free_mib": 124,
+        "graph_steps": 255,
+        "placement_bytes": null
+      },
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 595.8681206131904,
+        "decode": 63.94121845172252,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 13768,
+        "free_mib": 2232,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330560
+        ]
+      }
+    ],
+    [
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 784.6505394653589,
+        "decode": 67.63502612254484,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 15876,
+        "free_mib": 124,
+        "graph_steps": 255,
+        "placement_bytes": null
+      },
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 597.3580151059549,
+        "decode": 63.968686678651345,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 13768,
+        "free_mib": 2232,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330560
+        ]
+      }
+    ],
+    [
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 783.316120562241,
+        "decode": 67.64423571280773,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 15876,
+        "free_mib": 124,
+        "graph_steps": 255,
+        "placement_bytes": null
+      },
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 594.3646055286949,
+        "decode": 63.9462411664186,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 13768,
+        "free_mib": 2232,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330560
+        ]
+      }
+    ],
+    [
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 784.2575426349813,
+        "decode": 67.63187625283891,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 15876,
+        "free_mib": 124,
+        "graph_steps": 255,
+        "placement_bytes": null
+      },
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 595.6029347940114,
+        "decode": 63.94418599176864,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 13768,
+        "free_mib": 2232,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330560
+        ]
+      }
+    ]
+  ],
+  "stats": {
+    "ratios": {
+      "prefill": 0.7594481435178548,
+      "decode": 0.9454740801913584
+    },
+    "median": {
+      "base": {
+        "prefill": 784.2575426349813,
+        "decode": 67.63502612254484
+      },
+      "tier": {
+        "prefill": 595.6029347940114,
+        "decode": 63.9462411664186
+      }
+    },
+    "peak_mib": [
+      15876,
+      13768
+    ],
+    "saved_mib": 2108
+  },
+  "checks": {
+    "memory": true,
+    "headroom": true,
+    "capacity": true,
+    "prefill": false,
+    "decode": false
+  }
+}
