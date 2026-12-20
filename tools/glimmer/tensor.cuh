@@ -89,11 +89,16 @@ template<int N> __global__ void tensor_project(Matrix w,Activation a,float *y,in
 
 // Original safetensors layout and grouped INT8 arithmetic only. The caller
 // retains responsibility for selecting the direct kernel in other modes.
+#include "tensor_tile.cuh"
 inline bool tensor_linear(Matrix w,Activation a,float *y,int count){
     if(count<16 || count>65535*32 || w.k<=0 || w.k%256 || w.n<=0 || w.n%16 ||
        int64_t(count)*w.n>INT32_MAX || int64_t(count)*w.k/4>INT32_MAX ||
        int64_t(w.n)*w.k/8>INT32_MAX || (uintptr_t(w.codes)&7) ||
        (uintptr_t(a.codes)&15) || (uintptr_t(y)&7))return false;
+    if(count%64==0 && (w.n==F || w.k==F) && w.n%32==0 && !(uintptr_t(w.codes)&15)){
+        tensor_tile::project<32><<<dim3(w.n/32,count/64),256>>>(w,a,y,count);
+        return true;
+    }
     int tiles=(count+31)/32;
     if(w.n%32==0 && w.n*tiles>=12288)
         tensor_project<4><<<dim3(w.n/32,tiles),128>>>(w,a,y,count);

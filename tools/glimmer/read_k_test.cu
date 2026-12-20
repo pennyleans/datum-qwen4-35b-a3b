@@ -24,10 +24,11 @@ static void cpu_mapping(){
 }
 
 // Check untouched cells as well as finite, causal scores.
-__global__ void compare_k(const u32 *ref,const u32 *got,int n,int start,int stride,int *bad){
+__global__ void compare_k(const u32 *ref,const u32 *got,int n,int start,int stride,bool local,int *bad){
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i>=n)return;
-    bool valid=i%stride<=start+(i/stride)/32;
+    int npos=start+(i/stride)/32+1;
+    bool valid=i%stride<(local?min(npos,WINDOW):npos);
     if(ref[i]!=got[i] || (valid ? (ref[i]&0x7f800000)==0x7f800000 : ref[i]!=0xffffffffu))
         atomicMin(bad,i);
 }
@@ -50,6 +51,10 @@ int main(int argc,char **argv)try{
     for(float &v:query)v=(int(rnd()>>16)-32768)*0.00019f;
     Pool pool;
     Cache c{nullptr,pool.make<Block4>(host.size(),host.data()),cap};
+    constexpr int slots=WINDOW+63;
+    vector<u16> ring(slots*2*K);
+    for(auto &b:ring)b=(rnd()&0x807f)|((115+rnd()%19)<<7);
+    auto local=pool.make<u16>(ring.size(),ring.data());
     auto q=pool.make<float>(query.size(),query.data());
     auto ref=pool.make<float>(256*cap),got=pool.make<float>(256*cap);
     auto bad=pool.make<int>(1);
@@ -57,11 +62,13 @@ int main(int argc,char **argv)try{
     CU(cudaEventCreate(&begin));CU(cudaEventCreate(&end));
     int checks=0;
     auto test=[&](int tokens,int depth,int pad,bool measure){
-        int rows=tokens*32,start=depth-tokens,stride=depth+pad,n=rows*stride;
+        int rows=tokens*32,start=depth-tokens,stride=(c.local?min(WINDOW,depth):depth)+pad,n=rows*stride;
         int bytes=n*sizeof(float);
         auto run=[&](int mode){
             if(!mode)attention_scores<<<dim3((stride+7)/8,rows),256>>>(q,c,ref,start,stride);
             else if(mode==1)fast_scores(q,c,got,start,stride,rows);
+            else if(c.local)
+                read_ring_k<8><<<dim3((stride+31)/32,rows/8),256>>>(q,c.local,c.slots,got,start,stride);
             else read_global_k<8><<<dim3((depth+31)/32,rows/8),256>>>(q,c.global,got,start,stride);
         };
         CU(cudaMemset(ref,0xff,bytes));run(0);CU(cudaGetLastError());
@@ -69,7 +76,7 @@ int main(int argc,char **argv)try{
             int i=n;
             CU(cudaMemset(got,0xff,bytes));run(mode);CU(cudaGetLastError());
             CU(cudaMemcpy(bad,&i,sizeof(i),cudaMemcpyHostToDevice));
-            compare_k<<<(n+255)/256,256>>>((const u32*)ref,(const u32*)got,n,start,stride,bad);
+            compare_k<<<(n+255)/256,256>>>((const u32*)ref,(const u32*)got,n,start,stride,c.local!=nullptr,bad);
             CU(cudaMemcpy(&i,bad,sizeof(i),cudaMemcpyDeviceToHost));
             if(i!=n){
                 u32 a,b;
@@ -91,12 +98,16 @@ int main(int argc,char **argv)try{
             float ms;CU(cudaEventElapsedTime(&ms,begin,end));
             us[mode]+=500.*ms/reps;
         }
-        cout<<fixed<<setprecision(2)<<"PASS B="<<tokens<<" depth="<<depth
+        cout<<fixed<<setprecision(2)<<(c.local?"ring ":"global ")<<"PASS B="<<tokens<<" depth="<<depth
             <<" baseline_us="<<us[0]<<" fast_us="<<us[1]<<" speedup="<<us[0]/us[1]
             <<" alt8_us="<<us[2]<<endl;
     };
     for(int t=1;t<=8;t++)test(t,991+t,77-t,false);
     for(int depth:{1024,4096,16384,32768,65536,131072})
+        for(int t:{1,8})test(t,depth,0,true);
+    c={local,nullptr,slots};
+    for(int t=1;t<=8;t++)test(t,991+t,77-t,false);
+    for(int depth:{1024,2048,2051,slots+5,16384,131072})
         for(int t:{1,8})test(t,depth,0,true);
     CU(cudaEventDestroy(begin));CU(cudaEventDestroy(end));
     cout<<"PASS "<<checks<<" bitwise score and guard comparisons"<<endl;

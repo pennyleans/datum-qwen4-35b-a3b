@@ -3,6 +3,7 @@
 #include "tensor.cuh"
 #include "read_k.cuh"
 #include "read_v.cuh"
+#include "stripe.cuh"
 #include <filesystem>
 #include <limits>
 
@@ -54,7 +55,8 @@ struct Net {
     float2 *trig;
     Activation act;
     size_t kvbytes=0;
-    int stride;
+    int stride,query_tile=8;
+    u32 *transposed=nullptr;
     vector<float2> angles;
     explicit Net(const Options& opt_):opt(opt_),act(data,opt.batch){
         int b=opt.batch;
@@ -95,13 +97,26 @@ struct Net {
         q=data.make<float>(b*Q);k=data.make<float>(b*K);v=data.make<float>(b*K);
         a=data.make<float>(b*Q);o=data.make<float>(b*E);
         up=data.make<float>(b*F);g=data.make<float>(b*F);
-        size_t maxscores=size_t(min(b,8))*32*opt.ctx;
+        // Wider score tiles expose more independent attention rows. Bound
+        // the extra workspace and retain the original route under pressure.
+        size_t avail,total_bytes;CU(cudaMemGetInfo(&avail,&total_bytes));
+        size_t scratch_limit=min(size_t(532)<<20,avail>size_t(384)<<20?avail-(size_t(384)<<20):0);
+        for(int width:{32,16}){
+            if(b<width)continue;
+            size_t need_bytes=size_t(width)*32*opt.ctx*4+size_t((opt.ctx+7)&-8)*160;
+            if(need_bytes<=scratch_limit){
+                query_tile=width;
+                transposed=data.make<u32>(size_t((opt.ctx+7)&-8)*40);
+                break;
+            }
+        }
+        size_t maxscores=size_t(min(b,query_tile))*32*opt.ctx;
         need(maxscores<=size_t(INT32_MAX),"reduce batch for this context");
         scores=data.make<float>(maxscores);trig=data.make<float2>(b*64);
         logits=data.make<float>(opt.all?b*V:V);
         CU(cudaMemset(err,0,4));
         size_t free,total;CU(cudaMemGetInfo(&free,&total));
-        cerr<<"load_s="<<now()-start<<" allocated="<<data.bytes<<" cache="<<kvbytes<<" free="<<free<<" total="<<total<<"\n";
+        cerr<<"load_s="<<now()-start<<" allocated="<<data.bytes<<" tile="<<query_tile<<" cache="<<kvbytes<<" free="<<free<<" total="<<total<<"\n";
     }
     void tap(const string& name,float *ptr,size_t count){
         if(opt.trace.empty())return;
@@ -144,12 +159,15 @@ struct Net {
             save("q",q,Q);
             cache_store<<<dim3(16,b),32>>>(l.kv,k,v,start,err);
             stride=local?min(WINDOW,start+b):start+b;
-            // At 128K cap the shared score buffer at 128 MiB regardless of prefill width.
-            for(int at=0;at<b;at+=8){
-                int rows=min(8,b-at)*32;
+            bool transpose=transposed&&!local&&b>=16&&stride>=2048;
+            int pad=(stride+7)&-8;
+            if(transpose)stripe_pack<<<dim3((stride+255)/256,8),256>>>(l.kv.global,transposed,stride,pad);
+            for(int at=0;at<b;at+=query_tile){
+                int rows=min(query_tile,b-at)*32;
                 fast_scores(q+at*Q,l.kv,scores,start+at,stride,rows);
                 normalize_scores<<<rows,256>>>(scores,start+at,stride,local,err);
-                fast_values(a+at*Q,scores,l.kv,start+at,stride,rows);
+                if(transpose&&rows>=256)striped_values(a+at*Q,scores,transposed,start+at,stride,rows,pad);
+                else fast_values(a+at*Q,scores,l.kv,start+at,stride,rows);
             }
             save("attn",a,Q);
             gate<<<(b*Q+255)/256,256>>>(a,g,b*Q,false);save("gated",a,Q);
