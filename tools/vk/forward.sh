@@ -10,20 +10,59 @@ require_file() {
     sum=$(sha256sum "$2")
     [ -n "$expected" ] && [ "${sum%% *}" = "$expected" ] || { echo "wrong $1" >&2; exit 1; }
 }
+mode=forward
+if [ "${1:-}" = --pictures ]; then
+    mode=pictures
+    shift
+    [ $# -le 1 ] || { echo "expected --pictures [projector.gguf]" >&2; exit 2; }
+    if [ $# = 1 ]; then require_file vis_file "$1"; fi
+else
 case $# in
     0) ;;
     2) require_file gt_model_file "$1"; require_file gt_table_file "$2" ;;
     *) echo "usage: sh tools/vk/forward.sh [model.dpf engram.dpf]" >&2; exit 2 ;;
 esac
-"${CC:-cc}" -std=c17 -ffp-contract=off -O2 -DDF_VK_PROBE -Isrc \
+fi
+build() {
+    "${CC:-cc}" -std=c17 -ffp-contract=off -O2 -DDF_VK_PROBE -Isrc \
     src/df_common.c src/df_ref.c src/sha256.c src/df_model.c src/df_gguf.c src/df_math.c \
-    src/df_trig.c tools/vk/forward.c -lm -lvulkan -o "$work/forward"
+    src/df_trig.c "$@" -lm -lvulkan -o "$work/forward"
+}
 glslangValidator -V --target-env vulkan1.2 -DMATRIX src/vk/arithmetic.comp -o "$work/base.spv"
 spirv-dis "$work/base.spv" -o "$work/base.asm"
 python3 tools/vk/strict.py < "$work/base.asm" > "$work/strict.asm"
 spirv-as --target-env vulkan1.2 "$work/strict.asm" -o "$work/matrix.spv"
 spirv-val --target-env vulkan1.2 "$work/matrix.spv"
 run() { "$work/forward" "$work/matrix.spv" "$@"; }
+check_picture() {
+    want=$(pin "$1")
+    shift
+    run "$@" > "$work/result" || { cat "$work/result"; exit 1; }
+    cat "$work/result"
+    got=$(awk '/ digest / {for (i=1;i<NF;i++) if ($i=="digest") print $(i+1)}' "$work/result")
+    [ -n "$want" ] && [ "$got" = "$want" ] || { echo "picture mismatch" >&2; exit 1; }
+}
+if [ "$mode" = pictures ]; then
+    if [ $# = 1 ]; then
+        build -DTOWER src/df_img.c src/df_vis.c tools/vk/pictures.c
+        check_picture vis_rows "$1" fixtures/vis.png
+    fi
+    build tools/vk/pictures.c
+    pic() {
+        key=$1
+        shift
+        check_picture "$key" --backend vk-matrix --script fixtures/pic.script "$@" \
+            fixtures/tiny_mtp.gguf fixtures/tiny.gguf
+    }
+    pic tiny_pic_logits
+    pic tiny_pic_logits --stash 3
+    pic tiny_pic_logits --stash 7 --prefill --mtp
+    pic tiny_pic_gen --gen 12 0
+    pic tiny_pic_gen --mtp --gen 12 3
+    pic tiny_pic_gen --mtp --prefill --gen 12 7
+    exit
+fi
+build tools/vk/forward.c
 if [ "$#" = 2 ]; then
     run gt1 "$(pin gt_model_logits)" fixtures/model.ids "$1" "$2"
 else
