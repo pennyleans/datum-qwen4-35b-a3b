@@ -146,3 +146,15 @@ build/verify_cost "$MODEL" panel/fixed.ids panel/panel.ids "$SNAP4K" "$SNAP128K"
 ```
 
 This microbenchmark uses a known 32-token continuation. It times one through 32 target rows, including host submission and synchronization but excluding draft generation, selection and result transfers. The target computes logits for every row. After warmup, five trials alternate order and compare all logits with the one-token control outside the timer. The ratio to one row is a lower bound on the average useful tokens per call needed to break even with this target path. A real draft and rejection handling add costs. The target-only rate assumes every proposal succeeds.
+
+## Ask something new after a restart
+
+For a single saved low-effort text prompt, keep the original prompt and generated ID files with the snapshot. Use only trusted inputs. This example follows the bus fixture above.
+
+```sh
+python followup.py --model "$MODEL" --snapshot example-prefix/*.gkv \
+    --prefix example-prefix/request.ids --reply example-prefix/save.ids \
+    --ctx 4096 --tokens 256 "How many buses for seven groups?"
+```
+
+The saved state ends just before the first answer. Each question reuses the same state and processes the recorded reply through its first turn boundary plus the new question. No forced timing tokens enter the new turn. The caller must supply the original IDs even on a cache hit. This command starts independent branches and prints complete final answers only.
