@@ -2621,15 +2621,22 @@ DEV void gt_eight(u32 w, int o, u32 *a, u32 *b) {
     const u32 t = ((e & 1023) | (od & 1023) << 10 | (e >> 16) << 20) >> (2 * o);
     *a = spread2(t & 255); *b = spread2(t >> 8 & 255);
 }
+/* gt_eight with the base-4 forms of bytes 0..2 from the block's table (gt_tab): the same digits for
+   canonical plane bytes, three shared reads in place of pt5_four's multiplies. */
+DEV void gt_eight_t(u32 w, int o, u32 *a, u32 *b) {
+    const u32 *tab = gt_tab();
+    const u32 t = (tab[w & 255] | tab[w >> 8 & 255] << 10 | tab[w >> 16 & 255] << 20) >> (2 * o);
+    *a = spread2(t & 255); *b = spread2(t >> 8 & 255);
+}
 /* Lane c's weights of run j of a block from its plane words h: elements 8c .. 8c + 3 (*A) and
-   8c + 4 .. 8c + 7 (*B) as signed bytes. */
-DEV void gt_words8(int type, const u32 *h, int j, int c, u32 *A, u32 *B) {
+   8c + 4 .. 8c + 7 (*B) as signed bytes. tab: the base-4 forms from gt_tab (the kernel filled it). */
+DEV void gt_words8(int type, const u32 *h, int j, int c, u32 *A, u32 *B, int tab = 0) {
     const int e = 32 * j + 8 * c, p = e / 5, o = e - 5 * p;
     u32 a, b;
-    gt_eight(bytes_at(h[0], h[1], p & 3), o, &a, &b);
+    if (tab) gt_eight_t(bytes_at(h[0], h[1], p & 3), o, &a, &b); else gt_eight(bytes_at(h[0], h[1], p & 3), o, &a, &b);
     if (type == 1002) {
         u32 ha, hb;
-        gt_eight(bytes_at(h[2], h[3], p & 3), o, &ha, &hb);
+        if (tab) gt_eight_t(bytes_at(h[2], h[3], p & 3), o, &ha, &hb); else gt_eight(bytes_at(h[2], h[3], p & 3), o, &ha, &hb);
         *A = minus_k(a + 3 * ha, 4); *B = minus_k(b + 3 * hb, 4);
     } else { *A = minus_k(a, 1); *B = minus_k(b, 1); }
 }
@@ -3861,8 +3868,8 @@ DEV void gt_expert_tile(const df_job *b, u64 row0, const u8 *packed, int gi, int
                             u32 ha[4], hb[4], a[4];
                             gt_planes8(ty, wa, k, c, ha);
                             gt_planes8(ty, wb, k, c, hb);
-                            gt_words8(ty, ha, lo, c, &a[0], &a[2]);
-                            gt_words8(ty, hb, lo, c, &a[1], &a[3]);
+                            gt_words8(ty, ha, lo, c, &a[0], &a[2], 1);
+                            gt_words8(ty, hb, lo, c, &a[1], &a[3], 1);
                             const float da = wget(dw[j][0], s, src), db = wget(dw[j][1], s, src);
                             const int sa = __builtin_bit_cast(int, wget(bits_f32((u32)sc[j][0]), s, src));
                             const int sb = __builtin_bit_cast(int, wget(bits_f32((u32)sc[j][1]), s, src));
@@ -3954,7 +3961,7 @@ DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
     KERNEL_M name(const df_job *jobs, const df_dev *g, G_ARGS) { ffx_m_body(jobs, g, T, perm, grp, per, gmax, slab, qa0, pq, qcap); }
 K_FFX(k_ffx_m, -1)
 #ifdef DF_PACKED_EXPERT
-K_FFX(k_ffx_gt_packed_m, 1001)
+KERNEL_M k_ffx_gt_packed_m(const df_job *jobs, const df_dev *g, G_ARGS) { gt_tab_fill(); ffx_m_body(jobs, g, 1001, perm, grp, per, gmax, slab, qa0, pq, qcap); }
 K_FFX(k_ffx_iq4_packed_m, 23)
 #else
 K_FFX(k_ffx_iq4_m, 23)
@@ -4080,7 +4087,7 @@ DEV void gt_down_tile(const u8 *const *row, const float (*dw)[2], const u32 (*ls
                         scale[r] = (int)(i8)(u8)((high ? ls[r][h][1] : ls[r][h][0]) >> (8 * lo));
                         u32 w[4];
                         gt_planes8(ty, row[r] + h * bs, j, c, w);
-                        gt_words8(ty, w, j, c, &a[r], &a[r + 2]);
+                        gt_words8(ty, w, j, c, &a[r], &a[r + 2], 1);
                     }
                     UNROLL_ALL for (int m = 0; m < G; m++) {
                         const u32 xb[2] = {codes[m][2 * h], codes[m][2 * h + 1]};
@@ -4207,7 +4214,7 @@ DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
     KERNEL_M name(const df_dev *g, const df_job *jobs, G_ARGS) { ffd_m_body(g, jobs, T, perm, grp, per, gmax, slab, qa0, pq, qcap); }
 K_FFD(k_ffd_m, -1)
 #ifdef DF_PACKED_EXPERT
-K_FFD(k_ffd_gt_packed_m, 1001)
+KERNEL_M k_ffd_gt_packed_m(const df_dev *g, const df_job *jobs, G_ARGS) { gt_tab_fill(); ffd_m_body(g, jobs, 1001, perm, grp, per, gmax, slab, qa0, pq, qcap); }
 K_FFD(k_ffd_qk_packed_m, 12)
 #else
 K_FFD(k_ffd_qk_m, 12)
