@@ -345,3 +345,9 @@ For a same-weight SWE comparison record `placement` as `control` and the chosen 
 Run `python3 tools/successor/replay_live.py WORK` against the archived [trace](receipts/live/4060-trace) and [CPU](receipts/live/4060-cpu) logs. The [result](receipts/live/replay.json) covers 260 CUDA choices. The first choice comes from prefill for each of 14 requests. Every one of those prompt-end vectors and all 246 subsequent full-vocabulary vectors hashed identically across the control and step builds. The x86-64 CPU matched the ten short prompts and one repeated prompt on every final prompt hash and all 167 choices. This checks a sample. It does not establish all-context or Metal parity.
 
 To repeat the coding panel, stage the overlap binaries and manifest with their inputs as for the physical panel. Add `physical.sh`, `codepanel.sh`, `weights.sha` for base.dpf and table.dpf, then copy the pinned December and read questions as december.ids and read.ids. Put their hashes in code.sha in that order. Run `bash codepanel.sh` on one idle GPU. Keep the judge and answer keys off that host. The 16,384-token window uses batch 768. Preserve SHA256SUMS with the raw results. Run the local judge only inside the pinned WASI runtime.
+
+### Did the 5060 Ti keep its speed?
+
+At 64K and batch 64, the [four pairs](receipts/live/5060/report.json) all agreed on final prompt logits and every generated ID. The first pair warmed up each build. For the other three, the overlapping implementation used 13,720 MiB at peak against GT1's 15,826 MiB. Prefill fell from 481.3 to 456.2 tok/s. Decode fell from 80.6 to 76.6 tok/s. The median paired ratios were 94.34% and 95.01%. The memory saving clears 2 GiB. Both speeds miss their targets.
+
+At [batch 768](receipts/live/5060-room) the same prompt ran at 1,046.6 prefill and 76.1 decode tok/s. That buys prompt throughput. The comparison against GT1 still uses batch 64.

@@ -108,3 +108,34 @@ class IdentityTests(unittest.TestCase):
                 self.assertRaises(ValueError,trace,path,'key',[dict(ids=[8,3])])
             (path/'key.log').write_text(record)
             self.assertEqual(trace(path,'key',[dict(ids=[8,3])]),[(0,1,'f'*64)])
+
+
+class CodingChecks(unittest.TestCase):
+    def test_no_swapped_prompts_or_failed_verification(self):
+        from code_live import check_prompts
+        from run import PINS
+        rows=[PINS[k+'/questions.ids']+'  '+k+'.ids\n' for k in ('december','read')]
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            log=d/'questions.log'
+            manifest=d/'questions.sha'
+            log.write_text('december.ids: OK\nread.ids: OK\n')
+            manifest.write_text(''.join(rows))
+            check_prompts(d)
+            for bad in (rows[::-1],rows[:1],rows+rows,rows+[rows[1]]):
+                manifest.write_text(''.join(bad))
+                self.assertRaises(ValueError,check_prompts,d)
+            manifest.write_text(''.join(rows))
+            log.write_text('december.ids: OK\nread.ids: FAILED\n')
+            self.assertRaises(ValueError,check_prompts,d)
+
+    def test_trace_record_on_disk(self):
+        import json
+        from hardware import LIVE
+        from replay_live import trace
+        d=LIVE/'4060-trace/results'
+        verify_files(d)
+        a,b=[trace(d,k,list(map(json.loads,(d/(k+'.jsonl')).read_bytes().splitlines())))
+             for k in ('base','tier')]
+        self.assertEqual(a,b)
+        self.assertEqual(len(a),246)

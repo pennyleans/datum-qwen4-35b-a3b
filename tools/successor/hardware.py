@@ -47,17 +47,20 @@ def window(work,d,key,size,batch,reference):
     return dict(**full_window(rows[0],task,size//1024),batch=batch,**meters(d,key,True,batch,rows))
 
 
-def compare_smoke(work,d,stages=('live','control','small')):
+def compare_smoke(work,d,stages=('live','control'),*,observed_failure=False):
     keys=json.loads((work/'dev-2/keys.json').read_bytes())['tasks']
     base=read_rows((EXPECTED/'dev.jsonl').read_bytes(),keys)
     tasks=[keys[i] for i in ROWS]
     out={}
     for key in stages:
-        if not (d/(key+'.jsonl')).exists():
-            continue
         rows=read_rows((d/(key+'.jsonl')).read_bytes(),tasks)
         different=[i for i,r in enumerate(rows) if r['last']!=base[ROWS[i]]['last']]
         tokens=[i for i,r in enumerate(rows) if r['ids']!=base[ROWS[i]]['ids']]
+        if observed_failure and key=='control':
+            if different!=list(range(len(ROWS))) or tokens:
+                raise ValueError('first 5070 Ti control no longer accounts for the recorded failure')
+        else:
+            check_pairs(rows,[base[i] for i in ROWS])
         out[key]=dict(**meters(d,key,key=='live',128,rows),**smoke_summary(rows),
                       different_last=different,different_tokens=tokens)
     return out
@@ -107,7 +110,8 @@ def inspect(work,model,bank=LIVE):
             data['alternate96']=window(work,small,'speed96',98304,(768,512)[i],reference[98304])
         else:
             first=source(bank/'5070-first',name,'overlap')
-            data['first_attempt']=compare_smoke(work,first)
+            data['first_attempt']=compare_smoke(work,first,observed_failure=True)
+            data['smoke']['small']=compare_smoke(work,d,('small',))['small']
             if (d/'base0.jsonl').stat().st_size or 'cuMemAlloc (2)' not in (d/'base0.log').read_text():
                 raise ValueError('missing failed control')
             data['pairs']=None
@@ -116,6 +120,7 @@ def inspect(work,model,bank=LIVE):
             small=source(bank/'5070-slim',name,'overlap')
             data['alternate96']=window(work,small,'slim',98304,128,reference[98304])
         if not i:
+            data['overlap_smoke']=compare_smoke(work,e,('live',))
             data['transfer_overlap']=window(work,e,'pipe0',65536,128,reference[65536])
             step=source(bank/'4060-step',name,'step')
             data['step']=compare_step(work,step,reference[65536])

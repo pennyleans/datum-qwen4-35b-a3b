@@ -1,0 +1,6 @@
+2026-12-20T10:13:44Z batch768 tier ctx 65536 batch 768 w65536.ids
+batch768 exit 0
+card memory: 13.65 GiB held by this context, 1.45 of 15.48 GiB free on the card
+launches per step 872.0; 255 of 255 steps ran as one recorded graph
+match base0 batch768
+panel finished 0
