@@ -139,3 +139,22 @@ class CodingChecks(unittest.TestCase):
              for k in ('base','tier')]
         self.assertEqual(a,b)
         self.assertEqual(len(a),246)
+
+
+class LatencyChecks(unittest.TestCase):
+    def test_missing_inconsistent_and_duplicate_timing(self):
+        from latency import read_step
+        line=('step split, ms per step as host inputs / queueing the launches / '
+              'waiting for the card: 0.030 / 0.220 / 14.750\n')
+        row=dict(n=65281,ids=[2]*256,decode_s=3.825)
+        self.assertEqual(read_step(line,row)['wait'],14750)
+        for bad in ('',line+line,line.replace('14.750','13.750')):
+            self.assertRaises(ValueError,read_step,bad,row)
+        self.assertRaises(ValueError,read_step,line,dict(row,ids=row['ids'][:-1]))
+
+    def test_both_timing_summaries(self):
+        import json
+        from latency import LIVE,inspect
+        expected=json.loads((LIVE/'latency.json').read_bytes())
+        for key,schedule,batch in [('4060','serial',128),('5060','overlap',64)]:
+            self.assertEqual(inspect(LIVE/key,key,schedule,batch),expected[key])

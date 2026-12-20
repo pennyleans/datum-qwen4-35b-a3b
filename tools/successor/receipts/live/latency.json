@@ -1,0 +1,62 @@
+{
+  "4060": {
+    "batch": 128,
+    "schedule": "serial",
+    "paired_delta_us": [
+      {
+        "input": 0,
+        "queue": 0,
+        "wait": 847,
+        "wall": 847.4
+      },
+      {
+        "input": 0,
+        "queue": 2,
+        "wait": 853,
+        "wall": 854.9
+      },
+      {
+        "input": 0,
+        "queue": 0,
+        "wait": 853,
+        "wall": 852.7
+      }
+    ],
+    "median_delta_us": {
+      "input": 0,
+      "queue": 0,
+      "wait": 853,
+      "wall": 852.7
+    }
+  },
+  "5060": {
+    "batch": 64,
+    "schedule": "overlap",
+    "paired_delta_us": [
+      {
+        "input": 7,
+        "queue": 17,
+        "wait": 684,
+        "wall": 708.3
+      },
+      {
+        "input": -9,
+        "queue": -34,
+        "wait": 667,
+        "wall": 623.7
+      },
+      {
+        "input": 0,
+        "queue": 4,
+        "wait": 647,
+        "wall": 651.4
+      }
+    ],
+    "median_delta_us": {
+      "input": 0,
+      "queue": 4,
+      "wait": 667,
+      "wall": 651.4
+    }
+  }
+}

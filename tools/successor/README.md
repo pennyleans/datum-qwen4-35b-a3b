@@ -371,3 +371,14 @@ cmp physical.json "$t/receipts/live/hardware.json"
 python3 "$t/replay_live.py" "$work" >replay.json
 cmp replay.json "$t/receipts/live/replay.json"
 ```
+
+### Where did the decode time go?
+
+`python3 tools/successor/latency.py` rechecks the pairs above. It compares the timing split with wall time to within 25 µs per step and excludes the first pair. In the [timing record](receipts/live/latency.json), each column is the median of the three per-pair differences. Independent medians need not add up.
+
+| GPU | Extra wall time | Host input | Launch queue | Waiting for GPU |
+| --- | ---: | ---: | ---: | ---: |
+| 4060 Ti | 852.7 µs | 0 µs | 0 µs | 853 µs |
+| 5060 Ti | 651.4 µs | 0 µs | 4 µs | 667 µs |
+
+The extra time is concentrated in waiting for the GPU. This timer cannot distinguish a cache miss, an extra launch on the device, or the cost of reading weights indirectly. To separate those costs, use the same routed IDs on a card with enough memory for GT1. Compare a fully resident control with direct indexing, an all-resident identity slot map, the same map with empty planning and refill kernels, and real tiering. Compare token and logit digests before using the timings.
