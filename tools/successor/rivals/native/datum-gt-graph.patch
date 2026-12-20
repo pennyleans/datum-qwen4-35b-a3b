@@ -1,0 +1,669 @@
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index decad09..0f6d362 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -402,6 +402,9 @@ llama_context::llama_context(
+         cparams.kv_unified = true;
+     }
+ 
++    if (hparams.gt.active && params.moe_cache_size > 0) {
++        throw std::runtime_error("Datum GT does not support the device MoE cache");
++    }
+     cparams.moe_cache_size      = params.moe_cache_size;
+     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
+ 
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 0605fad..c321f0e 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -1,5 +1,6 @@
+ #include "llama-graph.h"
+ 
++#include "llama-datum-gt.h"
+ #include "llama-impl.h"
+ #include "llama-model.h"
+ #include "llama-moe-cache.h"
+@@ -1839,6 +1840,16 @@ ggml_tensor * llm_graph_context::build_cvec(
+ ggml_tensor * llm_graph_context::build_hadamard_input(
+           ggml_tensor * w,
+           ggml_tensor * cur) const {
++    if (hparams.gt.routed && llama_gt_expert(w->type)) {
++        // Gate and up share the same transformed input. The router and shared expert keep the original.
++        if (auto * cached = res->get_hdmd_input(cur, nullptr)) {
++            return cached;
++        }
++        auto * input = ggml_is_contiguous(cur) ? cur : ggml_cont(ctx0, cur);
++        auto * rotated = ggml_df_gt_h64(ctx0, input);
++        res->set_hdmd_input(cur, nullptr, rotated);
++        return rotated;
++    }
+     if (!hdmd) {
+         return cur;
+     }
+diff --git a/src/llama-hparams.h b/src/llama-hparams.h
+index fcaef3f..d8f5d70 100644
+--- a/src/llama-hparams.h
++++ b/src/llama-hparams.h
+@@ -57,10 +57,17 @@ struct llama_hparams_convnext {
+     uint32_t n_layer;
+ };
+ 
++struct llama_gt_layout {
++    bool active = false;
++    bool routed = false;
++    bool engram = false;
++};
++
+ struct llama_hparams {
+     // note: use the `_impl` suffix to avoid name conflict between members and getters
+     //       for example: n_embd_out() vs n_embd_out_impl
+ 
++    llama_gt_layout gt;
+     bool vocab_only;
+     bool rope_finetuned;
+     bool use_par_res;
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index 56cd9cc..982a299 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -1,5 +1,6 @@
+ #include "llama-model-loader.h"
+ 
++#include "llama-datum-gt.h"
+ #include "ggml-alloc.h"
+ #include "ggml.h"
+ #include "gguf.h"
+@@ -653,6 +654,7 @@ llama_model_loader::llama_model_loader(
+         auto is_ple_only = [](const gguf_context * ctx) {
+             return gguf_get_n_tensors(ctx) == 1 && std::strcmp(gguf_get_tensor_name(ctx, 0), "per_layer_token_embd.weight") == 0;
+         };
++        const bool gt_main = llama_gt_present(metadata);
+         bool skip_shard_order_validation = false;
+         for (size_t idx = n_backbone; idx < paths.size(); idx++) {
+             struct gguf_init_params probe_params = {
+@@ -688,6 +690,13 @@ llama_model_loader::llama_model_loader(
+                 throw std::runtime_error(format("%s: failed to load GGUF split from %s", __func__, fname_split));
+             }
+ 
++            if (gt_main || llama_gt_present(ctx_gguf.get())) {
++                if (paths.size() != 2 || n_backbone != 1 || !kv_overrides.empty()) {
++                    throw std::runtime_error("Datum GT requires one backbone and one PLE file without metadata overrides");
++                }
++                gt = llama_gt_check_layout(metadata, ctx_gguf.get());
++            }
++
+             bool allow_override_tensor = false;
+             if (idx < n_backbone) {
+                 const int kid = gguf_find_key(ctx_gguf.get(), kv_split_no.c_str());
+@@ -807,6 +816,9 @@ llama_model_loader::llama_model_loader(
+         llm_kv = LLM_KV(llm_arch_from_string(arch_name));
+     }
+ 
++    if (!gt.active && llama_gt_present(metadata)) {
++        throw std::runtime_error("Datum GT requires paired file-backed Qwen4Exp and PLE GGUFs");
++    }
+     n_kv      = gguf_get_n_kv(metadata);
+     n_tensors = weights_map.size();
+ 
+@@ -829,11 +841,6 @@ llama_model_loader::llama_model_loader(
+ 
+             enum ggml_type type = tensor->type;
+ 
+-            // GGML can run isolated GT rows. Loading a model also needs the paired PLE table and rotation graph.
+-            if (type == GGML_TYPE_DF_GT1_XS || type == GGML_TYPE_DF_GT2_XS || type == GGML_TYPE_DF_GT4_E128) {
+-                throw std::runtime_error("Datum GT requires model-level validation and H64 integration");
+-            }
+-
+             n_type[type]++;
+ 
+             if (n_type_max < n_type[type]) {
+@@ -1635,7 +1642,19 @@ void llama_model_loader::init_mappings(bool prefetch, llama_mlocks * mlock_mmaps
+ 
+     // compute the total size of all tensors for progress reporting
+     for (const auto & it : weights_map) {
+-        size_data += ggml_nbytes(it.second.tensor);
++        // Scan all GT blocks before inference, including skipped MTP banks and lazily gathered PLE rows.
++        const auto & w = it.second;
++        if (gt.active && !no_alloc && llama_gt_type(w.tensor->type)) {
++            if (!use_mmap || w.idx >= mappings.size() || w.offs > mappings[w.idx]->size() ||
++                ggml_nbytes(w.tensor) > mappings[w.idx]->size() - w.offs || w.offs % 4 != 0) {
++                throw std::runtime_error("invalid Datum GT mapping for " + it.first);
++            }
++            const auto * data = (const uint8_t *) mappings[w.idx]->addr() + w.offs;
++            if (!ggml_validate_row_data(w.tensor->type, data, ggml_nbytes(w.tensor))) {
++                throw std::runtime_error("invalid Datum GT block in " + it.first);
++            }
++        }
++        size_data += ggml_nbytes(w.tensor);
+     }
+ }
+ 
+@@ -1907,7 +1926,7 @@ bool llama_model_loader::load_all_data(
+                 }
+             }
+ 
+-            if (check_tensors) {
++            if (check_tensors && !(gt.active && llama_gt_type(cur->type))) {
+                 validation_result.emplace_back(std::async(std::launch::async, [cur, data, n_size] {
+                     return std::make_pair(cur, ggml_validate_row_data(cur->type, data, n_size));
+                 }));
+diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
+index 4fce1ea..fba60bc 100644
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -77,6 +77,7 @@ struct llama_model_loader {
+     uint64_t n_elements = 0;
+     size_t   n_bytes    = 0;
+ 
++    llama_gt_layout gt;
+     bool use_mmap = false;
+     bool use_direct_io = false;
+     bool check_tensors;
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 74a1036..8ba3923 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -1883,6 +1883,18 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+     const int n_layer_all = hparams.n_layer_all;
+     const int n_gpu_layers = this->n_gpu_layers();
+ 
++    if (ml.gt.active) {
++        if (!ml.use_mmap || !devices.empty() || params.split_mode == LLAMA_SPLIT_MODE_TENSOR ||
++            (params.tensor_buft_overrides && params.tensor_buft_overrides->pattern)) {
++            throw std::runtime_error("Datum GT requires CPU only, mmap and no tensor overrides");
++        }
++        for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
++            if (ggml_backend_dev_type(ggml_backend_dev_get(i)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
++                throw std::runtime_error("Datum GT requires a CPU-only backend registry");
++            }
++        }
++    }
++
+     const bool use_mmap_buffer = true;
+ 
+     this->ml = &ml; // to be used by create_tensor() and load_arch_tensors()
+@@ -1918,7 +1930,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+         __func__, load_mode_name);
+ 
+     // build a list of buffer types for the CPU and GPU devices
+-    pimpl->cpu_buft_list = make_cpu_buft_list(devices, params.use_extra_bufts, params.no_host);
++    pimpl->cpu_buft_list = make_cpu_buft_list(devices, params.use_extra_bufts && !ml.gt.active, params.no_host);
+     for (const auto & dev : devices) {
+         buft_list_t buft_list = make_gpu_buft_list(dev.dev, split_mode, tensor_split);
+         // add CPU buffer types as a fallback
+@@ -2051,7 +2063,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+         ggml_backend_dev_memory(cpu_dev, &free, &total);
+         prefetch = total == 0 || ml.n_bytes - ml.lazy.n_bytes() <= total;
+     }
+-    ml.init_mappings(prefetch, use_mlock ? &pimpl->mlock_mmaps : nullptr);
++    ml.init_mappings(prefetch && !ml.gt.active, use_mlock ? &pimpl->mlock_mmaps : nullptr);
+     pimpl->mappings.reserve(ml.mappings.size());
+ 
+     // create the backend buffers
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index f485d91..517c2d7 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -25,6 +25,7 @@ static void qwen4exp_require_arr_len(llama_model_loader & ml, llm_kv kid, uint32
+ }
+ 
+ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
++    hparams.gt = ml.gt;
+     ml.get_key_or_arr(LLM_KV_EXPERT_FEED_FORWARD_LENGTH, hparams.n_ff_exp_arr, hparams.n_layer_all, false);
+     ml.get_key(LLM_KV_EXPERT_SHARED_FEED_FORWARD_LENGTH, hparams.n_ff_shexp, false);
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,       hparams.f_norm_rms_eps);
+@@ -1773,6 +1774,10 @@ ggml_tensor * llama_model_qwen4exp::graph::build_inp_ple(
+ 
+     // gather then flatten the heads: get_rows lays the head dimension out slowest, as the reference does
+     ggml_tensor * emb = ggml_get_rows(ctx0, model.per_layer_tok_embd, rows);
++    if (hparams.gt.engram && model.per_layer_tok_embd->type == GGML_TYPE_DF_GT4_E128) {
++        emb = ggml_df_gt_h64(ctx0, emb);
++        cb(emb, "gt_engram_h64", -1);
++    }
+     if (model.per_layer_tok_embd_s) {
+         emb = ggml_scale(ctx0, emb, model.per_layer_tok_embd_scale);
+     }
+diff --git a/src/llama-datum-gt.h b/src/llama-datum-gt.h
+new file mode 100644
+index 0000000..726f9d2
+--- /dev/null
++++ b/src/llama-datum-gt.h
+@@ -0,0 +1,125 @@
++#pragma once
++
++#include "llama-hparams.h"
++#include "gguf.h"
++
++#include <cstring>
++#include <stdexcept>
++#include <string>
++
++inline bool llama_gt_expert(ggml_type type) {
++    return type == GGML_TYPE_DF_GT1_XS || type == GGML_TYPE_DF_GT2_XS;
++}
++
++inline bool llama_gt_type(ggml_type type) {
++    return llama_gt_expert(type) || type == GGML_TYPE_DF_GT4_E128;
++}
++
++inline bool llama_gt_present(const gguf_context * meta) {
++    if (gguf_find_key(meta, "datum.gt.law_edition") >= 0) {
++        return true;
++    }
++    for (int64_t i = 0; i < gguf_get_n_tensors(meta); ++i) {
++        if (llama_gt_type(gguf_get_tensor_type(meta, i))) {
++            return true;
++        }
++    }
++    return false;
++}
++
++// The private CPU port accepts a Qwen4Exp backbone plus one separate GT4 PLE table.
++inline llama_gt_layout llama_gt_check_layout(const gguf_context * main, const gguf_context * ple) {
++    auto require = [](bool ok, const std::string & what) {
++        if (!ok) {
++            throw std::runtime_error("invalid Datum GT layout: " + what);
++        }
++    };
++    auto key = [&](const gguf_context * ctx, const char * name, gguf_type type) {
++        const int64_t i = gguf_find_key(ctx, name);
++        require(i >= 0 && gguf_get_kv_type(ctx, i) == type, name);
++        return i;
++    };
++    auto number = [&](const char * name) {
++        return gguf_get_val_u32(main, key(main, name, GGUF_TYPE_UINT32));
++    };
++    auto flag = [&](const char * name) {
++        const bool value = gguf_get_val_bool(main, key(main, name, GGUF_TYPE_BOOL));
++        require(value == gguf_get_val_bool(ple, key(ple, name, GGUF_TYPE_BOOL)), name);
++        return value;
++    };
++
++    require(main && ple, "missing paired GGUF");
++    require(strcmp(gguf_get_val_str(main, key(main, "general.architecture", GGUF_TYPE_STRING)), "qwen4exp") == 0,
++            "expected qwen4exp");
++    require(gguf_find_key(main, "prism.hadamard.version") < 0 &&
++            gguf_find_key(main, "general.tensor_extra.name") < 0, "conflicting rotation or precision metadata");
++
++    std::string source;
++    for (const auto * ctx : { main, ple }) {
++        require(gguf_get_val_u32(ctx, key(ctx, "datum.gt.law_edition", GGUF_TYPE_UINT32)) == 3, "law edition");
++        require(gguf_get_val_u32(ctx, key(ctx, "datum.gt.hadamard_block", GGUF_TYPE_UINT32)) == 64, "H64 block");
++        const std::string sha = gguf_get_val_str(ctx, key(ctx, "datum.gt.source_sha256", GGUF_TYPE_STRING));
++        require(sha.size() == 64 && sha.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos &&
++                (source.empty() || source == sha), "source SHA256");
++        source = sha;
++    }
++
++    const char * table = "per_layer_token_embd.weight";
++    require(gguf_find_tensor(main, table) < 0 && gguf_find_tensor(main, "per_layer_token_embd.scale") < 0,
++            "duplicate or scaled PLE");
++    require(gguf_get_n_tensors(ple) == 1 && gguf_find_tensor(ple, table) == 0 &&
++            gguf_get_tensor_type(ple, 0) == GGML_TYPE_DF_GT4_E128, "expected a single GT4 PLE table");
++    const int64_t * shape = gguf_get_tensor_ne(ple, 0);
++    require(number("qwen4exp.embedding_length_per_layer_input") == 128 && shape[0] == 128 &&
++            shape[1] > 0 && shape[1] <= INT32_MAX && shape[2] == 1 && shape[3] == 1 &&
++            gguf_get_data_offset(ple) % 4 == 0, "PLE shape or alignment");
++
++    const uint32_t layers = number("qwen4exp.block_count");
++    const uint32_t experts = number("qwen4exp.expert_count");
++    const int64_t width = number("qwen4exp.embedding_length");
++    const int64_t hidden = number("qwen4exp.expert_feed_forward_length");
++    require(layers > 0 && layers <= LLAMA_MAX_LAYERS && experts > 0 && experts <= LLAMA_MAX_EXPERTS, "layer or expert count");
++    require(width > 0 && hidden > 0 && width % 64 == 0 && hidden % 64 == 0, "routed widths");
++
++    int64_t remaining = 0;
++    for (int64_t i = 0; i < gguf_get_n_tensors(main); ++i) {
++        if (llama_gt_type(gguf_get_tensor_type(main, i))) {
++            ++remaining;
++            require(gguf_get_data_offset(main) % 4 == 0 && gguf_get_tensor_offset(main, i) % 4 == 0,
++                    gguf_get_tensor_name(main, i));
++        }
++    }
++    require(remaining > 0, "no GT expert tensors");
++    for (uint32_t layer = 0; layer < layers; ++layer) {
++        const std::string prefix = "blk." + std::to_string(layer) + ".ffn_";
++        auto find = [&](const std::string & part) {
++            return gguf_find_tensor(main, (prefix + part + "_exps.weight").c_str());
++        };
++        auto check = [&](int64_t i, int64_t in, int64_t out) {
++            require(i >= 0, prefix + "missing expert bank");
++            const int64_t * ne = gguf_get_tensor_ne(main, i);
++            require(ne[0] == in && ne[1] == out && ne[2] == experts && ne[3] == 1, gguf_get_tensor_name(main, i));
++            const bool packed = llama_gt_expert(gguf_get_tensor_type(main, i));
++            if (packed) {
++                const std::string name = gguf_get_tensor_name(main, i);
++                const auto base = name.substr(0, name.size() - strlen("weight"));
++                require(gguf_find_tensor(main, (base + "scale").c_str()) < 0 &&
++                        gguf_find_tensor(main, (base + "input_scale").c_str()) < 0, "scaled expert bank");
++            }
++            remaining -= packed;
++            return packed;
++        };
++        const int64_t merged = find("gate_up");
++        if (merged >= 0) {
++            require(find("gate") < 0 && find("up") < 0, prefix + "ambiguous gate/up");
++            check(merged, width, 2*hidden);
++        } else {
++            const bool gate = check(find("gate"), width, hidden);
++            const bool up   = check(find("up"),   width, hidden);
++            require(gate == up, prefix + "only one of gate and up uses GT");
++        }
++        check(find("down"), hidden, width);
++    }
++    require(remaining == 0, "GT tensor outside routed experts");
++    return { true, flag("datum.gt.routed_hadamard"), flag("datum.gt.engram_hadamard") };
++}
+diff --git a/tests/test_datum_gt_fixture.py b/tests/test_datum_gt_fixture.py
+new file mode 100644
+index 0000000..f70d07a
+--- /dev/null
++++ b/tests/test_datum_gt_fixture.py
+@@ -0,0 +1,106 @@
++"""Assemble the private eight-layer Datum fixture without recoding any weights."""
++from pathlib import Path
++import subprocess
++import sys
++
++root, out = [Path(arg).resolve() for arg in sys.argv[1:]]
++sys.path.insert(0, str(root / "tools"))
++import gguf_lite as gguf
++
++keys = {}
++banks = {}
++for name in ["tiny", "tiny_gt", "tiny_gt_e4"]:
++    path = root / "fixtures" / (name + ".gguf")
++    assert path.stat().st_size < 20 * 1024**2
++    kv, tensors, _ = gguf.read(path)
++    for key, kind, value in kv:
++        if key != "general.alignment":
++            keys[key] = (kind, value)
++    for tensor in tensors:
++        banks[tensor["name"]] = (path, tensor)
++for op in ["gate", "up"]:
++    del banks["blk.2.ffn_" + op + "_exps.weight"]
++
++
++
++def assemble(case):
++    main = gguf.Writer(out / "tiny-main.gguf")
++    ple = gguf.Writer(out / "tiny-ple.gguf")
++    for key, (kind, value) in keys.items():
++        if case == "no-routed" and key == "datum.gt.routed_hadamard":
++            value = False
++        if case == "no-engram" and key == "datum.gt.engram_hadamard":
++            value = False
++        if key.startswith("datum.gt."):
++            other = value
++            if case == "wrong-source" and key == "datum.gt.source_sha256":
++                other = "0" * 64
++            if case == "wrong-rotation" and key == "datum.gt.engram_hadamard":
++                other = False
++            if case == "wrong-type" and key == "datum.gt.routed_hadamard":
++                ple.kv(key, gguf.U32, 1)
++            else:
++                ple.kv(key, kind, other)
++        if case == "missing-key" and key == "datum.gt.hadamard_block":
++            continue
++        if case == "wrong-edition" and key == "datum.gt.law_edition":
++            value = 2
++        main.kv(key, kind, value)
++    for name, (path, tensor) in banks.items():
++        writer = ple if name == "per_layer_token_embd.weight" else main
++        with path.open("rb") as stream:
++            stream.seek(tensor["offset"])
++            data = bytearray(stream.read(tensor["bytes"]))
++        kind = tensor["type"]
++        if case == "bad-ple" and writer is ple:
++            data[-1] = 0
++        if case == "bad-expert" and name == "blk.7.ffn_down_exps.weight":
++            data[-1] = 2
++        if case == "gate-only" and name == "blk.1.ffn_up_exps.weight":
++            kind = 8
++            data = bytes(gguf.nbytes(kind, tensor["ne"]))
++        if case == "bad-placement" and name == "blk.0.ffn_gate_inp.weight":
++            kind = 1001
++            data = bytes(gguf.nbytes(kind, tensor["ne"]))
++        writer.tensor(name, tensor["ne"], kind, data)
++    main.close()
++    ple.close()
++
++
++def run(case, error=None):
++    assemble(case)
++    mode = "reject" if error and case not in {"no-mmap", "no-ple", "cache"} else case
++    backbone = root / "fixtures" / "tiny.gguf" if case == "stock" else "tiny-main.gguf"
++    result = subprocess.run(
++        ["./test-datum-gt-model", backbone, "tiny-ple.gguf", mode],
++        cwd=out, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
++    )
++    (out / ("gt-" + case + ".log")).write_text(result.stdout)
++    if result.returncode or (error and error not in result.stdout):
++        raise RuntimeError(f"{case} failed\n{result.stdout[-1800:]}")
++    print(case, "rejected as expected" if error else "\n".join(result.stdout.splitlines()[-3:]))
++
++
++for case, error in {
++    "wrong-source": "source SHA256",
++    "wrong-rotation": "datum.gt.engram_hadamard",
++    "wrong-type": "datum.gt.routed_hadamard",
++    "missing-key": "datum.gt.hadamard_block",
++    "wrong-edition": "law edition",
++    "gate-only": "only one of gate and up uses GT",
++    "bad-placement": "outside routed experts",
++    "bad-ple": "invalid Datum GT block in per_layer_token_embd.weight",
++    "bad-expert": "invalid Datum GT block in blk.7.ffn_down_exps.weight",
++    "no-mmap": "requires CPU only, mmap",
++    "no-ple": "requires paired file-backed",
++    "cache": "does not support the device MoE cache",
++}.items():
++    run(case, error)
++for case in ["stock", "no-routed", "no-engram", "plain", "audit"]:
++    run(case)
++
++reference = (out / "audit.logits").read_bytes()
++assert reference == (out / "plain.logits").read_bytes()
++for case in ["no-routed", "no-engram"]:
++    assert reference != (out / (case + ".logits")).read_bytes()
++print("Plain and audited fixture logits match. Disabling either rotation changes the logits.")
+diff --git a/tests/test-datum-gt-model.cpp b/tests/test-datum-gt-model.cpp
+new file mode 100644
+index 0000000..cd15dee
+--- /dev/null
++++ b/tests/test-datum-gt-model.cpp
+@@ -0,0 +1,172 @@
++#include "llama.h"
++#include "llama-datum-gt.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <fstream>
++#include <vector>
++
++extern "C" {
++#include "df.h"
++}
++
++struct audit {
++    bool routed;
++    bool engram;
++    int transforms = 0;
++    int gathered = 0;
++    int products = 0;
++    int stock = 0;
++    int rows = 0;
++};
++
++static const uint8_t * row(const ggml_tensor * t, int i, int j = 0) {
++    GGML_ASSERT(i >= 0 && i < t->ne[1] && j >= 0 && j < t->ne[2]);
++    return (const uint8_t *) t->data + i*t->nb[1] + j*t->nb[2];
++}
++
++static bool observe(ggml_tensor * t, bool ask, void * data) {
++    auto & a = *(audit *) data;
++    const auto * w = t->src[0];
++    const auto * x = t->src[1];
++    if (ask) {
++        return t->op == GGML_OP_MUL_MAT_ID || t->op == GGML_OP_MAP_CUSTOM1 ||
++               (t->op == GGML_OP_GET_ROWS && w->type == GGML_TYPE_DF_GT4_E128);
++    }
++    if (t->op == GGML_OP_GET_ROWS) {
++        GGML_ASSERT(w->ne[0] == 128 && ggml_is_contiguous(x) && ggml_is_contiguous(t));
++        for (int i = 0; i < ggml_nelements(x); ++i) {
++            float expected[128];
++            df_gt_decode(1005, row(w, ((const int32_t *) x->data)[i]), expected);
++            GGML_ASSERT(memcmp(expected, ggml_get_data_f32(t) + i*128, sizeof(expected)) == 0);
++        }
++        ++a.gathered;
++    } else if (t->op == GGML_OP_MAP_CUSTOM1) {
++        const bool ple = w->op == GGML_OP_GET_ROWS;
++        GGML_ASSERT(ple ? a.engram : a.routed);
++        GGML_ASSERT(ggml_is_contiguous(w) && ggml_is_contiguous(t));
++        std::vector<float> expected(ggml_nelements(w));
++        df_fwht64_f32(expected.data(), ggml_get_data_f32(w), (int) expected.size());
++        GGML_ASSERT(memcmp(expected.data(), t->data, ggml_nbytes(t)) == 0);
++        ++a.transforms;
++    } else {
++        const bool packed = llama_gt_expert(w->type);
++        GGML_ASSERT((x->op == GGML_OP_MAP_CUSTOM1) == (packed && a.routed));
++        if (!packed) {
++            ++a.stock;
++            return true;
++        }
++        ++a.products;
++        const auto * ids = t->src[2];
++        const int wire = w->type == GGML_TYPE_DF_GT1_XS ? 1001 : 1002;
++        const int n = (int) w->ne[0];
++        GGML_ASSERT(n == 256 && t->type == GGML_TYPE_F32 && x->type == GGML_TYPE_F32);
++        std::vector<float> expected(w->ne[1]);
++        int8_t q[256];
++        float dx[8];
++        int32_t sums[8];
++        df_act32 act = { n, q, dx, sums };
++        for (int token = 0; token < t->ne[2]; ++token) {
++            for (int k = 0; k < t->ne[1]; ++k) {
++                const int id = ((const int32_t *) row(ids, token))[k];
++                df_act32_quant((const float *) row(x, k % x->ne[1], token), &act);
++                df_int_matvec(wire, row(w, 0, id), n, (int) w->ne[1], &act, expected.data());
++                GGML_ASSERT(memcmp(expected.data(), row(t, k, token), expected.size()*sizeof(float)) == 0);
++                a.rows += (int) expected.size();
++            }
++        }
++    }
++    return true;
++}
++
++int main(int argc, char ** argv) {
++    GGML_ASSERT(argc == 4);
++    const std::string mode = argv[3];
++    if (mode == "headers") {
++        auto * main_file = gguf_init_from_file(argv[1], { true, nullptr });
++        auto * sidecar = gguf_init_from_file(argv[2], { true, nullptr });
++        const auto layout = llama_gt_check_layout(main_file, sidecar);
++        GGML_ASSERT(layout.active && layout.routed && layout.engram);
++        gguf_free(main_file);
++        gguf_free(sidecar);
++        puts("Paired GT GGUF headers passed without allocating tensors");
++        return 0;
++    }
++    for (int i = 1; i <= 2; ++i) {
++        std::ifstream file(argv[i], std::ios::binary | std::ios::ate);
++        GGML_ASSERT(file && file.tellg() > 0 && file.tellg() < 32*1024*1024);
++    }
++    llama_backend_init();
++    auto params = llama_model_default_params();
++    params.n_gpu_layers = 0;
++    params.load_mode = mode == "no-mmap" ? LLAMA_LOAD_MODE_NONE : LLAMA_LOAD_MODE_MMAP;
++    params.check_tensors = false;
++    const char * files[] = { argv[1], argv[2] };
++    auto * model = llama_model_load_from_splits(files, (mode == "no-ple" || mode == "stock") ? 1 : 2, params);
++    if (mode == "reject" || mode == "no-mmap" || mode == "no-ple") {
++        GGML_ASSERT(!model);
++        llama_backend_free();
++        return 0;
++    }
++    if (!model) {
++        return 1;
++    }
++    auto opts = llama_context_default_params();
++    opts.n_ctx = 256;
++    opts.n_batch = opts.n_ubatch = 32;
++    opts.n_threads = opts.n_threads_batch = 3;
++    audit checks = { mode != "no-routed", mode != "no-engram" };
++    opts.cb_eval = mode == "plain" ? nullptr : observe;
++    opts.cb_eval_user_data = &checks;
++    opts.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
++    if (mode == "cache") {
++        opts.moe_cache_size = 1024*1024;
++        GGML_ASSERT(!llama_init_from_model(model, opts));
++        llama_model_free(model);
++        llama_backend_free();
++        return 0;
++    }
++    auto * ctx = llama_init_from_model(model, opts);
++    GGML_ASSERT(ctx);
++    auto * batch = llama_batch_ext_init(ctx);
++    const int tokens[] = { 99, 499, 112, 105, 61, 242, 318, 222, 354 };
++    std::vector<float> outputs;
++    int pos = 0;
++    for (int count : { 8, 1 }) {
++        llama_batch_ext_clear(batch);
++        for (int i = 0; i < count; ++i, ++pos) {
++            GGML_ASSERT(llama_batch_ext_add_token(batch, 0, tokens[pos]) == i);
++            GGML_ASSERT(llama_batch_ext_set_pos(batch, i, &pos));
++            GGML_ASSERT(llama_batch_ext_set_output_logits(batch, i, i == count-1));
++        }
++        GGML_ASSERT(llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) == 0);
++        const float * logits = llama_get_logits_ith(ctx, -1);
++        GGML_ASSERT(logits);
++        const int n = llama_vocab_n_tokens(llama_model_get_vocab(model));
++        GGML_ASSERT(n == 512);
++        for (int i = 0; i < n; ++i) {
++            GGML_ASSERT(std::isfinite(logits[i]));
++        }
++        outputs.insert(outputs.end(), logits, logits + n);
++        printf("%d tokens, %d finite logits, argmax %td\n", count, n, std::max_element(logits, logits + n) - logits);
++    }
++    if (mode == "plain" || mode == "audit" || mode == "no-routed" || mode == "no-engram") {
++        std::ofstream raw(mode + ".logits", std::ios::binary);
++        raw.write((const char *) outputs.data(), outputs.size()*sizeof(float));
++        GGML_ASSERT(raw);
++    }
++    if (mode == "stock") {
++        GGML_ASSERT(!checks.gathered && !checks.transforms && !checks.products && checks.stock == 48);
++        puts("Unmodified Qwen4Exp fixture passed without GT transforms");
++    } else if (mode != "plain") {
++        GGML_ASSERT(checks.gathered == 2 && checks.stock == 12 && checks.products == 34);
++        GGML_ASSERT(checks.transforms == 2*(12*checks.routed + checks.engram));
++        printf("%d H64 nodes, %d GT4 gathers, %d packed products (%d scalar outputs) matched Datum. %d stock products bypassed H64.\n",
++               checks.transforms, checks.gathered, checks.products, checks.rows, checks.stock);
++    }
++    llama_batch_ext_free(batch);
++    llama_free(ctx);
++    llama_model_free(model);
++    llama_backend_free();
++}
+diff --git a/tests/test-datum-gt-model.sh b/tests/test-datum-gt-model.sh
+new file mode 100644
+index 0000000..3c6a357
+--- /dev/null
++++ b/tests/test-datum-gt-model.sh
+@@ -0,0 +1,17 @@
++#!/usr/bin/env bash
++# From the private llama.cpp root, pass the local Datum checkout and optionally the backbone and PLE paths.
++set -euo pipefail
++ulimit -c 0
++export OMP_NUM_THREADS=3
++d=$1
++shift
++bash tests/test-datum-gt.sh "$d" "$@"
++cmake --build build-gt --target llama -j3
++c++ -std=c++17 -O2 -Wall -Wextra -Werror -Iggml/include -Iinclude -Isrc -I"$d/src" \
++    tests/test-datum-gt-model.cpp build-gt/df_common.o build-gt/df_ref.o \
++    -Wl,--gc-sections -Lbuild-gt/bin -Wl,-rpath,"$PWD/build-gt/bin" \
++    -lllama -lggml -lggml-base -lggml-cpu -o build-gt/test-datum-gt-model
++if (( $# == 2 )); then
++    build-gt/test-datum-gt-model "$1" "$2" headers
++fi
++python3 -B tests/test_datum_gt_fixture.py "$d" build-gt

@@ -1,0 +1,28 @@
+{
+  "foobarbif/Qwen4-35B-A3B-16GB-GGUF": {
+    "files": {
+      "Qwen4-35B-A3B-16GB-Fit.gguf": {
+        "sha256": "471220cfb4b55fd825fba29bd18d64b4fc481553d1edb49b6fab24973841de19",
+        "size": 25364931360
+      },
+      "incoai-dflash2-Qwen4-35B-A3B-Q4_K_M.gguf": {
+        "sha256": "63ab0927ffc83b768888c481a9a30bef86b0f8fc4b9208e43cc41e1b11881dbd",
+        "size": 240357504
+      }
+    },
+    "sha": "1c2816e88b60dbf0df0986a3aec0038cf411c62b"
+  },
+  "unsloth/Qwen4-35B-A3B-GGUF": {
+    "files": {
+      "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf": {
+        "sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832",
+        "size": 20516282464
+      },
+      "engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file": {
+        "sha256": "0d6fdae2bf06db3dc0275cc307f147b2b4f74d0c1406f22713a6ee45ce4e31ec",
+        "size": 21760487616
+      }
+    },
+    "sha": "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
+  }
+}
