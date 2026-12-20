@@ -81,3 +81,20 @@ functions and normalization. The separate picture script uses synthetic
 rows, restores after each picture and checks 12 generated tokens with
 zero, three and seven drafts. It covers both `tiny_pic_logits` and
 `tiny_pic_gen`.
+
+## HTTP checks
+
+Run `VK_WEIGHT_MIB=32 VK_AUDIT=1 sh tools/vk/forward.sh --serve` for
+the small chat model. The script starts the scalar and mixed servers
+one at a time on loopback with one model each and exits after the checks.
+It compares seven answer digests across OpenAI chat, text completions
+and Ollama chat, including repeated prompts, a tool definition and a
+supplied tool result.
+
+Pass the release pair after `--serve` to request a tool call from GT1.
+The test checks the function name and arguments, supplies a fixed reply
+without invoking any tool and checks the follow-up and prefix reuse.
+Adding the pinned BF16 projector selects a repeated image request with
+`fixtures/vis.png` instead. These are functional tests of the mixed
+graph, with a 512-token context. They do not compare GT1 service output
+to a second implementation. Use the forward check for the logits pin.
