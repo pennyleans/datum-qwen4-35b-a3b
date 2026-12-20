@@ -329,6 +329,17 @@ check_feed() {
     "$1" feed --max 8 --keep "$3" --stash-mb "$4" "$2" "$tiny" < "$out/feed.ids" > "$out/feed.got" 2> /dev/null &&
     cmp -s "$out/feed.got" "$out/feed.want"
 }
+# The store: the same prompts with the stash off and conversations set aside on disk, in two processes (the
+# second finds the first's files), then with one file's state changed by a bit (refused by its digest, fed again).
+check_store() {
+    rm -rf "$out/store"
+    for run in 1 2 3; do
+        [ $run = 3 ] && python3 -c "import sys,glob; p=sorted(glob.glob(sys.argv[1]+'/*.dst'))[0]; b=bytearray(open(p,'rb').read()); b[-100]^=1; open(p,'wb').write(b)" "$out/store"
+        "$1" feed --max 8 --keep 8 --stash-mb 0 --store "$out/store" --store-mb 64 "$2" "$tiny" < "$out/feed.ids" > "$out/feed.got" 2> "$out/store-$run.log" &&
+            cmp -s "$out/feed.got" "$out/feed.want" || return 1
+    done
+    grep -q 'from the store' "$out/store-2.log" && grep -q 'do not match its digest' "$out/store-3.log"
+}
 if [ -n "$tiny_logits" ]; then
     awk '{for (i = 1; i <= NF; i++) a[n++] = $i} END {
         line(0, 40); line2(0, 40, 40, 20); line2(0, 25, 60, 31); line(0, 40); line(100, 51); line2(0, 40, 40, 31)
@@ -340,6 +351,9 @@ if [ -n "$tiny_logits" ]; then
     check_feed "$datum_cpu" 1 8 64 && check_feed "$datum_cpu" "$threads" 1 0 &&
         note PASS "datum: $(wc -l < "$out/feed.ids" | tr -d ' ') prompts on one context (checkpoints, rewinds, the stash), each answered as if alone ($be)" ||
         note FAIL "datum: prompts on one context differ from each alone ($be; $out/feed.got)"
+    check_store "$datum_cpu" "$threads" &&
+        note PASS "datum: the store, the same prompts from files set aside by an earlier process, a changed file refused by its digest ($be)" ||
+        note FAIL "datum: the store ($be; $out/store-*.log)"
     if python3 -c "import json" 2>/dev/null && python3 "$here/tools/make_tiny_chat.py" "$tiny" "$here/README.md" "$out/tiny_chat.gguf"; then
         if python3 "$here/tools/check_serve.py" "$datum_cpu" "$threads" "$out/tiny_chat.gguf" > "$out/serve-cpu.log" 2>&1; then
             note PASS "datum serve on the synthetic chat model ($be): $(grep -c '^PASS' "$out/serve-cpu.log") checks of the OpenAI and Ollama APIs"
@@ -438,6 +452,8 @@ elif [ "$card" = 1 ]; then
         build_datum
         check_feed "$bin" "$target" 8 64 && note PASS "datum on the card: prompts on one context (checkpoints, rewinds, the stash), each answered as if alone" ||
             note FAIL "datum on the card: prompts on one context differ from each alone ($out/feed.got)"
+        check_store "$bin" "$target" && note PASS "datum on the card: the store, files set aside by an earlier process, a changed file refused" ||
+            note FAIL "datum on the card: the store ($out/store-*.log)"
         if [ -f "$out/tiny_chat.gguf" ]; then
             python3 "$here/tools/check_serve.py" "$bin" "$target" "$out/tiny_chat.gguf" > "$out/serve-card.log" 2>&1 &&
                 note PASS "datum serve on the card: $(grep -c '^PASS' "$out/serve-card.log") checks of the OpenAI and Ollama APIs" ||

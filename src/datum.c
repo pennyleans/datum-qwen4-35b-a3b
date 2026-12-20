@@ -13,7 +13,7 @@
  *           and the stash what it set aside
  * FLAGS: --ctx N (positions), --keep N (checkpoints), --max N (answer ids), --effort xhigh|high|low|off,
  *   --think-max N (default 3000; 0: no limit), --temp T --top-k K --top-p P --seed S (L-7; temp 0 is greedy), --hide-think, --name NAME, --segments (ids),
- *   --host H --port P --receipts DIR --stash-mb N --api-key KEY --think-inline --cors-all (serve),
+ *   --host H --port P --receipts DIR --stash-mb N --store DIR --store-mb N --api-key KEY --think-inline --cors-all (serve),
  *   --mmproj FILE (the vision tower: pictures in chat requests) --image-max-tokens N (rows a picture may take, 8 .. 4096). */
 #define _POSIX_C_SOURCE 200809L
 #if defined(__APPLE__)
@@ -134,12 +134,24 @@ static int cmd_feed(df_run *r, const datum_cfg *cfg, int32_t stop1, int32_t stop
         bad = df_gen(r, ids, k, nm == 2 ? marks : marks + 1, nm, &o, &g);
         for (int i = 0; i < g.n && !bad; i++) printf(i ? " %d" : "%d", g.ids[i]);
         printf("\n"); fflush(stdout);
-        fprintf(stderr, "prompt %d: %d ids, %d fed, %d answer ids\n", q + 1, k, g.fed, g.n);
+        int n_st, restored; size_t st_b;
+        df_run_stash_stats(r, &n_st, &st_b, &restored);
+        fprintf(stderr, "prompt %d: %d ids, %d fed, %d answer ids%s\n", q + 1, k, g.fed, g.n,
+                restored == 2 ? " (from the store)" : restored ? " (from the stash)" : "");
         df_gen_free(&g);
     }
     free(ids); free(t);
     if (bad) fprintf(stderr, "refused: forward pass failed\n");
     return bad ? 3 : 0;
+}
+
+/* The store, named by the model's files and the vision tower's (its rows are in the stored states). */
+static int store_open(df_run *run, const datum_cfg *cfg) {
+    const char *p[9];
+    int n = 0;
+    for (; n < cfg->n_paths; n++) p[n] = cfg->paths[n];
+    if (cfg->mmproj) p[n++] = cfg->mmproj;
+    return df_run_store(run, cfg->store, (size_t)cfg->store_mb << 20, p, n);
 }
 
 /* ---- main ---- */
@@ -160,7 +172,7 @@ int main(int argc, char **argv) {
         "  FLAGS: --ctx N --keep N --max N --effort xhigh|high|low|off --think-max N (3000; 0 none)\n"
         "         --temp T --top-k K --top-p P --seed S\n"
         "         --hide-think (chat) --segments (ids) --name NAME --host H --port P --api-key KEY --receipts DIR\n"
-        "         --stash-mb N --think-inline --cors-all (serve) --mmproj FILE --image-max-tokens N\n";
+        "         --stash-mb N --store DIR --store-mb N --think-inline --cors-all (serve) --mmproj FILE --image-max-tokens N\n";
     if (argc < 2) { fputs(usage, stderr); return 2; }
     const char *cmd = argv[1];
     datum_cfg cfg;
@@ -175,6 +187,7 @@ int main(int argc, char **argv) {
 #else
     cfg.stash_mb = 2048;
 #endif
+    cfg.store_mb = 4096;        /* the store's bound on disk, when --store names one */
     int i = 2, r, segments = 0;
     long v;
     for (; i < argc && argv[i][0] == '-' && argv[i][1] == '-'; i++) {
@@ -195,6 +208,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(f, "--port")) { if (number(x, 1, 65535, &v)) { fprintf(stderr, "refused: --port %s\n", x); return 2; } cfg.port = (int)v; }
         else if (!strcmp(f, "--think-max")) { if (number(x, 0, 1 << 20, &v)) { fprintf(stderr, "refused: --think-max %s\n", x); return 2; } cfg.think_max = (int)v; }
         else if (!strcmp(f, "--stash-mb")) { if (number(x, 0, 1 << 22, &v)) { fprintf(stderr, "refused: --stash-mb %s\n", x); return 2; } cfg.stash_mb = (int)v; }
+        else if (!strcmp(f, "--store-mb")) { if (number(x, 0, 1 << 24, &v)) { fprintf(stderr, "refused: --store-mb %s\n", x); return 2; } cfg.store_mb = (int)v; }
+        else if (!strcmp(f, "--store")) cfg.store = x;
         else if (!strcmp(f, "--effort")) {
             if (strcmp(x, "xhigh") && strcmp(x, "high") && strcmp(x, "low") && strcmp(x, "off")) { fprintf(stderr, "refused: --effort is xhigh, high, low or off\n"); return 2; }
             cfg.effort = x;
@@ -272,6 +287,7 @@ int main(int argc, char **argv) {
     if (c && !strcmp(cmd, "feed")) { stop1 = df_chat_id(c, DF_IM_END); stop2 = df_chat_id(c, DF_EOT); }
     if (!strcmp(cmd, "feed") && cfg.max == 0) cfg.max = 256;
 
+    if (!strcmp(cmd, "serve") && cfg.store) datum_serve_signals();
     df_run *run = df_run_open(cfg.target, cfg.paths, cfg.n_paths, cfg.ctx, cfg.keep, err, sizeof err);
     if (!run) { fprintf(stderr, "refused: %s\n", err); df_chat_close(c); return 3; }
     if (cfg.vis) {
@@ -294,6 +310,10 @@ int main(int argc, char **argv) {
 #endif
     }
     if (!strcmp(cmd, "feed")) df_run_stash(run, (size_t)cfg.stash_mb << 20);
+    if ((!strcmp(cmd, "feed") || !strcmp(cmd, "serve")) && cfg.store &&
+        store_open(run, &cfg)) {
+        fprintf(stderr, "refused: --store %s cannot be used\n", cfg.store); df_run_close(run); df_chat_close(c); return 3;
+    }
     int rc;
     if (!strcmp(cmd, "feed")) rc = cmd_feed(run, &cfg, stop1, stop2);
     else if (!strcmp(cmd, "chat")) rc = datum_chat(run, c, &cfg);

@@ -20,6 +20,7 @@ typedef struct {
     const char *host; int port;         /* serve */
     const char *receipts;               /* serve: a directory for one receipt per answer, or NULL */
     int stash_mb;                       /* serve: host memory for conversations set aside (multi-chat cache) */
+    const char *store; int store_mb;    /* serve, feed: a directory for conversations set aside on disk, and its bound */
     int think_inline;                   /* serve: reasoning inside the content as <think>...</think> (else reasoning_content) */
     int cors_all;                       /* serve: any web page may call (else this machine's own pages only) */
     const char *api_key;                /* serve: a key every request must carry, or NULL */
@@ -37,6 +38,9 @@ const char *datum_finish(int finish);   /* the OpenAI finish reason: stop, lengt
 
 int datum_chat(df_run *r, df_chat *c, datum_cfg *cfg);
 int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg);
+/* serve with --store, before the model loads (before any other thread): SIGTERM, SIGINT and SIGHUP go to one
+   thread, which keeps the context's conversation in the store once the server runs, then ends the process. */
+void datum_serve_signals(void);
 /* The prompt of a request (an OpenAI chat or text completion body) as the server makes it: its ids on one
  * line, or with segments its segments, one JSON [special, text] a line. */
 /* An answer again from its receipt file (serve --receipts): the same prompt ids, sampler and JSON constraint,
