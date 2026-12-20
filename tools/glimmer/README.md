@@ -101,3 +101,39 @@ python compare_prefill.py panel/fixed.ids before/panel after/panel
 ## Prior work
 
 [QServe](https://arxiv.org/abs/2405.04532) discusses low-bit weights with integer activation products. [Marlin](https://github.com/IST-DASLab/marlin) demonstrates why placement and reuse matter for small batches. [Glimmer Turbo](https://github.com/NevermindNilas/glimmer-turbo) explores Glimmer-specific kernels and drafting. These are design references. Timings here must come from this implementation.
+
+## Save a shared prefix
+
+Build the separate `prefix` driver for a little-endian CUDA host. It consumes one full line of token IDs per request, just like the ordinary driver. For restoration, send the same prefix IDs followed by any new IDs. The driver verifies the old tokens and runs the model only on the new ones. Each line starts from the saved state. Load and transfer time still count toward the user experience.
+
+```sh
+ARCH=86 ./build.sh prefix
+ARCH=86 ./build.sh prefix_test
+build/prefix_test
+python test_verify_resume.py
+mkdir -m 700 example-prefix
+head -1 panel/fixed.ids >example-prefix/request.ids
+build/prefix save example-prefix --model "$MODEL" --ctx 4096 --batch 128 --tokens 256 --force \
+    <example-prefix/request.ids >example-prefix/save.ids 2>example-prefix/save.log
+build/prefix restore example-prefix/*.gkv --model "$MODEL" --ctx 4096 --batch 64 --tokens 256 --force \
+    <example-prefix/request.ids >example-prefix/replay.ids 2>example-prefix/replay.log
+python verify_resume.py example-prefix/request.ids example-prefix/save \
+    example-prefix/request.ids example-prefix/replay
+```
+
+The `.gkv` filename is the SHA-256 of the complete file. Preserve that name and compare it against a trusted digest before copying or restoring. The hash detects damage. It does not establish who created the state. Keep snapshots, prompts and logs private. The state is unencrypted and contains model activations.
+
+The first line identifies the edition, attention layout and byte order. The next three lines pin the source shards. A little-endian 32-bit prefix length and the 64 ASCII hex characters of its ID digest follow. Each layer contributes its live cache in chronological order, using up to 2,048 local positions or all global positions. The last 202,048 binary32 values are the logits at the prefix boundary. Restore checks the bounds, content address, edition, shard identities and token prefix, then rebuilds the local ring for the new batch size.
+
+The verification log records the post-cap top-two gap at each step, in logits. Step numbers start at zero. A tie keeps the lower token ID. A small gap points to a decision worth checking and says nothing about whether the answer is correct. The reported minimum in a forced run includes the timing tail. The replay checker also reports the minimum through the first stop. This diagnostic driver has its own timing, including host-side ranking. Use the normal executable for throughput.
+
+## Can we recover after rejecting a proposed token?
+
+After saving the four fixed probes one at a time in the same directory, use their 4K and 128K snapshot paths with the corresponding 256-ID answers. The verifier deliberately substitutes a different ID at the first, middle and last position of successive draft blocks. It compares every accepted or corrected position with the single-step control, including all 202,048 logits. It advances only through the accepted prefix and the corrected token. Subsequent steps overwrite rejected slots. The local ring has enough extra room for one full speculative block.
+
+```sh
+ARCH=86 ./build.sh reject_test
+build/reject_test "$MODEL" panel/fixed.ids panel/panel.ids "$SNAP4K" "$SNAP128K"
+```
+
+This test uses synthetic proposals and a greedy target. It measures neither a draft model's acceptance rate nor speculative decoding throughput.
