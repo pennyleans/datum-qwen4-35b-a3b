@@ -52,3 +52,64 @@ class ColumnTests(unittest.TestCase):
             self.assertRaises(ValueError,trial_order,log.replace(old,new),1)
         self.assertRaises(ValueError,trial_order,log,2)
         self.assertEqual(len(list(sequence(0))),14)
+
+
+class UnfoldTests(unittest.TestCase):
+    def test_replay(self):
+        from unfold import micro
+        d=LIVE/'columns'
+        self.assertEqual(micro(d)['down']['early']['registers'],48)
+        rows=(d/'graph.csv').read_text().splitlines()
+        with tempfile.TemporaryDirectory() as tmp:
+            dest=Path(tmp)
+            (dest/'graph.sha').write_bytes((d/'graph.sha').read_bytes())
+            for bad in (rows[1:],rows[:1]+[rows[2],rows[1]]+rows[3:],
+                        rows[:1]+['0,0,0,nan,4096,40']+rows[2:]):
+                (dest/'graph.csv').write_text('\n'.join(bad))
+                self.assertRaises(ValueError,micro,dest)
+
+    def test_order(self):
+        from unfold import verify_order
+        text='''2026-12-20T11:10:00Z audit audit newptx 16384 128 sanity.ids
+2026-12-20T11:11:00Z baseA base ptx8 4096 64 generation.ids
+2026-12-20T11:12:00Z tierA tier ptx 4096 64 generation.ids
+match baseA tierA
+2026-12-20T11:13:00Z nibA tier newptx 4096 64 generation.ids
+match baseA nibA
+2026-12-20T11:14:00Z nibB tier newptx 4096 64 generation.ids
+match baseA nibB
+2026-12-20T11:15:00Z tierB tier ptx 4096 64 generation.ids
+match baseA tierB
+2026-12-20T11:16:00Z baseB base ptx8 4096 64 generation.ids
+match baseA baseB
+panel finished 0'''
+        verify_order(text)
+        for old,new in [('newptx','ptx'),('tierA','tierB'),('match baseA nibB',''),('finished 0','finished 1')]:
+            self.assertRaises(ValueError,verify_order,text.replace(old,new))
+
+
+class DriftTests(unittest.TestCase):
+    def test_id_or_logit_drift_alone_fails(self):
+        from narrow import differences
+        row=dict(n=8,budget=4,loss_sum=0.0,hits=0,ids=[5,8,11],last='b',prompt='p')
+        self.assertEqual(differences([row],[row]),{})
+        drift=differences([dict(row,last='c')],[row])
+        self.assertTrue(drift)
+        self.assertEqual(drift['changed_ids'],0)
+        self.assertIsNone(drift['first_changed'])
+        for ids in ([5,9,11],[5]):
+            drift=differences([dict(row,ids=ids)],[row])
+            self.assertEqual(drift['first_changed'],1)
+            self.assertEqual(drift['changed_ids'],1 if len(ids)==3 else 2)
+        self.assertRaises(ValueError,differences,[dict(row,prompt='x')],[row])
+
+
+class TraceTests(unittest.TestCase):
+    def test_boundaries(self):
+        from pass_state import stamps,compare
+        lines=['pass 255 256 '+'1'*64,'pass 256 1 '+'2'*64]
+        first=stamps(lines,257)
+        second=stamps([lines[0],'pass 256 1 '+'0'*64],257)
+        self.assertEqual(compare(first,second)['first_end'],256)
+        for bad in (lines[::-1],lines[:1],lines*2,lines+['pass 9 0 '],[]):
+            self.assertRaises(ValueError,stamps,bad,257)

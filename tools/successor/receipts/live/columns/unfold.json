@@ -1,0 +1,36 @@
+{
+  "gate": {
+    "parent": {
+      "registers": 40,
+      "median_us": 15.001999999999999,
+      "paired_ratio": 1.0
+    },
+    "late": {
+      "registers": 40,
+      "median_us": 15.136,
+      "paired_ratio": 1.0087822637564758
+    },
+    "early": {
+      "registers": 40,
+      "median_us": 14.585065,
+      "paired_ratio": 0.973018148576211
+    }
+  },
+  "down": {
+    "parent": {
+      "registers": 55,
+      "median_us": 9.875375,
+      "paired_ratio": 1.0
+    },
+    "late": {
+      "registers": 48,
+      "median_us": 9.85175,
+      "paired_ratio": 0.9971636952998378
+    },
+    "early": {
+      "registers": 48,
+      "median_us": 9.828,
+      "paired_ratio": 0.9949369746520647
+    }
+  }
+}

@@ -46,6 +46,21 @@ def trial_order(log,index):
         raise ValueError('changed trial order, clock or exit code')
 
 
+def differences(observed,expected):
+    if len(observed)!=1 or len(expected)!=1:
+        raise ValueError('one prompt per capacity or edit check')
+    a,b=observed[0],expected[0]
+    # Keep the strict comparison for the prompt, budget, loss and hit count.
+    check_pairs([dict(a,last=b['last'],ids=b['ids'])],expected)
+    if a['last']==b['last'] and a['ids']==b['ids']:
+        return {}
+    changed=[i for i in range(max(len(a['ids']),len(b['ids'])))
+             if a['ids'][i:i+1]!=b['ids'][i:i+1]]
+    return dict(prompt_end=a['last'],reference_end=b['last'],
+                choices=len(a['ids']),reference_choices=len(b['ids']),
+                changed_ids=len(changed),first_changed=changed[0] if changed else None)
+
+
 def inspect(work,model,device,bank=LIVE):
     folder=bank/(device+'-narrow')
     index=MACHINES.index(device)
@@ -57,14 +72,23 @@ def inspect(work,model,device,bank=LIVE):
     expected=[s.split()[1]+': OK' for s in (d/'pins.sha').read_text().splitlines()]
     if (d/'manifest.log').read_text().splitlines()!=expected:
         raise ValueError('missing pre-run hash checks')
-    result=assess(work,d)
+    failures={}
+    def record(key):
+        def compare(a,b):
+            diff=differences(a,b)
+            if diff:
+                failures[key]=diff
+        return compare
+    result=assess(work,d,compare_128=record('3090-128K'))
     if result['paired_batch']!=(64 if index else 128):
         raise ValueError('different paired batch')
     ref=source(bank/'4060','4060','serial')
     for key,window in [('base0',65536),('big96',98304),('big128',131072)]:
         task=capacity(work/'dev-2',window)[1]
-        check_pairs(*(read_rows((p/(key+'.jsonl')).read_bytes(),[task]) for p in (d,ref)))
-    result['edit']=read_edit(work,d,work/'tok',model)
+        record(key)(*(read_rows((p/(key+'.jsonl')).read_bytes(),[task]) for p in (d,ref)))
+    result['edit']=read_edit(work,d,work/'tok',model,compare=record('edit'))
+    result['mismatches']=failures
+    result['checks']['exact']=not failures
     result['checks']['edit']=result['edit']['correct']
     return result
 

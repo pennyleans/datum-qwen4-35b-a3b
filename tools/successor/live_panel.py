@@ -117,7 +117,7 @@ def tokenizer(tok,model):
             [tok.resolve(),model,'pieces','1']).decode().splitlines()]
 
 
-def read_edit(root,d,tok,model,pieces=None):
+def read_edit(root,d,tok,model,pieces=None,*,compare=check_pairs):
     """Only grade the one rotation assigned to this physical card."""
     if sha(root/'dev-2/keys.json')!=PINS['dev-2/keys.json']:
         raise ValueError('changed grading file')
@@ -135,7 +135,7 @@ def read_edit(root,d,tok,model,pieces=None):
         raise ValueError('wrong task')
     baseline=read_rows((EXPECTED/'dev.jsonl').read_bytes(),tasks)[idx]
     rows=read_rows((d/(edit+'.jsonl')).read_bytes(),[t])
-    check_pairs(rows,[baseline])
+    compare(rows,[baseline])
     if pieces is None:
         pieces=tokenizer(tok,model)
     r=rows[0]
@@ -169,7 +169,7 @@ def follow(root,d,parent,tok,model):
     return result
 
 
-def assess(root,d):
+def assess(root,d,*,compare_128=check_pairs):
     verify_files(d)
     pins={name:h for h,name in (s.split() for s in (d/'pins.sha').read_text().splitlines())}
     if any(pins[k]!=digest(v) for k,v in questions(root).items()):
@@ -202,7 +202,7 @@ def assess(root,d):
         rows=read_rows((d/(key+'.jsonl')).read_bytes(),[task])
         if w==131072:
             prev=json.loads((HERE/'receipts/3090/results/extra.jsonl').read_bytes().splitlines()[-1],object_pairs_hook=unique)
-            check_pairs(rows,[prev])
+            compare_128(rows,[prev])
         return dict(**full_window(rows[0],task,w//1024),last=rows[0]['last'],
                     **meters(d,key,not key.startswith('base'),batch,rows))
     full={str(w):run('big'+str(w//1024),w,256) for w in WINDOWS[1:]}

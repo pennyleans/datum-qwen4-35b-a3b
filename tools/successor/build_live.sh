@@ -36,6 +36,12 @@ case "${DF_TIER_COLS:-0}" in
     *) echo "expected 8, 16 or 32 columns" >&2; exit 2 ;;
 esac
 if [ "${DF_TIER_SPLIT:-0}" = 1 ]; then opts="$opts -DDF_TIER_SPLIT"; fi
+if [ "${DF_TIER_NIBBLE:-0}" = 1 ]; then
+    case "${DF_TIER_DIRECT:-0}" in
+        0) echo "paired trit planes require direct projections" >&2; exit 2 ;;
+    esac
+    opts="$opts -DDF_TIER_NIBBLE"
+fi
 "$cc" $opts -std=c17 -O3 -ffp-contract=off -Wall -Wextra -Isrc -I"$out" -DDF_EXPERT_TIER -DDF_CUDA -fopenmp \
     tools/successor/probe.c src/df_model.c src/df_gguf.c src/df_math.c src/df_trig.c src/df_common.c \
     src/df_ref.c src/sha256.c src/df_card.c -ldl -lm -o "$out/tier"

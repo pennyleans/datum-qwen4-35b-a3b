@@ -543,3 +543,28 @@ python3 "$t/columns.py" "$work/act/fetch/act1" | cmp - "$t/receipts/live/columns
 ```
 
 The last command replays the pinned activation trace and the archived timing rows. To reproduce the physical panel use the s8 build, the unchanged GT1 reference and the inputs from live_panel.py prepare with --extra. Run physical.sh on a single 16 GB device. Pass 128 0 on the 4060 Ti, 64 1 on the 5060 Ti or 64 2 on the 5070 Ti. Log the outer process exit as `finished N`. Archive run.log and results under receipts/live/DEVICE-narrow, then run `python3 tools/successor/narrow.py "$work" "$model" DEVICE`. The grader verifies the event order, per-file pins, device, graph execution, 64K to 128K reference outputs and each assigned edit. It exits 1 after printing the report if any bar misses.
+
+### Can we combine the two weight planes sooner?
+
+GT2 stores each weight as a low trit and a high trit. Both are encoded from 0 through 2. Each byte holds five trits. The step kernel can expand a byte to five four-bit fields, multiply the high fields by three and add the low fields. The largest result is eight. No carry can cross a field boundary. We do this before aligning the 32 weights read by each lane. Each plane is 52 bytes. The last lane still reads only its last two aligned words. The dot product, offset correction and floating-point reduction stay in the same order.
+
+We first tried joining the planes after alignment. The first two [single-launch series](receipts/live/columns/nibble.csv) had large clock and dispatch effects. Keep [both](receipts/live/columns/paired.csv) out of the speed comparison. In a [warmed CUDA graph](receipts/live/columns/unfold.json), the median paired change in time was +0.88% for the gate with the late join and −2.70% with the early join. The down projection changed −0.28% and −0.51%. These are synthetic GT2 timings on a shared 3090 Ti. GT1 also contains single-plane weights. A full model run has to pay all the other costs.
+
+Use the same s8 build and add `DF_TIER_NIBBLE=1` to build the early join. To rebuild the late join apply [late.diff](receipts/live/columns/late.diff) to a separate copy of src/df_fwd.cu and use the same flags. The three files consumed by the test are the ordinary step modules, in the order plain, late and early. The sm_80 prefill module is unchanged. We check every output bit and guards for four disjoint sets of eight experts before measuring. Each of 18 measured rounds replays four graphs of 64 launches per module after 18 warmup rounds.
+
+```sh
+t=tools/successor
+g++ -Wall -Wextra -std=c++17 -O3 -Isrc -I/usr/local/cuda/include \
+    -DDF_TIER_PIPE -DDF_TIER_RESOLVE -DDF_TIER_STEP "$t/test_unfold.cpp" \
+    -L/usr/lib/wsl/lib -lcuda -o "$dest/test_unfold"
+"$dest/test_unfold" "$dest"/{s8,late,early}/ptx/df_fwd.ptx
+python3 "$t/unfold.py" "$work" micro | cmp - "$t/receipts/live/columns/unfold.json"
+```
+
+[unfold.sh](unfold.sh) follows a physical trial on the same card. Stage [these files](receipts/live/unfold.manifest) in a new subdirectory, with both model files linked from the parent. Use the shared runner functions and generation inputs from the combo comparison. Only newptx/df_fwd.ptx changes from the adaptive build. Run the audit with full vocabulary traces before timing. The three programs each run twice, in opposite orders. Discard the first request in each process. All four requests per process still count for exact replay. Use `python3 tools/successor/unfold.py WORK DEVICE` to verify the archived results.
+
+### How do we investigate a mismatch?
+
+Keep the original result, including every changed token. The narrow grader reports changes to the prompt-end digest independently of changes in generated IDs. A correct edit alone cannot satisfy the exactness requirement. A new process on the same card runs the identical 128K capacity request using physical.sh. In a separate experiment [trace_pass.sh](trace_pass.sh) makes an instrumented copy of the host code in a build directory. It reads the final slot's residual streams after each pass has completed. The emitted position is zero-based. This only samples one position per batch and does not locate the first differing internal operation. Do not use this executable for timing.
+
+Run `bash tools/successor/trace_pass.sh OUTPUT S8_BUILD` from the repository root. [repeat.sh](repeat.sh) runs the [pinned](receipts/live/pass.manifest) fixed-width module once, then the adaptive module twice. Put the files in a fresh directory under the original run, with the model pair linked from its parent. Use `python3 tools/successor/pass_state.py WORK DEVICE` to verify the pass boundaries and count changed states. Use `reread` in place of DEVICE to check the independent uninstrumented 4060 Ti replay.

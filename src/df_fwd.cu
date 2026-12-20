@@ -411,10 +411,53 @@ DEV void digits16(u32 h, u32 *w) {
     const u32 a = prmt(d0, d1, 0x5140u), b = prmt(d0, d1, 0x7362u), c = prmt(d2, d3, 0x5140u), d = prmt(d2, d3, 0x7362u);
     w[0] = prmt(a, c, 0x5410u); w[1] = prmt(a, c, 0x7632u); w[2] = prmt(b, d, 0x5410u); w[3] = prmt(b, d, 0x7632u);
 }
+#if defined(DF_TIER_NIBBLE) && !defined(DF_SM80) && !defined(DF_EMU)
+/* Each canonical PT5 byte expands to five nibbles. Merge a pair of
+   planes while the digits are still packed. No digit exceeds 2+3*2. */
+#define GT_N5(x) (((x)&3) | (((x)&12)<<2) | (((x)&48)<<4) | (((x)&192)<<6) | (((x)&768)<<8))
+#define GT_N4(b) GT_N5(GT_FB(b)),GT_N5(GT_FB((b)+1)),GT_N5(GT_FB((b)+2)),GT_N5(GT_FB((b)+3))
+#define GT_N16(b) GT_N4(b),GT_N4((b)+4),GT_N4((b)+8),GT_N4((b)+12)
+#define GT_N64(b) GT_N16(b),GT_N16((b)+16),GT_N16((b)+32),GT_N16((b)+48)
+static __attribute__((device)) const u32 gt_n5[256] __attribute__((aligned(16))) = {GT_N64(0),GT_N64(64),GT_N64(128),GT_N64(192)};
+DEV void gt_tab_fill4(void) {
+    const int n = (int)__nvvm_read_ptx_sreg_ntid_x();
+    for (int i = (int)__nvvm_read_ptx_sreg_tid_x(); i < 64; i += n) ((v4u *)gt_tab())[i] = ld16((const u8 *)gt_n5 + 16 * i);
+    __nvvm_barrier_sync(0);
+}
+DEV void gt_plane_bytes(const u8 *q, int p, u32 *b) {
+    const int s = p & 3;
+    const u32 *w = (const u32 *)(q + p - s);
+    const u32 w0 = w[0], w1 = w[1], w2 = s ? w[2] : 0;
+    b[0] = bytes_at(w0, w1, s); b[1] = bytes_at(w1, w2, s);
+}
+DEV void gt_pair32(const u8 *blk, int j, u32 *A, u32 *B) {
+    const u32 *tab = gt_tab();
+    const int p = 32 * j / 5, o = 32 * j - 5 * p;
+    u32 lo[2], hi[2], f[8];
+    gt_plane_bytes(blk + 12, p, lo); gt_plane_bytes(blk + 64, p, hi);
+    UNROLL_ALL for (int k = 0; k < 8; ++k) {
+        const int s = (k & 3) * 8;
+        f[k] = tab[lo[k/4] >> s & 255] + 3 * tab[hi[k/4] >> s & 255];
+    }
+    const u32 words[5] = {f[0] | f[1] << 20, f[1] >> 12 | f[2] << 8 | f[3] << 28,
+                          f[3] >> 4 | f[4] << 16, f[4] >> 16 | f[5] << 4 | f[6] << 24,
+                          f[6] >> 8 | f[7] << 12};
+    UNROLL_ALL for (int i = 0; i < 4; ++i) {
+        const u32 w = (u32)(((u64)words[i+1] << 32 | words[i]) >> (4 * o));
+        const u32 a = w & 0x0f0f0f0fu, b = (w >> 4) & 0x0f0f0f0fu;
+        u32 *out = i < 2 ? A : B;
+        out[2 * (i&1)] = prmt(a, b, 0x5140u);
+        out[2 * (i&1) + 1] = prmt(a, b, 0x7362u);
+    }
+}
+#endif
 /* The words of run j of a GT1_XS or GT2_XS block as digits: t + 1 (GT1_XS, 0..2) or 3 t_hi + t_lo + 4
    (GT2_XS, 0..8), the weights plus 1 or 4; run_term takes 1 or 4 times the run's sum of codes (L-5) off
    the integer. */
 DEV void gt_digits(int type, const u8 *blk, int j, u32 *A, u32 *B, int tab) {
+#if defined(DF_TIER_NIBBLE) && !defined(DF_SM80) && !defined(DF_EMU)
+    if (type == 1002 && tab == 2) { gt_pair32(blk, j, A, B); return; }
+#endif
     const u64 lo = tab ? gt_run_t(blk + 12, j) : gt_run(blk + 12, j);
     digits16((u32)lo, A); digits16((u32)(lo >> 32), B);
     if (type == 1002) {
@@ -1682,14 +1725,22 @@ KERNEL k_ffn_out_gt8_b(const df_dev *g, const df_job *b, SLOT_ARGS) { gt_tab_fil
 /* Eight experts, 512 output rows apiece. Each lane folds its two 32-value
    runs in the original order. The packed GT layout is checked at load. */
 #ifdef DF_TIER_DIRECT
+#if defined(DF_TIER_NIBBLE) && !defined(DF_EMU)
+enum { TIER_TAB = 2 };
+#else
+enum { TIER_TAB = 1 };
+#endif
 template<int Type>
 DEV void tier_gate_direct(const df_tier *m,const u8 *w,const u8 *w2,const u8 *q,float *y) {
+#if defined(DF_TIER_NIBBLE) && !defined(DF_EMU)
+    if (Type == 1002) gt_tab_fill4(); else
+#endif
     gt_tab_fill();
     int s=tid()&31,r=tid()>>5,a=r>>9,i=r&511;
     const u64 rb=8*(Type==1002?116:64);
     u64 offset=((u64)m->request[DF_GATE_IDS+a]*512+i)*rb;
-    float gate=lane_runs(Type,w+offset,0,0,q,2048,s,1);
-    float up=lane_runs(Type,w2+offset,0,0,q,2048,s,1);
+    float gate=lane_runs(Type,w+offset,0,0,q,2048,s,TIER_TAB);
+    float up=lane_runs(Type,w2+offset,0,0,q,2048,s,TIER_TAB);
     float v=silu1(wsum(gate,s))*wsum(up,s);
     if (!s) y[r]=v;
 }
@@ -1721,7 +1772,11 @@ KERNEL k_tier_mix_picked(const df_dev *g,const df_job *jobs,const df_tier *m) {
 #else
 KERNEL k_tier_mix(const df_dev *g,const df_job *jobs) {
 #endif
+#if defined(DF_TIER_NIBBLE) && defined(DF_TIER_DIRECT) && !defined(DF_EMU)
+    gt_tab_fill4();
+#else
     gt_tab_fill();
+#endif
     int s=tid()&31,i=tid()>>5;
     if (i>=2048) return;
     const float *pw=CF(g->pw);
@@ -1744,7 +1799,7 @@ KERNEL k_tier_mix(const df_dev *g,const df_job *jobs) {
 #endif
 #ifdef DF_TIER_DIRECT
         run_t reg;
-        run_load(1002,down+row*232,0,0,s&15,s&7,&reg,1);
+        run_load(1002,down+row*232,0,0,s&15,s&7,&reg,TIER_TAB);
         v[q]=run_term(1002,&reg,q0+768*a,512,s&15,0.0f);
 #else
         v[q]=lane_one_t(1002,jobs+a,row,s&15,1);
