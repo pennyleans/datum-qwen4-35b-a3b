@@ -13,7 +13,7 @@
  *           and the stash what it set aside
  * FLAGS: --ctx N (positions), --keep N (checkpoints), --max N (answer ids), --effort xhigh|high|low|off,
  *   --think-max N (default 3000; 0: no limit), --temp T --top-k K --top-p P --seed S (L-7; temp 0 is greedy), --hide-think, --name NAME, --segments (ids),
- *   --host H --port P --receipts DIR --stash-mb N --store DIR --store-mb N --api-key KEY --think-inline --cors-all (serve),
+ *   --host H --port P --receipts DIR --stash-mb N --store DIR --store-mb N --keep-alive S --api-key KEY --think-inline --cors-all (serve),
  *   --mmproj FILE (the vision tower: pictures in chat requests) --image-max-tokens N (rows a picture may take, 8 .. 4096). */
 #define _POSIX_C_SOURCE 200809L
 #if defined(__APPLE__)
@@ -172,12 +172,14 @@ int main(int argc, char **argv) {
         "  FLAGS: --ctx N --keep N --max N --effort xhigh|high|low|off --think-max N (3000; 0 none)\n"
         "         --temp T --top-k K --top-p P --seed S\n"
         "         --hide-think (chat) --segments (ids) --name NAME --host H --port P --api-key KEY --receipts DIR\n"
-        "         --stash-mb N --store DIR --store-mb N --think-inline --cors-all (serve) --mmproj FILE --image-max-tokens N\n";
+        "         --stash-mb N --store DIR --store-mb N --keep-alive S (300; 0 never) --think-inline --cors-all (serve) --mmproj FILE --image-max-tokens N\n";
     if (argc < 2) { fputs(usage, stderr); return 2; }
     const char *cmd = argv[1];
     datum_cfg cfg;
     memset(&cfg, 0, sizeof cfg);
     df_sampler s0 = DF_SAMPLER_INIT;
+    cfg.keep_alive = 300;       /* serve: the model leaves memory after 5 idle minutes, as Ollama's does */
+    cfg.worker = -1; cfg.argv = argv;
     cfg.s = s0; cfg.ctx = 16384; cfg.keep = 8; cfg.effort = "high"; cfg.think = 1;
     cfg.think_max = 3000;       /* reasoning ids before </think> is forced (chat, serve); 0: no limit */
     cfg.host = "127.0.0.1"; cfg.port = 11434;
@@ -207,6 +209,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(f, "--max")) { if (number(x, 0, 1 << 20, &v)) { fprintf(stderr, "refused: --max %s\n", x); return 2; } cfg.max = (int)v; }
         else if (!strcmp(f, "--port")) { if (number(x, 1, 65535, &v)) { fprintf(stderr, "refused: --port %s\n", x); return 2; } cfg.port = (int)v; }
         else if (!strcmp(f, "--think-max")) { if (number(x, 0, 1 << 20, &v)) { fprintf(stderr, "refused: --think-max %s\n", x); return 2; } cfg.think_max = (int)v; }
+        else if (!strcmp(f, "--keep-alive")) { if (number(x, 0, 1 << 30, &v)) { fprintf(stderr, "refused: --keep-alive %s\n", x); return 2; } cfg.keep_alive = (int)v; }
+        else if (!strcmp(f, "--worker")) { if (number(x, 0, 1 << 20, &v)) { fprintf(stderr, "refused: --worker %s\n", x); return 2; } cfg.worker = (int)v; }   /* serve starts it */
         else if (!strcmp(f, "--stash-mb")) { if (number(x, 0, 1 << 22, &v)) { fprintf(stderr, "refused: --stash-mb %s\n", x); return 2; } cfg.stash_mb = (int)v; }
         else if (!strcmp(f, "--store-mb")) { if (number(x, 0, 1 << 24, &v)) { fprintf(stderr, "refused: --store-mb %s\n", x); return 2; } cfg.store_mb = (int)v; }
         else if (!strcmp(f, "--store")) cfg.store = x;
@@ -287,6 +291,12 @@ int main(int argc, char **argv) {
     if (c && !strcmp(cmd, "feed")) { stop1 = df_chat_id(c, DF_IM_END); stop2 = df_chat_id(c, DF_EOT); }
     if (!strcmp(cmd, "feed") && cfg.max == 0) cfg.max = 256;
 
+    if (!strcmp(cmd, "serve") && cfg.keep_alive > 0 && cfg.worker < 0) {      /* the front: it never holds the model */
+        int rc = datum_serve(NULL, c, &cfg);
+        df_chat_close(c);
+        if (cfg.vis) df_vis_close(&vis);
+        return rc;
+    }
     if (!strcmp(cmd, "serve") && cfg.store) datum_serve_signals();
     df_run *run = df_run_open(cfg.target, cfg.paths, cfg.n_paths, cfg.ctx, cfg.keep, err, sizeof err);
     if (!run) { fprintf(stderr, "refused: %s\n", err); df_chat_close(c); return 3; }

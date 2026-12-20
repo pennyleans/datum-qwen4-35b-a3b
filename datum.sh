@@ -18,6 +18,9 @@
 #   --receipts DIR serve: one receipt file per answer
 #   --think-inline serve: reasoning inside the text as <think>...</think> for clients without reasoning_content
 #   --cors-all     serve: let any web page call the server (default: this machine's own pages)
+#   --keep-alive S serve: seconds with no request before the model leaves memory (default 300; 0: never).
+#                  A worker process holds the model and exits, so card and host memory go back; the next
+#                  request starts a new one and waits for the load. Each connection carries one request.
 #   --stash-mb N   serve: host memory for conversations set aside, for switching between them
 #                  (default 2048; 512 on a Mac, whose GPU shares that memory)
 #   --store DIR    serve: conversation starts kept on disk across restarts, each checked by its digest on the way back
