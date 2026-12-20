@@ -2017,6 +2017,7 @@ DEF_K_FFN_OUT2(k_ffn_out2_qk8, 12, 8)
 typedef device const float *kvp;
 #define KVK(l) CF((l)->kc)
 #define KVV(l) CF((l)->vc)
+#define KVI(l) CF((l)->ir)
 #define KV4(p) (*reinterpret_cast<device const float4 *>(p))
 #else
 static inline float kv_pow(int e) { return bits_f32(e == -128 ? 0x7FC00000u : (u32)(127 + e) << 23); }
@@ -2035,6 +2036,7 @@ struct kvp {
 static inline kvp kv_at(dptr c, dptr ex) { kvp r = {reinterpret_cast<device const u8 *>(c), reinterpret_cast<device const i8 *>(ex), 0}; return r; }
 #define KVK(l) kv_at((l)->kc, (l)->ks)
 #define KVV(l) kv_at((l)->vc, (l)->vs)
+#define KVI(l) kv_at((l)->ir, (l)->is)
 static inline float4 kv_w4(kvp p) {
     const float d = kv_pow(p.ex[p.e >> 5]);
 #if DF_KV == 16
@@ -2107,6 +2109,10 @@ static inline void qsa_norm_body(int t, device const df_dev *g, device const df_
         const u64 e0 = (u64)p * (u64)(nkv * hd) + w * hd;
         norm_rope(kx, CF(l->k_norm), kx, hd, g->eps, cs, s);
         for (int k = 0; k < hd; k += 32) { kv_put(l->kc, l->ks, e0 + k, kx[k + s], s); kv_put(l->vc, l->vs, e0 + k, vx[k + s], s); }
+        if (w == 0) {   /* the indexer's raw key (the slot's kv after V) */
+            device const float *ix = CF(g->kv) + 2 * nkv * hd;
+            for (int k = 0; k < id; k += 32) kv_put(l->ir, l->is, (u64)p * (u64)id + k, ix[k + s], s);
+        }
 #else
         norm_rope(CF(g->kv) + w * hd, CF(l->k_norm), MF(l->kc) + (u64)p * (u64)(nkv * hd) + w * hd, hd, g->eps, cs, s);
 #endif
@@ -2167,7 +2173,7 @@ kernel void k_qsa_norm_b(constant u64 &g0_p [[buffer(0)]], constant u64 &l_p [[b
     qsa_norm_body(t, g, l);
 }
 
-static inline float pool1(device const float *r0, int d, int id, int kp, float ik) {
+static inline float pool1(kvp r0, int d, int id, int kp, float ik) {
     float acc = r0[d];
     for (int i = 1; i < kp; i++) acc = acc + r0[(u64)i * id + d];
     return acc * ik;
@@ -2176,7 +2182,8 @@ static inline float pool1(device const float *r0, int d, int id, int kp, float i
 static inline void qsa_pool_body(int t, device const df_dev *g, device const df_dlayer *l) {
     int s = t & 31, id = g->idx_dim, kp = g->kpool, p = DF_STEP(g)[DF_ST_POS];
     if (t >= 32 || (p + 1) % kp) return;
-    device const float *r0 = CF(l->ir) + (u64)(p - kp + 1) * id, *nw = CF(l->idx_k_norm), *cs = CF(g->in) + g->E + 64;
+    const kvp r0 = KVI(l) + (u64)(p - kp + 1) * id;
+    device const float *nw = CF(l->idx_k_norm), *cs = CF(g->in) + g->E + 64;
     device float *y = MF(l->ip) + (u64)(p / kp) * id;
     float acc = 0.0f;
     for (int d = s; d < id; d += 32) { float v = pool1(r0, d, id, kp, g->ik); acc = FMA(v, v, acc); }

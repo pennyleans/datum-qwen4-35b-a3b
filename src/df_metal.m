@@ -652,7 +652,7 @@ typedef struct {
     int rot_in, rot_mid; /* edition 3, L-5b: the routed experts read H_64 cur (xr) and H_64 h (in place) */
     int spill; /* 1 when routed experts spill into the permanently-wired staging buffer on 24 GB Macs */
     uint8_t *spill_tg, *spill_tu, *spill_dn; /* anonymous RAM cache so XNU never evicts spillover experts to external SSD */
-    cu_ptr pc[6];               /* attention layers, for the stash: kc, vc, ir (a row a position), ip (a row a pool), ks, vs (--kv: a row a position; else 0) */
+    cu_ptr pc[7];               /* attention layers, for the stash: kc, vc, ir (a row a position), ip (a row a pool), ks, vs, is (--kv: a row a position; else 0) */
     cu_ptr L, hc_norm[2];
 } clayer;
 
@@ -722,7 +722,7 @@ struct df_card {
        snapshot of it is one block and goes back in one copy. */
     cu_ptr rec, rec_n;          /* the region; its bytes */
     cu_ptr ck; size_t ck_stride; int *ck_pos, n_ck;    /* checkpoints (df_card_keep): the region and each one's position (-1: none) */
-    size_t pc_row[6];           /* bytes of a row of kc, vc, ir, ip, ks and vs (clayer pc) */
+    size_t pc_row[7];           /* bytes of a row of kc, vc, ir, ip, ks, vs and is (clayer pc) */
     /* MTP (GRAPH.md "MTP block"; m->mtp): the block is layer n_layer of L */
     int mtp_on, snap_on;        /* the block's caches follow the trunk; the running pass writes snapshots */
     cu_ptr sd;                  /* snapshot b of live address x is at x + sd + b rec_n (df_card_mtp; 0: none) */
@@ -993,7 +993,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         df_dev *g = &c->g;
 #define SLOT_BUFS(X) \
     X(res, (size_t)hcd + (size_t)E + 128 + DF_ST_N) X(xn, hcd) X(lo, lr) X(inj, hc) X(cur, E) X(a, na) X(b, vd > E ? vd : E) X(c, cd) \
-    X(g, (size_t)U * F + Fs) X(pick, U) X(pw, U) X(sg, 1) X(qf, (size_t)2 * hd * nh) X(kv, (size_t)hd * nkv * (opt_kv ? 2 : 1)) X(qh, (size_t)hd * nh) \
+    X(g, (size_t)U * F + Fs) X(pick, U) X(pw, U) X(sg, 1) X(qf, (size_t)2 * hd * nh) X(kv, (size_t)hd * nkv * (opt_kv ? 2 : 1) + (opt_kv ? (size_t)id : 0)) X(qh, (size_t)hd * nh) \
     X(qi, (size_t)ih * id) X(att, (size_t)hd * nh) X(cells, max_sel) X(lg, (size_t)nh * max_sel) X(aw, 0) \
     X(sd, (size_t)ih * n_pool) X(score, n_pool) X(beta, m->ssm_v_heads) X(eg, m->ssm_v_heads) X(gated, hcd) X(nrm, hcd) \
     X(logits, c->last_only ? 0 : m->n_vocab) X(injw, hc) X(sel, n_pool) X(qa, qa_floats) X(dn, dn_alias ? 0 : opt_slots > 1 ? (size_t)(U + 1) * E : 1)
@@ -1146,11 +1146,15 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
                     d.kc = room(c, (opt_kv == 16 ? 2 : 1) * ncv); d.vc = room(c, (opt_kv == 16 ? 2 : 1) * ncv);
                     d.ks = room(c, ncv / 32); d.vs = room(c, ncv / 32);
                 }
-                d.ir = floats(c, (size_t)n_ctx * (size_t)id); d.ip = floats(c, (size_t)n_pool * (size_t)id);
-                L->pc[0] = d.kc; L->pc[1] = d.vc; L->pc[2] = d.ir; L->pc[3] = d.ip; L->pc[4] = d.ks; L->pc[5] = d.vs;
-                c->pc_row[0] = c->pc_row[1] = (size_t)(!opt_kv ? 4 : opt_kv == 16 ? 2 : 1) * (size_t)(nkv * hd); c->pc_row[2] = c->pc_row[3] = 4 * (size_t)id;
-                c->pc_row[4] = c->pc_row[5] = opt_kv ? (size_t)(nkv * hd) / 32 : 0;
-                decode_next = 1; j = job(c, y->idx_k, 0, E, id, g->cur, d.ir, DF_POST_NONE); j->y_step = id;
+                const size_t cb = !opt_kv ? 4 : opt_kv == 16 ? 2 : 1;      /* bytes of a cached value */
+                if (!opt_kv) d.ir = floats(c, (size_t)n_ctx * (size_t)id);
+                else { d.ir = room(c, cb * (size_t)n_ctx * (size_t)id); d.is = room(c, (size_t)n_ctx * (size_t)id / 32); }
+                d.ip = floats(c, (size_t)n_pool * (size_t)id);
+                L->pc[0] = d.kc; L->pc[1] = d.vc; L->pc[2] = d.ir; L->pc[3] = d.ip; L->pc[4] = d.ks; L->pc[5] = d.vs; L->pc[6] = d.is;
+                c->pc_row[0] = c->pc_row[1] = cb * (size_t)(nkv * hd); c->pc_row[2] = cb * (size_t)id; c->pc_row[3] = 4 * (size_t)id;
+                c->pc_row[4] = c->pc_row[5] = opt_kv ? (size_t)(nkv * hd) / 32 : 0; c->pc_row[6] = opt_kv ? (size_t)id / 32 : 0;
+                if (opt_kv) { decode_next = 1; job(c, y->idx_k, 0, E, id, g->cur, g->kv + 8 * (cu_ptr)(hd * nkv), DF_POST_NONE); }   /* k_qsa_norm stores it */
+                else { decode_next = 1; j = job(c, y->idx_k, 0, E, id, g->cur, d.ir, DF_POST_NONE); j->y_step = id; }
                 job(c, y->wq, 0, E, 2 * hd * nh, g->cur, g->qf, DF_POST_NONE);
                 job(c, y->wk, 0, E, hd * nkv, g->cur, g->kv, DF_POST_NONE);
                 if (opt_kv) job(c, y->wv, 0, E, hd * nkv, g->cur, g->kv + 4 * (cu_ptr)(hd * nkv), DF_POST_NONE);    /* k_qsa_norm stores it */
@@ -2201,7 +2205,7 @@ static size_t stash_pools(const df_card *c, int pos) { return (size_t)(pos / c->
 size_t df_card_stash_bytes(const df_card *c, int pos) {
     size_t n = c->ck_stride;
     for (int il = 0; il < c->m->n_layer; il++)        /* the trunk's: plain steps leave the MTP layer's unread */
-        if (c->L[il].pc[0]) n += (size_t)pos * (c->pc_row[0] + c->pc_row[1] + c->pc_row[2] + c->pc_row[4] + c->pc_row[5]) + stash_pools(c, pos) * c->pc_row[3];
+        if (c->L[il].pc[0]) n += (size_t)pos * (c->pc_row[0] + c->pc_row[1] + c->pc_row[2] + c->pc_row[4] + c->pc_row[5] + c->pc_row[6]) + stash_pools(c, pos) * c->pc_row[3];
     return n;
 }
 /* The caches of positions [from, pos) (pools from from's on) between the card and h, laid out for pos. */
@@ -2209,7 +2213,7 @@ static void stash_caches(df_card *c, uint8_t *h, int from, int pos, int out) {
     for (int il = 0; il < c->m->n_layer; il++) {
         const clayer *L = &c->L[il];
         if (!L->pc[0]) continue;
-        for (int k = 0; k < 6; k++) {
+        for (int k = 0; k < 7; k++) {
             if (!c->pc_row[k]) continue;
             size_t row = c->pc_row[k], a = k != 3 ? (size_t)from : (size_t)(from / c->m->kpool), b = k != 3 ? (size_t)pos : stash_pools(c, pos);
             if (b > a) {
