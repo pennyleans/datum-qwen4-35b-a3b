@@ -1,0 +1,8 @@
+{
+  "cpu_prompts": 10,
+  "cpu_reset": true,
+  "cpu_generated_ids": 167,
+  "cuda_prompt_digests": 14,
+  "cuda_decode_digests": 246,
+  "cuda_generated_ids": 260
+}
