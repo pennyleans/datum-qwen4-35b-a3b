@@ -162,6 +162,9 @@ static double now(void) {
 #endif
 
 struct df_card {
+#ifdef DF_QSA_COMPACT
+    kern k_qsa_keep;
+#endif
 #ifdef DF_EXPERT_TIER
     cu_ptr tier_data[40];
     void *tier_host[40], *tier_plan, *tier_fill;
@@ -1080,6 +1083,9 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     K(k_gdn_norm, BXW); K(k_route, BXW);
 #endif
     K(k_softmax, BXW); K(k_qsa_norm, BXW); K(k_qsa_pool, BXW); K(k_qsa_dot, BXW); K(k_qsa_score, BXW); K(k_qsa_rank, BXW); K(k_qsa_top, BX32W); K(k_qsa_cells, BXW);
+#ifdef DF_QSA_COMPACT
+    K(k_qsa_keep, BX32W);
+#endif
     K(k_qsa_logit, BXW);
 #ifdef DF_PACKED_QSA
     /* Different entry names prevent a host and a module with different grids from running together. */
@@ -1508,12 +1514,30 @@ static void sparse(df_card *c, clayer *L) {
     if (selects(m, p0 + n - 1)) {       /* a position that sees more pools than it keeps: scores, then the L-7 pick, on the card */
         int nv = pools_of(m, p0 + n - 1);
         size_t grid = c->gmode ? (size_t)256 << pool_tier(nv) : (size_t)nv;
-        kick(c, c->k_qsa_dot, (size_t)g->idx_heads * grid * 32, a, 2);
+#if defined(DF_QSA_RIGHTSIZE) && defined(DF_PACKED)
+        /* The packed dot warp computes four heads by eight pools. Preserve
+         * the logical stride used by the kernel to recover the slot number.
+         * Record the full tier so that the last position also fits. */
+        if (g->idx_heads==4 && g->idx_dim==128 && grid<=32768 &&
+            (c->nb || DF_QSA_RIGHTSIZE==2)) {
+            int logical=(int)grid*128;
+            void *dot[]={&G,&L->L,&logical,&n,&c->slab};
+            fire(c,c->k_qsa_dot.b,((grid+7)/8)*32*n,BXP,dot);
+        } else
+#endif
+            kick(c, c->k_qsa_dot, (size_t)g->idx_heads * grid * 32, a, 2);
         kick(c, c->k_qsa_score, grid, a, 1);
-        /* a pass, or a step past 4096 pools: a block per position (k_qsa_top); else a warp per pool */
-        if (c->nb || (256 << pool_tier(nv)) > 4096) kick(c, c->k_qsa_top, 1024, a, 1);
-        else kick(c, c->k_qsa_rank, grid * 32, a, 1);
-        kick(c, c->k_qsa_cells, grid * 32, a, 1);
+#ifdef DF_QSA_COMPACT
+        /* Graph capture must use the entire pool tier, including its last step. */
+        if (grid<=32768 && m->idx_top_k>0 && (c->nb || grid>4096))
+            kick(c,c->k_qsa_keep,1024,a,1);
+        else
+#endif
+        {
+            if (c->nb || (256 << pool_tier(nv)) > 4096) kick(c, c->k_qsa_top, 1024, a, 1);
+            else kick(c, c->k_qsa_rank, grid * 32, a, 1);
+            kick(c, c->k_qsa_cells, grid * 32, a, 1);
+        }
         mark(c, P_SELECT);
     }
     for (int b = 0; b < n; b++) if (keep_of(m, p0 + b) > keep) keep = keep_of(m, p0 + b);

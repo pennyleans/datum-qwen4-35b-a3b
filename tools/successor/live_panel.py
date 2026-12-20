@@ -68,7 +68,7 @@ def verify_files(d):
 def schedule(d):
     manifest=(d/'pins.sha').read_bytes()
     for kind,name in [('overlap','overlap/manifest'),('serial','serial.manifest'),('step','step.manifest'),
-                      ('narrow','narrow.manifest')]:
+                      ('narrow','narrow.manifest'),('compact','compact.manifest'),('thin','thin.manifest')]:
         if manifest==(HERE/'receipts/live'/name).read_bytes():
             return kind
     return 'unrecognized'

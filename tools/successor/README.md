@@ -663,3 +663,43 @@ These are single fills at batch 256. They use 98,049 or 130,817 inputs followed 
 Separate 4K tests compared joining the two packed weight planes earlier against the same tiered runtime. The median paired decode changes were [−0.16% on the 4060 Ti](receipts/live/4060-iowa-unfold/report.json), [+0.07% on the 5060 Ti](receipts/live/5060-unfold/report.json) and [+0.04% on the 5070 Ti](receipts/live/5070-unfold/report.json). Each audit matched all 246 full-vocabulary decode digests on its short prompts. These small, mixed timing changes give us no reason to adopt the variant.
 
 Run `python3 tools/successor/review_live.py "$work" "$GT1"` after rebuilding the pinned inputs. It rechecks the saved runs and compares each report against the raw records. The [combined report](receipts/live/review.json) returns decision **1** because prefill and decode missed on all three machines and Arizona has unresolved discrepancies. A successful code test or a subsequent matching run does not clear this decision.
+
+## Can we keep the same attention blocks in four passes?
+
+The original long-row selector bisects a 32-bit ordered score one bit at a time. At 64K the 35B model has 16,384 closed pools of four positions. We need the 512 best pools, breaking ties by lower index. We must consume their cells in sequence order, followed by the incomplete pool.
+
+The private [selector](../../src/df_qsa_radix.cuh) builds a descending histogram of the next byte only among keys that match the retained prefix. Each pass subtracts the count of better bins from the remaining rank. Integer counts cannot exceed the number of pools. Atomic ordering within a bin has no effect. We use GT1's key function, including its treatment of signed zeros. The final bin supplies both the cutoff and the exact number of ties we need. Bit masks preserve index order. An exclusive sum counts earlier ties and a second sum assigns output offsets. The combined kernel emits cells directly for up to 32,768 pools. The existing separate cell kernel still handles larger rows. Histograms and masks share the same scratch allocation.
+
+The [CUDA tests](test_selection.cpp) compare each implementation with CPU partial sorting, including cutoff ties spanning several tiles, a partial last warp, incomplete pools, rows with no selection, signed zeros, tiny and large finite scores and untouched padding. The initial selector test covered 3,046 rows over two modules. The second covered 4,569 rows over three variants. The inputs repeat across implementations. Each variant has 1,523 cases.
+
+| Operation at 16,384 pools | Original | Four passes | Four passes and direct output |
+| --- | ---: | ---: | ---: |
+| Select and place cells, 1 position | 108.9 µs | 39.7 µs | 18.9 µs |
+| Select and place cells, 128 positions | 670.4 µs | 527.2 µs | 45.1 µs |
+
+Separate [grid experiment](test_dot.cpp). For four 128-element heads the packed prefill dot kernel processes eight pools and all four heads in a single warp. The original grid reserved a warp for every head and pool. The smaller launch passes the same logical stride. It dispatches only the warps with work. For a decode step it applies the packed kernel to one position. The host still reserves the whole recorded graph tier. Other head shapes retain the old dispatch.
+
+On the Nebraska 5070 Ti, 76,004,848 scores matched between grids. Of those, 832,908 matched a separate CPU calculation using 32 stripes and the original addition tree. At 16,384 pools the single-position median fell from 21.2 to 4.6 µs and the 128-position median from 1,211.4 to 341.5 µs. The small tests use synthetic inputs, eight alternating timing pairs and CUDA events. The selector ran on a local 3090 Ti. The dot test ran on the rented GPU while weights were downloading. Do not add these times across machines or apply the ratios to total inference.
+
+### Rebuild and compare
+
+Use a fresh work directory with CUDA, clang and the same inputs as the adaptive-column build. Set LIBCUDA to the directory containing the driver library. The private build flags default to off. The original build reproduced both PTX modules and the prior host executable.
+
+```sh
+t=tools/successor
+r=$t/receipts/live
+export DF_TIER_DIRECT=64 DF_TIER_HIT=1 DF_TIER_COLS=8 DF_TIER_SPLIT=1
+sh "$t/build_live.sh" "$dest/ordinary"
+DF_QSA_COMPACT=1 sh "$t/build_live.sh" "$dest/compact"
+DF_QSA_COMPACT=1 DF_QSA_RIGHTSIZE=2 sh "$t/build_live.sh" "$dest/thin"
+for test in selection dot; do
+    g++ -std=c++17 -O3 -ffp-contract=off -Isrc -I/usr/local/cuda/include \
+        "$t/test_$test.cpp" -L"$LIBCUDA" -lcuda -o "$dest/$test"
+done
+mod="$dest/compact/ptx/df_fwd.ptx"
+"$dest/selection" "$dest/ordinary/ptx/df_fwd.ptx" "$mod" "+$mod"
+"$dest/dot" "$mod"
+python3 "$t/selection.py" | cmp - "$r/selection/report.json"
+```
+
+The plus sign requests the direct cell output kernel. The other columns are the ordinary and histogram-only paths. The [physical panel](physical.sh) keeps the same trial order, edit assignment and controls as the previous panel. The [compact manifest](receipts/live/compact.manifest) changes only the candidate binary and the general CUDA module. Use `narrow.py WORK GT1 DEVICE --schedule compact` to check it. The [grid follow-up](launch_panel.sh) changes only the host binary. Use `launch_review.py WORK DEVICE` for this separate run. The 4060 Ti and 5070 Ti have four 64K pairs each. The slower 5060 Ti has one exploratory pair within its rental limit. That screen is ineligible for a speed verdict. No long-context result transfers between builds.

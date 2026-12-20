@@ -2162,6 +2162,13 @@ DEV u32 qsa_key(float v) {
     if (u == 0x80000000u) u = 0;
     return u & 0x80000000u ? ~u : u | 0x80000000u;
 }
+#if defined(DF_QSA_RADIX) && !defined(DF_EMU) && !defined(DF_SM80)
+#include "df_qsa_radix.cuh"
+K_G(k_qsa_top, qsa_radix_body<false>)
+#ifdef DF_QSA_COMPACT
+K_G(k_qsa_keep, qsa_radix_body<true>)
+#endif
+#else
 DEV int block_count(int n, int s, int w) {
     float *sb = SM_BLOCK();
     const float v = wsum((float)n, s);
@@ -2213,6 +2220,7 @@ DEV void qsa_top_body(int t, const df_dev *g) {
     }
 }
 K_G(k_qsa_top, qsa_top_body)
+#endif
 /* The kept cells in ascending order. Warp per visible pool j, after k_qsa_rank: a kept pool's place
    is the count of kept pools before it, and lane k writes its cell k there (kpool <= 32). Warp 0
    also writes the cells of the open pool: the positions after the last closed pool, up to p. */

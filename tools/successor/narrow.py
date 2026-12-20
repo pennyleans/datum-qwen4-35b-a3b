@@ -61,12 +61,14 @@ def differences(observed,expected):
                 changed_ids=len(changed),first_changed=changed[0] if changed else None)
 
 
-def inspect(work,model,device,bank=LIVE,*,pieces=None):
-    folder=bank/(device+'-narrow')
+def inspect(work,model,device,bank=LIVE,*,pieces=None,schedule='narrow'):
+    if schedule not in ('narrow','compact','thin'):
+        raise ValueError('unknown physical schedule')
+    folder=bank/(device+'-'+schedule)
     if device=='4060-iowa':device='4060'
     index=MACHINES.index(device)
     trial_order((folder/'run.log').read_text(),index)
-    d=source(folder,device,'narrow')
+    d=source(folder,device,schedule)
     names={x.split()[0] for x in sequence(index)}
     if {p.stem for p in d.glob('*.jsonl')}!=names:
         raise ValueError('different trial set')
@@ -99,8 +101,9 @@ if __name__=='__main__':
     p.add_argument('work',type=Path)
     p.add_argument('model',type=Path)
     p.add_argument('device',choices=(*MACHINES,'4060-iowa'))
+    p.add_argument('--schedule',choices=('narrow','compact','thin'),default='narrow')
     a=p.parse_args()
-    result=inspect(a.work,a.model,a.device)
+    result=inspect(a.work,a.model,a.device,schedule=a.schedule)
     print(json.dumps(result,indent=2,allow_nan=False))
     if not all(result['checks'].values()):
         raise SystemExit(1)

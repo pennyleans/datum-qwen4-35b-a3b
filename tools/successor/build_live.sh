@@ -36,6 +36,13 @@ case "${DF_TIER_COLS:-0}" in
     *) echo "expected 8, 16 or 32 columns" >&2; exit 2 ;;
 esac
 if [ "${DF_TIER_SPLIT:-0}" = 1 ]; then opts="$opts -DDF_TIER_SPLIT"; fi
+if [ "${DF_QSA_RADIX:-0}" = 1 ]; then opts="$opts -DDF_QSA_RADIX"; fi
+if [ "${DF_QSA_COMPACT:-0}" = 1 ]; then opts="$opts -DDF_QSA_RADIX -DDF_QSA_COMPACT"; fi
+case "${DF_QSA_RIGHTSIZE:-0}" in
+    0) ;;
+    1|2) opts="$opts -DDF_QSA_RIGHTSIZE=$DF_QSA_RIGHTSIZE" ;;
+    *) echo "expected prefill (1) or both phases (2)" >&2; exit 2 ;;
+esac
 if [ "${DF_TIER_NIBBLE:-0}" = 1 ]; then
     case "${DF_TIER_DIRECT:-0}" in
         0) echo "paired trit planes require direct projections" >&2; exit 2 ;;
