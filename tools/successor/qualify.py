@@ -8,7 +8,7 @@ from compare import likelihood, report
 from panel import capacity
 from suite import digest, prompt_hash, WINDOWS
 
-from run import TARGETS, PINS, paired, sha
+from run import TARGETS, PINS, PLACEMENTS, paired, sha
 
 
 def verify(root):
@@ -79,12 +79,14 @@ def replay(root, results, pieces):
 
 def same_format(a,b):
     # Timing may differ. These fields are exact within a fixed arithmetic format.
+    if not a['rows'] or len(a['rows'])!=len(b['rows']):
+        return False
     return all(x[k]==y[k] for x,y in zip(a['rows'],b['rows']) for k in ('prompt','last','ids'))
 
 
-def assess(root, reference, candidate, pieces, replay_dir=None, split='confirm'):
+def assess(root, reference, candidate, pieces, replay_dir=None, split='confirm',placement=None):
     verify(root)
-    paired(reference,candidate,replay_dir,split)
+    paired(reference,candidate,replay_dir,split,placement)
     def load(p):
         return grade(root/(split+'-2'),(p/(split+'.jsonl')).read_bytes(),pieces)
     a,b=load(reference),load(candidate)
@@ -97,13 +99,20 @@ def assess(root, reference, candidate, pieces, replay_dir=None, split='confirm')
             'no_task_group_drop':all(v['delta_pp']>=TARGETS['min_solve_delta_pp'] for v in measures.values()),
             'all_long_edits':all(measures[f'edit-{w}K']['candidate']==3 for w in WINDOWS),
             'answer_and_prefill_logits_parity':None, 'loss_parity':None}
+    if placement is not None:
+        checks['placement_ids_and_logits']=same_format(a,b)
+        ra,rb=[read_rows((p/loss_file).read_bytes(),keys['tasks']) for p in (reference,candidate)]
+        checks['placement_loss_exact']=all(x[k]==y[k] for x,y in zip(ra,rb) for k in ('last','hits','loss_sum'))
     if replay_dir is not None:
         replayed=load(replay_dir)
         report(b,replayed)
         checks['answer_and_prefill_logits_parity']=same_format(b,replayed)
         ra,rb=[read_rows((p/loss_file).read_bytes(), keys['tasks']) for p in (candidate,replay_dir)]
         checks['loss_parity']=all(x[k]==y[k] for x,y in zip(ra,rb) for k in ('last','hits','loss_sum'))
-    return dict(split=split,checks=checks,groups=measures,likelihood=loss)
+    summary=dict(split=split,checks=checks,groups=measures,likelihood=loss)
+    if placement is not None:
+        summary['placement']=placement
+    return summary
 
 
 if __name__=='__main__':
@@ -115,7 +124,10 @@ if __name__=='__main__':
     p.add_argument('--candidate',type=Path)
     p.add_argument('--replay',type=Path)
     p.add_argument('--split',choices=['dev','confirm'],default='confirm')
+    p.add_argument('--placement',choices=PLACEMENTS,help='require exact GT1 replay with a pinned CUDA placement build')
     args=p.parse_args()
+    if args.placement and not args.candidate:
+        p.error("placement comparison requires a candidate")
     count=verify(args.root)
     if not args.reference:
         if args.candidate or args.replay:
@@ -128,7 +140,7 @@ if __name__=='__main__':
             p.error("need pinned GT1 tokenizer")
         pieces=decode_pieces(args.tok,args.model)
         if args.candidate:
-            result=assess(args.root,args.reference,args.candidate,pieces,args.replay,args.split)
+            result=assess(args.root,args.reference,args.candidate,pieces,args.replay,args.split,args.placement)
         else:
             result=replay(args.root,args.reference,pieces)
         print(json.dumps(result,indent=2,allow_nan=False))

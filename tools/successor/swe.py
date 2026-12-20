@@ -1,10 +1,11 @@
 """Package one patch per pinned issue. Compare complete isolated judge results."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 from compare import pairs
 from grade import unique
-from run import sha, PINS, TARGETS
+from run import sha, PINS, TARGETS, check_placement
 
 
 def lines(p):
@@ -56,6 +57,13 @@ def graded(issues,attempts,verdicts,label):
     return result
 
 
+def label(settings):
+    if 'placement' not in settings:
+        return settings['model']
+    files=[settings[k] for k in ('model','table','binary','ptx','ptx80')]
+    return 'gt1-'+settings['placement']+'-'+hashlib.sha256(json.dumps(files).encode()).hexdigest()
+
+
 def compare(issues,base,test):
     srcs=[json.loads((path/'settings.json').read_text(),object_pairs_hook=unique) for path in (base,test)]
     a,b=srcs
@@ -64,11 +72,15 @@ def compare(issues,base,test):
             raise ValueError(f"unmatched {key}")
     if any(type(a[k]) is not int or a[k]<=0 for k in ('max_turns','token_limit','time_limit_s')):
         raise ValueError("invalid budget")
-    if (a['model']!=TARGETS['weights'] or a['table']!=TARGETS['table'] or a['model']==b['model']
+    if 'placement' in a or 'placement' in b:
+        if a.get('placement')!='control':
+            raise ValueError('expected GT1 placement control')
+        check_placement(a,b,b.get('placement'))
+    elif (a['model']!=TARGETS['weights'] or a['table']!=TARGETS['table'] or a['model']==b['model']
             or a['kv'] not in (0,8)):
         raise ValueError("incorrect controls")
     return pairs(*(graded(issues,by_id(lines(p/'attempts.jsonl')),by_id(lines(p/'verdicts.jsonl')),
-                          spec['model']) for spec,p in zip(srcs,(base,test))))
+                          label(spec)) for spec,p in zip(srcs,(base,test))))
 
 
 if __name__=='__main__':
@@ -81,6 +93,6 @@ if __name__=='__main__':
     if a.compare:
         print(json.dumps(compare(tasks,a.folder,a.compare),indent=2))
     else:
-        model=json.loads((a.folder/'settings.json').read_text())['model']
+        model=label(json.loads((a.folder/'settings.json').read_text()))
         for row in package(tasks,by_id(lines(a.folder/'attempts.jsonl')),model):
             print(json.dumps(row))

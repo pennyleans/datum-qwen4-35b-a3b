@@ -77,3 +77,34 @@ class PhysicalEvidence(unittest.TestCase):
                     ('5070-retry/results/big96','5070-slim/results/slim')]:
             pair=[[json.loads((LIVE/(k+'.jsonl')).read_text())] for k in (a,b)]
             check_pairs(*pair)
+
+
+class IdentityTests(unittest.TestCase):
+    def test_immutable_profile(self):
+        from run import check_placement,TARGETS,PLACEMENTS
+        from hardware import LIVE
+        from swe import label
+        for profile,path in PLACEMENTS.items():
+            files={k:v for v,k in (s.split() for s in (LIVE/path).read_text().splitlines())}
+            def arm(binary,prefix,key):
+                return dict(binary=files[binary],ptx=files[prefix+'/df_fwd.ptx'],
+                            ptx80=files[prefix+'/df_fwd80.ptx'],kv=8,model=TARGETS['weights'],
+                            table=TARGETS['table'],backend='cuda',batch=128,placement=key)
+            base=arm('base','ptx8','control')
+            new=arm('tier','ptx',profile)
+            check_placement(base,new,profile)
+            self.assertNotEqual(label(base),label(new))
+            self.assertRaises(ValueError,check_placement,base,base,profile)
+            for field in ('binary','ptx','ptx80','kv','batch','backend','table','model'):
+                self.assertRaises(ValueError,check_placement,base,dict(new,**{field:None}),profile)
+
+    def test_step_log(self):
+        from replay_live import trace
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            record='decode 0 1 '+'f'*64+'\n'
+            for lines in ('',record+record,record.replace('0 1','0 3'),record[:16]):
+                (path/'key.log').write_text(lines)
+                self.assertRaises(ValueError,trace,path,'key',[dict(ids=[8,3])])
+            (path/'key.log').write_text(record)
+            self.assertEqual(trace(path,'key',[dict(ids=[8,3])]),[(0,1,'f'*64)])

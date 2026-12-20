@@ -28,11 +28,31 @@ def verify_run(folder, split):
     return receipt
 
 
-def paired(reference,candidate,replay,split):
+PLACEMENTS={'serial':'serial.manifest','overlap':'overlap/manifest','step':'step.manifest'}
+
+
+def check_placement(base,trial,placement):
+    if placement not in PLACEMENTS:
+        raise ValueError("unknown expert schedule")
+    manifest=HERE/'receipts/live'/PLACEMENTS[placement]
+    files={k:v for v,k in (s.split() for s in manifest.read_text().splitlines())}
+    for row,exe,ptx in ((base,'base','ptx8'),(trial,'tier','ptx')):
+        required=dict(binary=files[exe],ptx=files[ptx+'/df_fwd.ptx'],
+                      ptx80=files[ptx+'/df_fwd80.ptx'],backend='cuda',kv=8,
+                      table=TARGETS['table'],model=TARGETS['weights'])
+        if any(row.get(k)!=v for k,v in required.items()):
+            raise ValueError("incorrect placement control or CUDA artifact")
+    if type(base.get('batch')) is not int or base['batch']<1 or trial.get('batch')!=base['batch']:
+        raise ValueError("unmatched batch")
+
+
+def paired(reference,candidate,replay,split,placement=None):
     base,trial=[verify_run(f,split) for f in (reference,candidate)]
     if base['model']!=TARGETS['weights'] or base['table']!=TARGETS['table']:
         raise ValueError("incorrect GT1 reference")
-    if trial['model']==base['model'] or trial['table']!=base['table'] or base['kv']!=trial['kv']:
+    if placement is not None:
+        check_placement(base,trial,placement)
+    elif trial['model']==base['model'] or trial['table']!=base['table'] or base['kv']!=trial['kv']:
         raise ValueError("expected new weights, same selector and same cache")
     if replay:
         check=verify_run(replay,split)
@@ -49,7 +69,11 @@ def main(a):
     receipt=dict(model=sha(a.model), table=sha(a.table), binary=sha(a.binary), backend=a.backend,
                  kv=a.kv, batch=a.batch, batches={})
     if a.backend=='cuda':
-        receipt['ptx']=sha(Path(a.target))
+        target=Path(a.target)
+        receipt['ptx']=sha(target)
+        mma=target.with_name(target.stem+'80'+target.suffix)
+        if mma.is_file():
+            receipt['ptx80']=sha(mma)
     if receipt['table']!=TARGETS['table']:
         raise ValueError("wrong selector")
     a.out.mkdir()
