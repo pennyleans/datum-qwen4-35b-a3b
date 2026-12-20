@@ -1,0 +1,25 @@
+2026-12-20T09:52:53Z live tier ctx 16384 batch 128 sanity.ids
+live exit 0
+card memory: 12.44 GiB held by this context, 2.80 of 15.62 GiB free on the card
+launches per step 806.6; 246 of 246 steps ran as one recorded graph
+match live control
+2026-12-20T09:54:09Z decA base ctx 4096 batch 64 generation.ids
+decA exit 0
+card memory: 14.32 GiB held by this context, 0.95 of 15.62 GiB free on the card
+launches per step 752.0; 2048 of 2048 steps ran as one recorded graph
+2026-12-20T09:54:54Z decB tier ctx 4096 batch 64 generation.ids
+decB exit 0
+card memory: 12.25 GiB held by this context, 3.01 of 15.62 GiB free on the card
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match decA decB
+2026-12-20T09:55:44Z mid tier ctx 65536 batch 128 w65536.ids
+mid exit 0
+card memory: 13.07 GiB held by this context, 2.18 of 15.62 GiB free on the card
+launches per step 832.0; 255 of 255 steps ran as one recorded graph
+match mid base0
+2026-12-20T09:57:47Z fast tier ctx 65536 batch 768 w65536.ids
+fast exit 0
+card memory: 13.65 GiB held by this context, 1.60 of 15.62 GiB free on the card
+launches per step 832.0; 255 of 255 steps ran as one recorded graph
+match fast base0
+panel finished 0

@@ -1,0 +1,10 @@
+2026-12-20T09:50:55Z tier0 tier ctx 65536 batch 64 w65536.ids
+tier0 exit 0
+card memory: 13.02 GiB held by this context, 1.52 of 15.47 GiB free on the card
+launches per step 872.0; 255 of 255 steps ran as one recorded graph
+2026-12-20T09:52:43Z fast tier ctx 65536 batch 768 w65536.ids
+fast exit 0
+card memory: 13.65 GiB held by this context, 0.89 of 15.47 GiB free on the card
+launches per step 872.0; 255 of 255 steps ran as one recorded graph
+match tier0 fast
+panel finished 0

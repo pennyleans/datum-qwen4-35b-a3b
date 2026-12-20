@@ -20,6 +20,10 @@ int main(int argc,char **argv) {
     TRY(cuModuleLoad(&mod,argv[1]));
     TRY(cuModuleGetFunction(&plan,mod,"k_tier_plan")); TRY(cuModuleGetFunction(&fill,mod,"k_tier_fill"));
 #ifdef DF_TIER_PIPE
+#ifdef DF_TIER_STEP
+    CUfunction step;
+    TRY(cuModuleGetFunction(&step,mod,"k_tier_step"));
+#endif
     CUfunction pair,down;
     TRY(cuModuleGetFunction(&pair,mod,"k_tier_pair"));
     TRY(cuModuleGetFunction(&down,mod,"k_tier_down"));
@@ -40,6 +44,12 @@ int main(int argc,char **argv) {
     int graph_n=1;
     void *param[]={&meta,&picks,&slab,&graph_n};
     auto launch=[&](){
+#ifdef DF_TIER_STEP
+        if (graph_n==1) {
+            TRY(cuLaunchKernel(step,1,1,1,512,1,1,0,stream,param,nullptr));
+            return;
+        }
+#endif
         TRY(cuLaunchKernel(plan,1,1,1,256,1,1,0,stream,param,nullptr));
 #ifdef DF_TIER_PIPE
         if (graph_n>1) {

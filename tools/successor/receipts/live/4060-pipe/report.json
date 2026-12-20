@@ -1,0 +1,50 @@
+{
+  "schedule": "overlap",
+  "matches": 14,
+  "edit": {
+    "task": "dev/edit/128/0",
+    "rotation": 0,
+    "prompt": 126976,
+    "output": 31,
+    "correct": true,
+    "text": "{\"build\": 920177, \"expr\": \"(n * 93 + 94) % 44\"}",
+    "peak_mib": 14808,
+    "free_mib": 1192,
+    "graph_steps": 30,
+    "placement_bytes": [
+      12960399360,
+      10738532352,
+      4429856768,
+      330880
+    ]
+  },
+  "smoke": {
+    "peak_mib": 13128,
+    "free_mib": 2872,
+    "graph_steps": 246,
+    "placement_bytes": [
+      12960399360,
+      10738532352,
+      4429856768,
+      330880
+    ],
+    "prefill_8k": 682.0413700877214,
+    "decode": 71.92855826123849
+  },
+  "single": {
+    "prompt": 65281,
+    "steps": 255,
+    "prefill": 667.0643909457115,
+    "decode": 63.98072718641337,
+    "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+    "peak_mib": 13770,
+    "free_mib": 2230,
+    "graph_steps": 255,
+    "placement_bytes": [
+      12960399360,
+      10738532352,
+      4429856768,
+      330880
+    ]
+  }
+}

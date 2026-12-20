@@ -1,6 +1,6 @@
 # Can a smaller Datum GT keep its answers?
 
-Private experiment, 20 December 2026. Keep the GT1 preview at `aa84eaf` and its original weights intact. The successor has separate CUDA prefill and decode prototypes. A full checkpoint and physical 16 GB runs are still pending.
+Private experiment, 20 December 2026. Keep the GT1 preview at `aa84eaf` and its original weights intact. The successor has separate CUDA prefill and decode prototypes. The placement experiments use the original GT1 checkpoint. Physical results and open speed gates appear below.
 
 ## What counts
 
@@ -296,3 +296,32 @@ g++ -std=c++17 -O3 "$t/traffic.cpp" -o "$live/traffic"
 python3 "$t/allocation.py" "$live/traffic" "$p/picks.dat" "$p/results" "$live/rebalance.layout" >"$live/rebalance.json"
 cmp "$live/rebalance.json" "$t/receipts/live/rebalance.json"
 ```
+
+## What fits on a physical 16 GB card?
+
+Same GT1 weights and INT8 KV throughout. This design trades host memory and PCIe traffic for GPU space. It reserves 4,429,856,768 bytes of pinned host memory for expert blocks in addition to other runtime allocations. It runs the actual model. There is no new quantization format in these tests. Device use and minimum free are samples 50 ms apart. They include driver and background use.
+
+At batch 256 all three private runs matched every generated ID and the last prompt logit digest on both windows. The independent 24 GB RTX 3090 comparison covers 128K. The 4060 Ti used sequential transfers. The other two used overlap. These are individual capacity timings with forced continuation. Do not rank GPUs from them.
+
+| Board | Window | Prompt | Decode steps | Prefill tok/s | Decode tok/s | Minimum free MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RTX 4060 Ti | 96K | 98,049 | 255 | 698.2 | 60.9 | 1,654 |
+| RTX 4060 Ti | 128K | 130,817 | 255 | 657.4 | 58.6 | 1,194 |
+| RTX 5060 Ti | 96K | 98,049 | 255 | 749.1 | 72.9 | 1,495 |
+| RTX 5060 Ti | 128K | 130,817 | 255 | 700.4 | 69.7 | 1,035 |
+| RTX 5070 Ti | 96K | 98,049 | 255 | 1,377.1 | 114.3 | 967 |
+| RTX 5070 Ti | 128K | 130,817 | 255 | 1,275.7 | 107.2 | 507 |
+
+The 5070 Ti started with 15,373 MiB free. It missed the 96K target by 57 MiB. In a separate [batch 128 run](receipts/live/5070-slim) it left 1,067 MiB free with identical logits at the last prompt position and identical picks. Prefill fell to 1,136.3 tok/s. Decode ran at 116.4 tok/s.
+
+### Did the answers survive?
+
+On the overlapping schedule each board solved one distinct synthetic 128K edit, with the three facts rotated between files. Each returned 31 picks including the stop token on 126,976 inputs. We checked the build number and evaluated the generated arithmetic on positive, negative and zero inputs. Each answer and final prompt digest matched the reference. The three short panels also matched the 3090 on 14 rows each. The likelihood probes matched on four documents and 8,188 predictions per board. We have kept confirmation sealed. These are development results.
+
+The [first 5070 Ti GT1 control](receipts/live/5070-first) is a failure. Every answer ID matched and all 14 final prompt digests differed. Repeating the same control and reducing the context to 8,192 both yielded exact matches. The cause is unknown. The original 64K control ran out of device memory at batch 64 on this host. See [retry](receipts/live/5070-retry). Do not infer a matched speed win on that card. The [larger batch](receipts/live/5070-room) improved the successor's own 64K prefill from 864.1 at batch 64 to 2,004.8 at batch 768. Neither result supplies the missing GT1 control.
+
+### What did the 4060 Ti give up?
+
+The [serial 64K pairs](receipts/live/4060/report.json) used batch 128. Observed peak fell from 15,876 to 13,768 MiB. Median prefill fell from 784.3 to 595.6 tok/s. Decode fell from 67.6 to 63.9 tok/s. The median paired ratios were 75.94% and 94.55%. All four pairs agreed on picked IDs and final prompt logits. We excluded the first pair from speed.
+
+In one [overlap trial](receipts/live/4060-pipe/report.json) prefill improved to 667.1 at batch 128. A [larger batch](receipts/live/4060-room) of 768 raised it to 1,091.9 while leaving 1,644 MiB free. Decode was 63.2 tok/s. This uses the extra room to change the batch size. It does not satisfy the fixed-batch speed requirement.

@@ -1,0 +1,6 @@
+2026-12-20T09:59:16Z speed96 tier ctx 98304 batch 768 w98304.ids
+speed96 exit 0
+card memory: 14.19 GiB held by this context, 1.06 of 15.62 GiB free on the card
+launches per step 872.0; 255 of 255 steps ran as one recorded graph
+match big96 speed96
+panel finished 0

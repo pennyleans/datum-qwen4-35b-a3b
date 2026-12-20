@@ -118,14 +118,21 @@ int main(int argc, char **argv) {
         while (k < limit) {
             out[k++] = s.next;
             if (k == limit || (budget > 0 && (s.next == stop || s.next == eos))) break;
-#ifdef DF_CUDA
+#if defined(DF_CUDA) && !defined(DF_LIVE_TRACE)
             check(!df_card_step_id(c, out[k-1], &s.next), "card decode");
 #else
-#ifdef DF_METAL
+#if defined(DF_METAL) || defined(DF_CUDA)
             float *lg = df_card_logits(c);
             check(!df_card_step(c, out[k-1], lg), "Metal decode");
 #else
             check(!df_step(c, out[k-1], lg), "CPU decode");
+#endif
+#ifdef DF_LIVE_TRACE
+            uint8_t digest[32];
+            char hex[65];
+            df_sha256(lg, sizeof(float) * s.vocab, digest);
+            df_hex(digest, 32, hex);
+            fprintf(stderr,"decode %d %d %s\n",rows,k,hex);
 #endif
             s.next = 0;
             for (int j = 1; j < s.vocab; ++j) if (lg[j] > lg[s.next]) s.next = j;

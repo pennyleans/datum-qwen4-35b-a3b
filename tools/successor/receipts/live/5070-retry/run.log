@@ -1,0 +1,29 @@
+2026-12-20T09:41:41Z control base ctx 16384 batch 128 sanity.ids
+control exit 0
+card memory: 14.51 GiB held by this context, 0.08 of 15.47 GiB free on the card
+launches per step 766.6; 246 of 246 steps ran as one recorded graph
+2026-12-20T09:42:25Z small base ctx 8192 batch 128 sanity.ids
+small exit 0
+card memory: 14.41 GiB held by this context, 0.20 of 15.47 GiB free on the card
+launches per step 766.6; 246 of 246 steps ran as one recorded graph
+2026-12-20T09:43:09Z loss tier ctx 2048 batch 128 g0.ids
+loss exit 0
+card memory: 12.68 GiB held by this context, 1.92 of 15.47 GiB free on the card
+launches per step 0.0; 0 of 0 steps ran as one recorded graph
+2026-12-20T09:43:58Z big96 tier ctx 98304 batch 256 w98304.ids
+big96 exit 0
+card memory: 13.64 GiB held by this context, 0.94 of 15.47 GiB free on the card
+launches per step 872.0; 255 of 255 steps ran as one recorded graph
+2026-12-20T09:45:43Z big128 tier ctx 131072 batch 256 w131072.ids
+big128 exit 0
+card memory: 14.09 GiB held by this context, 0.49 of 15.47 GiB free on the card
+launches per step 872.0; 255 of 255 steps ran as one recorded graph
+2026-12-20T09:47:59Z edit2 tier ctx 131072 batch 256 edit2.ids
+edit2 exit 0
+card memory: 14.09 GiB held by this context, 0.49 of 15.47 GiB free on the card
+launches per step 872.0; 30 of 30 steps ran as one recorded graph
+2026-12-20T09:50:12Z base0 base ctx 65536 batch 64 w65536.ids
+base0 exit 3
+df_cuda: asked the card for 121634816 bytes; it reports 78053376 of 16608133120 free
+df_cuda: refused: cuMemAlloc (2)
+panel finished 3

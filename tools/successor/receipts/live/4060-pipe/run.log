@@ -1,0 +1,17 @@
+../follow: OK
+2026-12-20T09:44:35Z live tier ctx 16384 batch 128 sanity.ids
+live exit 0
+card memory: 12.44 GiB held by this context, 2.80 of 15.62 GiB free on the card
+launches per step 846.6; 246 of 246 steps ran as one recorded graph
+match live control
+2026-12-20T09:45:56Z edit0 tier ctx 131072 batch 256 edit0.ids
+edit0 exit 0
+card memory: 14.09 GiB held by this context, 1.16 of 15.62 GiB free on the card
+launches per step 872.0; 30 of 30 steps ran as one recorded graph
+2026-12-20T09:49:21Z pipe0 tier ctx 65536 batch 128 w65536.ids
+pipe0 exit 0
+card memory: 13.07 GiB held by this context, 2.18 of 15.62 GiB free on the card
+launches per step 872.0; 255 of 255 steps ran as one recorded graph
+match base0 pipe0
+panel finished 0
+finished

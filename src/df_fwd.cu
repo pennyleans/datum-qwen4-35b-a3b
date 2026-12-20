@@ -1666,6 +1666,41 @@ K_GJ(k_ffn_out_qk8, ffn_out_body, 12, 8)
 KERNEL k_ffn_out_gt8(const df_dev *g, const df_job *b) { gt_tab_fill(); ffn_out_body(tid(), g, b, 1001, 8); }
 KERNEL k_ffn_out_gt8_b(const df_dev *g, const df_job *b, SLOT_ARGS) { gt_tab_fill(); SLOT_OPEN_W; ffn_out_body(t, AT(const df_dev *, g), AT(const df_job *, b), 1001, 8); }
 
+#if defined(DF_TIER_STEP) && !defined(DF_SM80)
+/* GT1 down rows always have two 256-weight GT2 blocks. Calculate the four
+   pairs before the ordered weighted fold. The Q8 shared projection is last. */
+KERNEL k_tier_mix(const df_dev *g,const df_job *jobs) {
+    gt_tab_fill();
+    int s=tid()&31,i=tid()>>5;
+    if (i>=2048) return;
+    const float *pw=CF(g->pw);
+    float wl=s<8?0.0f+pw[s]:0.0f,ws=wsum(wl,s);
+    if (ws<6.103515625e-5f) ws=6.103515625e-5f;
+    if (s<8) {
+        wl=pw[s]/ws;
+        if (g->expert_scale!=0.0f && g->expert_scale!=1.0f) wl=wl*g->expert_scale;
+    }
+    const int *pick=(const int *)jobs->pick,*map=(const int *)jobs->aux;
+    float v[4];
+    UNROLL_ALL for (int q=0;q<4;q++) {
+        int a=2*q+(s>>4);
+        u64 row=(u64)map[pick[a]]*2048+i;
+        v[q]=lane_one_t(1002,jobs+a,row,s&15,1);
+    }
+    float shared=s<16?lane_one_t(8,jobs+8,i,s,0):0.0f;
+    float acc=0.0f;
+    UNROLL_ALL for (int q=0;q<4;q++) {
+        float y=grp_sum(v[q],16,s);
+        float a=wget(y,s,0)*wget(wl,s,2*q);
+        float b=wget(y,s,16)*wget(wl,s,2*q+1);
+        acc=q==0?a:acc+a;
+        acc=acc+b;
+    }
+    float z=grp_sum(shared,16,s);
+    if (!s) res_add(g,i,acc+z*CF(g->sg)[0]);
+}
+#endif
+
 /* ---- the attention cache's cell format (an experiment, DF_KV; not in LAW.md) ----
    Integers only. A run of 32 values (one head's dimensions 32 j .. 32 j + 31 of one cell) is held as
    integer codes and one exponent byte e (ks, vs): a value is code * 2^e, an exact widening.

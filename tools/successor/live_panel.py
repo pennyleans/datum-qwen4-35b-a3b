@@ -67,7 +67,7 @@ def verify_files(d):
 
 def schedule(d):
     manifest=(d/'pins.sha').read_bytes()
-    for kind,name in [('overlap','overlap/manifest'),('serial','serial.manifest')]:
+    for kind,name in [('overlap','overlap/manifest'),('serial','serial.manifest'),('step','step.manifest')]:
         if manifest==(HERE/'receipts/live'/name).read_bytes():
             return kind
     return 'unrecognized'
@@ -109,7 +109,14 @@ def repeated(runs):
     return dict(ratios=rel,median=avg,peak_mib=peaks,saved_mib=peaks[0]-peaks[1])
 
 
-def read_edit(root,d,tok,model):
+def tokenizer(tok,model):
+    if sha(model)!=TARGETS['weights']:
+        raise ValueError('wrong tokenizer weights')
+    return [bytes.fromhex(s) for s in subprocess.check_output(
+            [tok.resolve(),model,'pieces','1']).decode().splitlines()]
+
+
+def read_edit(root,d,tok,model,pieces=None):
     """Only grade the one rotation assigned to this physical card."""
     if sha(root/'dev-2/keys.json')!=PINS['dev-2/keys.json']:
         raise ValueError('changed grading file')
@@ -128,10 +135,8 @@ def read_edit(root,d,tok,model):
     baseline=read_rows((EXPECTED/'dev.jsonl').read_bytes(),tasks)[idx]
     rows=read_rows((d/(edit+'.jsonl')).read_bytes(),[t])
     check_pairs(rows,[baseline])
-    if sha(model)!=TARGETS['weights']:
-        raise ValueError('wrong tokenizer weights')
-    pieces=[bytes.fromhex(s) for s in subprocess.check_output(
-            [tok.resolve(),model,'pieces','1']).decode().splitlines()]
+    if pieces is None:
+        pieces=tokenizer(tok,model)
     r=rows[0]
     text=b''.join(pieces[v] for v in r['ids'] if v not in STOPS).decode(errors='replace')
     return dict(task=t['task'],rotation=rot,prompt=r['n'],output=len(r['ids']),

@@ -9,6 +9,10 @@ static void tier_open(df_card *c) {
         m->n_embd!=2048 || m->n_ff_exp!=512) refuse("GT1 placement needs the 40-layer GT1 trunk",0);
     c->tier_plan=kfn("k_tier_plan");
     c->tier_fill=kfn("k_tier_fill");
+#ifdef DF_TIER_STEP
+    c->tier_step=kfn("k_tier_step");
+    c->tier_mix=kfn("k_tier_mix");
+#endif
 #ifdef DF_TIER_PIPE
     if (c->mma) {
         int (CU_API *stream)(void **,unsigned)=lib_sym(cu_lib,"cuStreamCreate");

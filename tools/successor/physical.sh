@@ -41,6 +41,8 @@ read_edit() {
     local id=$1
     case "$id" in 0|1|2) trial "edit$id" tier 131072 256 "edit$id.ids" ;; *) return 2 ;; esac
 }
+# Additional measurements source the same runner in fresh staging directories.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return; fi
 if [[ "${2:-}" == follow ]]; then
     trial live tier 16384 128 sanity.ids
     same live control

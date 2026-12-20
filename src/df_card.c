@@ -165,6 +165,9 @@ struct df_card {
 #ifdef DF_EXPERT_TIER
     cu_ptr tier_data[40];
     void *tier_host[40], *tier_plan, *tier_fill;
+#ifdef DF_TIER_STEP
+    void *tier_step,*tier_mix;
+#endif
 #ifdef DF_TIER_PIPE
     void *tier_stream, *tier_ready[3], *tier_pair, *tier_down, *tier_hot, *tier_late;
     int (CU_API *tier_record)(void *,void *);
@@ -1628,12 +1631,18 @@ static void ffn(df_card *c, clayer *L) {
         cu_ptr meta=c->tier_data[L-c->L],pick=at(c,g->pick);
         int n=c->nb?c->nb:1;
         void *args[]={&meta,&pick,&c->slab,&n};
-        fire(c,c->tier_plan,256,256,args);
-#ifdef DF_TIER_PIPE
-        if (pipe) tier_start(c,args);
+#ifdef DF_TIER_STEP
+        if (!c->nb) fire(c,c->tier_step,512,512,args);
         else
 #endif
-            fire(c,c->tier_fill,128*256,256,args);
+        {
+            fire(c,c->tier_plan,256,256,args);
+#ifdef DF_TIER_PIPE
+            if (pipe) tier_start(c,args);
+            else
+#endif
+                fire(c,c->tier_fill,128*256,256,args);
+        }
     }
 #endif
     if (mpass(c) && L->ffn_m && !TAPPED(c, L)) {     /* the pass's (position, pick) pairs expert by expert: a tile's weights serve up to 32 of them */
@@ -1696,6 +1705,11 @@ static void ffn(df_card *c, clayer *L) {
     else if (!act64r(c, L->ffn_down)) { fwht(c, at(c, g->g), at(c, g->g), g->g, g->n_used * g->F); codes(c, L->ffn_down); }
     DIAG(c->tag = L->ffn_down.tag);
     const int short_rows = g->F <= 512 && g->Fs <= 512;     /* k_ffn_out_qk8 and k_ffn_out_gt8 take rows of at most 16 runs */
+#ifdef DF_TIER_STEP
+    if (!c->nb && L-c->L<40 && L->down_gt8 && short_rows)
+        fire(c,c->tier_mix,(size_t)g->E*32,256,o);
+    else
+#endif
     kick(c, short_rows && L->down_qk8 ? c->k_ffn_out_qk8 : short_rows && L->down_gt8 ? c->k_ffn_out_gt8 : c->k_ffn_out, (size_t)g->E * 32, o, 2);
     mark(c, P_FFN);
 }

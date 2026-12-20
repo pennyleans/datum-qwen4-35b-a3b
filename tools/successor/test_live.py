@@ -44,3 +44,36 @@ class LiveTests(unittest.TestCase):
             (d/'a.csv').write_text('0,0\n')
             self.assertRaises(ValueError,verify_files,d)
             self.assertRaises(ValueError,meters,d,'a',False,128,rows)
+
+
+class PhysicalEvidence(unittest.TestCase):
+    def test_different_schedules(self):
+        from hardware import LIVE,source
+        from live_panel import schedule
+        for name,key in [('4060','serial'),('4060-pipe','overlap'),('5070-retry','overlap')]:
+            d=source(LIVE/name,name[:4],key)
+            self.assertEqual(schedule(d),key)
+            self.assertRaises(ValueError,source,LIVE/name,name[:4],'other')
+
+    def test_matching_ids_do_not_override_logit_failure(self):
+        import json
+        from hardware import LIVE
+        from live_panel import check_pairs
+        def rows(card,key):
+            data=(LIVE/card/'results'/(key+'.jsonl')).read_text().splitlines()
+            return list(map(json.loads,data))
+        trial=rows('5070-first','live')
+        failed=rows('5070-first','control')
+        self.assertEqual(len(failed),14)
+        self.assertTrue(all(a['ids']==b['ids'] and a['last']!=b['last'] for a,b in zip(trial,failed)))
+        self.assertRaisesRegex(ValueError,'last',check_pairs,trial,failed)
+        check_pairs(trial,rows('5070-retry','control'))
+        check_pairs(trial,rows('5070-retry','small'))
+
+    def test_same_questions_when_batch_changes(self):
+        import json
+        from hardware import LIVE
+        for a,b in [('4060/results/base0','4060-room/results/batch768'),
+                    ('5070-retry/results/big96','5070-slim/results/slim')]:
+            pair=[[json.loads((LIVE/(k+'.jsonl')).read_text())] for k in (a,b)]
+            check_pairs(*pair)

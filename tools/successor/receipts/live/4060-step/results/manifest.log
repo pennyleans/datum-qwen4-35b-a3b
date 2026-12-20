@@ -1,0 +1,13 @@
+tier: OK
+base: OK
+ptx/df_fwd.ptx: OK
+ptx/df_fwd80.ptx: OK
+ptx8/df_fwd.ptx: OK
+ptx8/df_fwd80.ptx: OK
+generation.ids: OK
+sanity.ids: OK
+w65536.ids: OK
+base.sha: OK
+table.sha: OK
+segment: OK
+physical.sh: OK

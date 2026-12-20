@@ -1,0 +1,6 @@
+2026-12-20T09:54:10Z slim tier ctx 98304 batch 128 w98304.ids
+slim exit 0
+card memory: 13.50 GiB held by this context, 1.04 of 15.47 GiB free on the card
+launches per step 872.0; 255 of 255 steps ran as one recorded graph
+match big96 slim
+panel finished 0
