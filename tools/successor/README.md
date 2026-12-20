@@ -1,6 +1,6 @@
 # Can a smaller Datum GT keep its answers?
 
-Private experiment, 20 December 2026. Keep the GT1 preview at `aa84eaf` and its original weights intact. The successor has separate CUDA prefill and decode prototypes. The placement experiments use the original GT1 checkpoint. Physical results and open speed gates appear below.
+Private experiment, 20 December 2026. Keep the GT1 preview at `aa84eaf` and its original weights intact. The successor has separate CUDA prefill and decode prototypes. The placement experiments use the original GT1 checkpoint. See the [paired results](#three-complete-panels-and-one-interrupted-panel) and [decision](receipts/live/review.json). All three complete runs met the memory target. Both speed checks failed on each card. A fourth host produced inconsistent results.
 
 ## What counts
 
@@ -639,3 +639,27 @@ done
 ```
 
 For the next independent reproduction, use the original 128K input and 256-wide batches. Start with positions [29696, 29952) and 40 layers on consecutive executions of the same binary. If the first layer already differs, move earlier. The tool lists the earliest changed position and its layer, plus the lowest layer with any difference. These observations alone do not identify the cause. A follow-up control on the original 64K workload can use rows-base on 16 GB. Keep the 128K resident control on a larger card.
+
+## Three complete panels and one interrupted panel
+
+The [Iowa 4060 Ti](receipts/live/4060-iowa-narrow/report.json), [Alberta 5060 Ti](receipts/live/5060-narrow/report.json) and [Ontario 5070 Ti](receipts/live/5070-narrow/report.json) all cleared the memory and capacity targets. Each missed both throughput targets. We kept the GT1 weights and INT8 cache. The prototype pins 4.13 GiB in system memory for expert weights.
+
+| GPU | 64K batch | Prefill tok/s, GT1 → trial | Paired change | Decode tok/s, GT1 → trial | Paired change | Peak saved |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4060 Ti | 128 | 808.65 → 746.38 | −7.73% | 67.88 → 65.66 | −3.26% | 2,106 MiB |
+| 5060 Ti | 64 | 527.80 → 500.09 | −5.27% | 87.38 → 83.71 | −4.20% | 2,106 MiB |
+| 5070 Ti | 64 | 1,007.24 → 990.33 | −1.75% | 134.92 → 130.78 | −3.08% | 2,106 MiB |
+
+Each 64K run had 65,281 input tokens and 255 decode steps. The rates are separate medians. The percentage is the median of three paired changes after one warmup pair. All four pairs agreed on the outputs on each of these three machines. A fourth machine in [Arizona](receipts/live/4060-narrow/report.json) diverged in the unchanged control. We excluded that machine from the speed table and retained the failure in the decision.
+
+| GPU | 96K prefill / decode, tok/s | Minimum free | 128K prefill / decode, tok/s | Minimum free |
+| --- | ---: | ---: | ---: | ---: |
+| 4060 Ti | 843.99 / 61.04 | 1,599 MiB | 793.92 / 59.98 | 1,139 MiB |
+| 5060 Ti | 755.72 / 79.08 | 1,487 MiB | 707.69 / 75.57 | 1,027 MiB |
+| 5070 Ti | 1,578.34 / 122.15 | 1,484 MiB | 1,484.77 / 115.09 | 1,024 MiB |
+
+These are single fills at batch 256. They use 98,049 or 130,817 inputs followed by 255 decode steps. The 50 ms samples show 460 MiB less free on each GPU at 128K. This measures capacity. It does not establish a recommended context. All six fills matched the reference prompt-end logits by digest and every choice. Each machine also passed its separate 126,976-token edit.
+
+Separate 4K tests compared joining the two packed weight planes earlier against the same tiered runtime. The median paired decode changes were [−0.16% on the 4060 Ti](receipts/live/4060-iowa-unfold/report.json), [+0.07% on the 5060 Ti](receipts/live/5060-unfold/report.json) and [+0.04% on the 5070 Ti](receipts/live/5070-unfold/report.json). Each audit matched all 246 full-vocabulary decode digests on its short prompts. These small, mixed timing changes give us no reason to adopt the variant.
+
+Run `python3 tools/successor/review_live.py "$work" "$GT1"` after rebuilding the pinned inputs. It rechecks the saved runs and compares each report against the raw records. The [combined report](receipts/live/review.json) returns decision **1** because prefill and decode missed on all three machines and Arizona has unresolved discrepancies. A successful code test or a subsequent matching run does not clear this decision.

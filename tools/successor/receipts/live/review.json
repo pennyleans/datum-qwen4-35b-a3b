@@ -1,0 +1,185 @@
+{
+  "status": {
+    "failed": {
+      "decode": [
+        "4060-iowa",
+        "5060",
+        "5070"
+      ],
+      "prefill": [
+        "4060-iowa",
+        "5060",
+        "5070"
+      ]
+    },
+    "development_replay_exact": true,
+    "unresolved_replays": {
+      "4060-arizona": [
+        "base2",
+        "big128",
+        "edit0"
+      ]
+    },
+    "confirmation_included": false
+  },
+  "against_ontario_fixed": {
+    "4060": {
+      "fixed": {
+        "count": 350,
+        "first_end": 41727,
+        "last_end": 130816
+      },
+      "split": {
+        "count": 0,
+        "first_end": null,
+        "last_end": null
+      },
+      "again": {
+        "count": 396,
+        "first_end": 29951,
+        "last_end": 130816
+      }
+    },
+    "5070": {
+      "fixed": {
+        "count": 0,
+        "first_end": null,
+        "last_end": null
+      },
+      "split": {
+        "count": 0,
+        "first_end": null,
+        "last_end": null
+      },
+      "again": {
+        "count": 0,
+        "first_end": null,
+        "last_end": null
+      }
+    }
+  },
+  "against_gt1": {
+    "4060-iowa": {
+      "batch": 128,
+      "saved_mib": 2106,
+      "ratios": {
+        "prefill": 0.9227469359371402,
+        "decode": 0.9673527738493347
+      },
+      "median": {
+        "base": {
+          "prefill": 808.6472668939587,
+          "decode": 67.87805492033867
+        },
+        "tier": {
+          "prefill": 746.3767359073839,
+          "decode": 65.66202471068709
+        }
+      },
+      "free": {
+        "98304": 1599,
+        "131072": 1139
+      },
+      "paired_decode_ratio_4k": 0.9983662301839902
+    },
+    "5060": {
+      "batch": 64,
+      "saved_mib": 2106,
+      "ratios": {
+        "prefill": 0.9473150431727284,
+        "decode": 0.9580419970294
+      },
+      "median": {
+        "base": {
+          "prefill": 527.8016940781064,
+          "decode": 87.37798037681765
+        },
+        "tier": {
+          "prefill": 500.0885666840959,
+          "decode": 83.7117748166021
+        }
+      },
+      "free": {
+        "98304": 1487,
+        "131072": 1027
+      },
+      "paired_decode_ratio_4k": 1.0007068578708167
+    },
+    "5070": {
+      "batch": 64,
+      "saved_mib": 2106,
+      "ratios": {
+        "prefill": 0.9824916477002689,
+        "decode": 0.969176186794598
+      },
+      "median": {
+        "base": {
+          "prefill": 1007.2422694591583,
+          "decode": 134.92426980901897
+        },
+        "tier": {
+          "prefill": 990.3336160806425,
+          "decode": 130.77595453110226
+        }
+      },
+      "free": {
+        "98304": 1484,
+        "131072": 1024
+      },
+      "paired_decode_ratio_4k": 1.000421001377063
+    }
+  },
+  "development": {
+    "math": [
+      0,
+      12
+    ],
+    "reasoning": [
+      2,
+      12
+    ],
+    "instructions": [
+      0,
+      12
+    ],
+    "french": [
+      11,
+      12
+    ],
+    "japanese": [
+      5,
+      12
+    ],
+    "code": [
+      12,
+      12
+    ],
+    "edit-8K": [
+      3,
+      3
+    ],
+    "edit-32K": [
+      3,
+      3
+    ],
+    "edit-64K": [
+      3,
+      3
+    ],
+    "edit-96K": [
+      3,
+      3
+    ],
+    "edit-128K": [
+      3,
+      3
+    ]
+  },
+  "g0": {
+    "documents": 24,
+    "predictions": 49128,
+    "mismatches": {},
+    "nats": 0.9640490562447221,
+    "control_nats": 0.9640490562447221
+  }
+}
