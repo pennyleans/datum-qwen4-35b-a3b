@@ -11,7 +11,13 @@ require_file() {
     [ -n "$expected" ] && [ "${sum%% *}" = "$expected" ] || { echo "wrong $1" >&2; exit 1; }
 }
 mode=forward
-if [ "${1:-}" = --serve ]; then
+if [ "${1:-}" = --control ]; then
+    mode=control
+    shift
+    [ $# = 2 ] || { echo "expected --control MODEL TABLE" >&2; exit 2; }
+    require_file model_file "$1"
+    require_file table_file "$2"
+elif [ "${1:-}" = --serve ]; then
     mode=serve
     shift
     case $# in
@@ -45,6 +51,11 @@ python3 tools/vk/strict.py < "$work/base.asm" > "$work/strict.asm"
 spirv-as --target-env vulkan1.2 "$work/strict.asm" -o "$work/matrix.spv"
 spirv-val --target-env vulkan1.2 "$work/matrix.spv"
 run() { "$work/forward" "$work/matrix.spv" "$@"; }
+if [ "$mode" = control ]; then
+    build tools/vk/control.c
+    run "$(pin model_logits)" fixtures/model.ids "$1" "$2"
+    exit
+fi
 if [ "$mode" = serve ]; then
     serving() {
         "${CC:-cc}" -std=c17 -ffp-contract=off -O2 -Isrc -DDF_SCALAR -DDF_INFERENCE \
