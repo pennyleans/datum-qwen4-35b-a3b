@@ -647,6 +647,10 @@ static void mv(const df_ctx *c, const df_tensor *w, size_t row0, int n_in, int n
     a.q = (int8_t *)zalloc((size_t)n_in, 1); a.d = (float *)zalloc((size_t)(n_in / 32), sizeof(float));
     a.sub = (int32_t *)zalloc((size_t)(n_in / 32), sizeof(int32_t));
     c->K->act32(x, &a);
+#ifdef DF_VK_PROBE
+    /* We submit the whole matrix to the probe. It splits by buffer size. */
+    c->K->int_matvec(w->type, base, n_in, n_out, &a, y);
+#else
     int nc = (n_out + 31) / 32, i;     /* index declared outside: MSVC's OpenMP 2.0 wants that form */
 #ifdef _OPENMP
     #pragma omp parallel for schedule(static) num_threads(c->threads) if (c->threads > 1 && (long)n_in * n_out >= 200000)
@@ -655,6 +659,7 @@ static void mv(const df_ctx *c, const df_tensor *w, size_t row0, int n_in, int n
         int r0 = i * 32, nr = n_out - r0 < 32 ? n_out - r0 : 32;
         c->K->int_matvec(w->type, base + (size_t)r0 * rb, n_in, nr, &a, y + r0);
     }
+#endif
     free(a.q); free(a.d); free(a.sub);
 }
 static void mv_plain(const df_ctx *c, const df_tensor *w, size_t row0, int n_in, int n_out, const float *x, float *y) {

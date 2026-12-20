@@ -24,3 +24,24 @@ refusal with FMA masked and detects two independently changed shaders.
 Set `NATIVE_PROBE=1` to also run the same cases without the subnormal
 guards. This is a driver diagnostic. A match on finite samples cannot
 establish a general denormal guarantee or full-model correctness.
+
+## Forward pass with Vulkan matrix products
+
+Run `sh tools/vk/forward.sh` for the tiny GT and MTP fixtures. For the
+release weights, supply the absolute paths to the model and engram files
+in that order. The script checks both file digests before running.
+Set `VK_AUDIT=1` to recompute each projection with the CPU reference
+and stop on the first differing word.
+
+The probe uses a private build with `DF_VK_PROBE` to submit each coded
+matrix as a unit. It stages weights and inputs through a fixed buffer,
+dispatches one group per output row and waits for the results. The scalar
+graph runs on the host, including activation quantization, attention,
+nonlinear functions, state and token selection. No matrix type falls back
+to a CPU product. The timing includes transfers and synchronization.
+This tests correctness and does not measure a resident backend.
+
+The test checks the chained logits digest at each batch size and compares
+every output word to the step run. It checks both checkpoint rewind and
+stash import. With an MTP block and a generated continuation, it also
+compares decoding with three drafts to plain steps.

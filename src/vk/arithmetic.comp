@@ -35,9 +35,22 @@ uint packedTerm(uint row, uint k, uint acc) {
     return fma32(floatBitsToUint(float(s)), mul32(d, x[offsetD + k]), acc);
 }
 
+#ifdef MATRIX
+#include "matrix.glsl"
+#endif
+
 void main() {
     uint j = gl_LocalInvocationIndex;
     uint row = gl_WorkGroupID.x;
+    uint acc = 0;
+#ifdef MATRIX
+    if (op == 0u || op == 1u || op == 30u) {
+        for (uint k = j; k < n; k += 32u)
+            acc = plainTerm(row, k, acc);
+    } else if (op < 1001u) {
+        for (uint k = j; k < n/32u; k += 32u)
+            acc = codedTerm(row, k, acc);
+#else
     if (op == 0u) {
         uint i = gl_GlobalInvocationID.x;
         if (i >= n) return;
@@ -49,10 +62,10 @@ void main() {
         y[5*i+4] = exactFma(a, b, c);
         return;
     }
-    uint acc = 0;
     if (op == 1u) {
         for (uint k = j; k < n; k += 32u)
             acc = fma32(x[row*n+k], x[offsetQ+k], acc);
+#endif
     } else {
         for (uint k = j; k < n / 32u; k += 32u)
             acc = packedTerm(row, k, acc);
