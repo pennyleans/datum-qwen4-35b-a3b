@@ -11,6 +11,16 @@
 #include "df_fwd.h"
 
 typedef unsigned long long u64;
+#ifdef DF_EXPERT_TIER
+#ifdef DF_SM80
+KERNEL_M k_tier_v1_m(void) {}
+#else
+#include "df_tier.cuh"
+#endif
+#define EXPERT_POS(b, e) ((b)->aux ? ((const int *)(b)->aux)[e] : (e))
+#else
+#define EXPERT_POS(b, e) (e)
+#endif
 #define CF(p) ((const float *)(p))
 #define MF(p) ((float *)(p))
 #define MI(p) ((int *)(p))
@@ -766,7 +776,7 @@ DEV float mv_row(int t, const df_job *jobs, int njobs, const int *pp, int deep, 
     const df_job *b = jobs + j;
     r -= b->row0;
     u64 row = (u64)r;
-    if (b->pick) row += (u64)((const int *)b->pick)[b->pick_i] * (u64)b->pick_rows;
+    if (b->pick) row += (u64)EXPERT_POS(b, ((const int *)b->pick)[b->pick_i]) * (u64)b->pick_rows;
     float v;
     /* tab: the GT kernels (family 1001) decode the planes' bytes from the block's table (gt_tab_fill) */
     const int tab = T == 1001;
@@ -1627,7 +1637,7 @@ DEV void ffn_out_body(int t, const df_dev *g, const df_job *jobs, int TE, int TS
             if (a <= U) {
                 const df_job *b = jobs + a;
                 u64 row = (u64)i;
-                if (b->pick) row += (u64)((const int *)b->pick)[b->pick_i] * (u64)b->pick_rows;
+                if (b->pick) row += (u64)EXPERT_POS(b, ((const int *)b->pick)[b->pick_i]) * (u64)b->pick_rows;
                 y = lane_one(b, row, a == U ? TYPE_OF(b, TS) : TYPE_OF(b, TE), s & (L - 1), TE == 1001);
             }
             y = grp_sum(y, L, s);
@@ -1637,7 +1647,7 @@ DEV void ffn_out_body(int t, const df_dev *g, const df_job *jobs, int TE, int TS
     } else for (int a = 0; a <= U; a++) {
         const df_job *b = jobs + a;
         u64 row = (u64)i;
-        if (b->pick) row += (u64)((const int *)b->pick)[b->pick_i] * (u64)b->pick_rows;
+        if (b->pick) row += (u64)EXPERT_POS(b, ((const int *)b->pick)[b->pick_i]) * (u64)b->pick_rows;
         float y;
         if (TE == TS) y = ROW_DOT(b, b->w, b->ws, row, 0, TYPE_OF(b, TE));
         else y = a == U ? ROW_DOT(b, b->w, b->ws, row, 0, TYPE_OF(b, TS)) : ROW_DOT(b, b->w, b->ws, row, 0, TYPE_OF(b, TE));
@@ -4109,7 +4119,7 @@ DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
     if (16 * tw >= F) return;
     const df_job *b = jobs;
     const int nrow = F - 16 * tw < 16 ? F - 16 * tw : 16, ty = TYPE_OF(b, T);
-    const u64 row0 = (u64)ex * (u64)b->pick_rows + (u64)(16 * tw);
+    const u64 row0 = (u64)EXPERT_POS(b, ex) * (u64)b->pick_rows + (u64)(16 * tw);
     M_ROUNDS(ncol) {
         cols_t C;
 #ifdef DF_PACKED_EXPERT
@@ -4316,7 +4326,7 @@ DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
     if (16 * tw >= E) return;
     const df_job *b = jobs;
     const int nrow = E - 16 * tw < 16 ? E - 16 * tw : 16, ty = TYPE_OF(b, T);
-    const u64 row0 = (u64)ex * (u64)b->pick_rows + (u64)(16 * tw);
+    const u64 row0 = (u64)EXPERT_POS(b, ex) * (u64)b->pick_rows + (u64)(16 * tw);
 #if defined(DF_PACKED_EXPERT) && DF_MG == 4
     if (T == 12) {
         const u8 *packed = pq + (u64)gi * 20480;

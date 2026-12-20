@@ -145,6 +145,9 @@ int main(int argc, char **argv) {
     }
     check(!ferror(stdin) && rows > 0, "empty or broken input");
 #if defined(DF_CUDA) || defined(DF_METAL)
+#ifdef DF_CUDA
+    df_card_report(c,stderr);
+#endif
     df_card_free(c);
 #else
     df_ctx_free(c);

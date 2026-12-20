@@ -1,0 +1,22 @@
+#!/bin/sh
+# Private Linux CUDA runner with the frozen GT1 expert placement. Leave shipped PTX alone.
+set -eu
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
+here=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$here"
+. tools/cc.sh
+python3 - "$out/tier_layout.h" <<'PY'
+from pathlib import Path
+import hashlib,sys
+data=Path("tools/successor/receipts/activation/warm.layout").read_bytes()
+if hashlib.sha256(data).hexdigest()!="463cbb49841d95d56e88b0a3dc998f924e488fb3036b3e295f223e06838b8262":
+    raise ValueError("unexpected expert layout")
+Path(sys.argv[1]).write_text("static const unsigned char df_tier_layout[10320]={\n"+
+     "".join(",".join(map(str,data[i:i+32]))+",\n" for i in range(0,len(data),32))+"};\n")
+PY
+"$cc" -std=c17 -O3 -ffp-contract=off -Wall -Wextra -Isrc -I"$out" -DDF_EXPERT_TIER -DDF_CUDA -fopenmp \
+    tools/successor/probe.c src/df_model.c src/df_gguf.c src/df_math.c src/df_trig.c src/df_common.c \
+    src/df_ref.c src/sha256.c src/df_card.c -ldl -lm -o "$out/tier"
+mkdir -p "$out/ptx"
+DF_FLAGS="-DDF_KV=8 -DDF_EXPERT_TIER" sh build_ptx.sh "$out/ptx"

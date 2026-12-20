@@ -162,6 +162,10 @@ static double now(void) {
 #endif
 
 struct df_card {
+#ifdef DF_EXPERT_TIER
+    cu_ptr tier_data[40];
+    void *tier_host[40], *tier_plan, *tier_fill;
+#endif
     const df_model *m;
     int n_ctx, pos, bad;
     int32_t *tok;
@@ -711,6 +715,10 @@ static void slots_up(df_card *c) {
     free(im);
 }
 
+#ifdef DF_EXPERT_TIER
+#include "df_tier_host.h"
+#endif
+
 df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *name, int cap, uint8_t ptx_sha[32]) {
     df_card *c = (df_card *)xalloc(1, sizeof *c);
     upt.t0 = tick();
@@ -898,6 +906,9 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         c->rec = room(c, n);
     }
     size_t rec_off = 0;
+#ifdef DF_EXPERT_TIER
+    tier_open(c);
+#endif
 
     for (int il = 0; il < m->n_layer + draft; il++) {
         const df_layer *y = &m->L[il];
@@ -982,6 +993,9 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             int per = y->gate_up_exps ? 2 * F : F;
             place_next = opt_place; j = job(c, tg, 0, E, F, y->rot_in ? c->xr : g->cur, g->g + 4 * (cu_ptr)(a * F), DF_POST_SWIGLU);
             j->pick = g->pick; j->pick_i = a; j->pick_rows = per;
+#ifdef DF_EXPERT_TIER
+            if (il<40) j->aux=c->tier_data[il]+offsetof(df_tier,gates);
+#endif
             second(c, j, tu, y->gate_up_exps ? (size_t)F : 0);
         }
         q_carry = !y->rot_in;   /* the stage before (ffn_in) read cur, and nothing writes it in between; H_64 cur has codes of its own */
@@ -990,6 +1004,9 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         for (int a = 0; a < U; a++) {
             j = job(c, y->down_exps, 0, F, E, g->g + 4 * (cu_ptr)(a * F), 0, DF_POST_NONE);
             j->pick = g->pick; j->pick_i = a; j->pick_rows = E;
+#ifdef DF_EXPERT_TIER
+            if (il<40) j->aux=c->tier_data[il]+offsetof(df_tier,downs);
+#endif
         }
         job(c, y->down_shexp, 0, Fs, E, g->g + 4 * (cu_ptr)(U * F), 0, DF_POST_NONE);
         L->down_qk8 = fam(y->down_exps->type) == 12 && y->down_shexp->type == 8;
@@ -1104,6 +1121,10 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 
 void df_card_free(df_card *c) {     /* card memory goes with the process */
     if (!c) return;
+#ifdef DF_EXPERT_TIER
+    wait_all();
+    for (int i=0;i<40;i++) pin_free(c->tier_host[i]);
+#endif
     DIAG(free(c->trace_buf));
     free(c->ck_host); free(c->ck_pos);
     free(c->tok); free(c->rp); free(c->img); free(c);
@@ -1584,6 +1605,15 @@ static void ffn(df_card *c, clayer *L) {
     kick(c, c->k_route, (size_t)((g->n_expert + per_warp - 1) / per_warp) * 32, r, 3);
 #else
     kick(c, c->k_route, (size_t)g->n_expert * 32, r, 3);
+#endif
+#ifdef DF_EXPERT_TIER
+    if (L-c->L<40) {
+        cu_ptr meta=c->tier_data[L-c->L],pick=at(c,g->pick);
+        int n=c->nb?c->nb:1;
+        void *args[]={&meta,&pick,&c->slab,&n};
+        fire(c,c->tier_plan,256,256,args);
+        fire(c,c->tier_fill,128*256,256,args);
+    }
 #endif
     if (mpass(c) && L->ffn_m && !TAPPED(c, L)) {     /* the pass's (position, pick) pairs expert by expert: a tile's weights serve up to 32 of them */
         int gmax = (c->nb * g->n_used + 31) / 32 + g->n_expert, perx = (g->F + 15) / 16 * 32, perd = (g->E + 15) / 16 * 32;

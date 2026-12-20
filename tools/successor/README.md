@@ -239,3 +239,38 @@ python3 "$t/transfers.py" "$p/warm.json" "$p/warm.csv"
 ```
 
 The layout and request schedule are regenerated without an answer key. Only route IDs from calibration determine placement. For the earlier [short probe](receipts/activation/probe.csv), use `--cut 2112 --suffix 128` and a different output name. The transfer experiment uses CPU replay of the slot decisions. Both copy methods receive the same list. The first uses asynchronous host-to-device copies. The second launches one GPU kernel per nonempty layer request to gather bytes from mapped host memory.
+
+## Live CUDA expert placement
+
+The private `DF_EXPERT_TIER` experiment uses the original GT1 GGUF and INT8 cache. Each layer chooses experts as usual. A CUDA block records the first request for each ID across the entire pass. It protects hits and assigns misses to unused slots or the oldest unrequested experts. Extra requests share a scratch buffer across sequential layers. The GPU copies the three original packed projections from mapped, pinned host memory. Only the physical row indices change. A token's eight original IDs, probabilities and accumulation order stay intact. These two launches also run in the captured decode graph. The non-tier build reproduces both original INT8 PTX files byte for byte.
+
+The [small-record stress test](receipts/live/stress.log) compares all 40 placement tables with an independent CPU queue. It requests up to 1,024 positions per pass, including every expert. It covers graph replay, simultaneous requests, eviction and scratch reuse. We check every requested gate, up and down record on every pass. Size is scaled for this test. Full-model results are a separate requirement.
+
+```sh
+t=tools/successor
+live="$work/live"
+sh "$t/build_live.sh" "$live"
+g++ -std=c++17 -O3 -Wall -Wextra -Isrc -I"$live" -I/usr/local/cuda/include \
+    "$t/live_test.cpp" -L/usr/lib/wsl/lib -lcuda -o "$live/live_test"
+"$live/live_test" "$live/ptx/df_fwd.ptx"
+python3 "$t/live_panel.py" prepare "$work" "$live"
+cp "$work/gpu" "$live/base"
+mkdir -p "$live/ptx8"
+DF_FLAGS=-DDF_KV=8 sh build_ptx.sh "$live/ptx8"
+cp "$t/physical.sh" "$live/execute"
+# Stage the exact GT1 and selector files locally as base.dpf and table.dpf in $live.
+(
+  cd "$live"
+  mkdir results
+  sha256sum base.dpf > base.sha
+  sha256sum table.dpf > table.sha
+  sha256sum base tier ptx8/df_fwd*.ptx ptx/df_fwd*.ptx *.ids base.sha table.sha > manifest
+  sha256sum -c manifest > results/manifest.log
+  sha256sum -c base.sha table.sha > results/pins.log
+  nvidia-smi --query-gpu=name,driver_version,memory.total,memory.free --format=csv > results/device.csv
+  bash execute > run.log 2>&1
+)
+python3 "$t/live_panel.py" assess "$work" "$live/results"
+```
+
+The physical panel uses the same weights and different binaries. The original paired quantization test still requires new weights. Use a single physical GPU. Leave the frozen keys on the grading machine. The 14-row smoke panel takes ten short prompts, three 8K edits and a reset from the dev set. Four G0 documents test the full vocabulary loss. The two capacity runs use batch 256 and explicitly continue through stop tokens. The matched 64K measurements alternate the base and tier builds four times at batch 128, discarding the first pair for speed. Verify every ID and last prompt logit hash, including the 128K comparison to the earlier 24 GB reference. Record misses and failures as well as successes. This check does not confer a release pass.
