@@ -141,8 +141,8 @@ typedef void (*df_ffn_tap_fn)(void *user, int pos, int layer, const float *rec, 
 void df_card_ffn_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *user);
 #endif
 
-int df_card_kv(int fmt);    /* an experiment, not the law: the attention cache as binary16 (16), byte codes a scale a run of 32 (8),
-                              or ternary codes (3), 0 binary32; before df_card_new. A card refuses kernels built with another DF_KV. */
+int df_card_kv(int fmt);    /* an experiment, not the law: the attention cache in integer codes with an exponent byte a run of 32:
+                              int16 (16), int8 (8) or ternary (3); 0 binary32. Before df_card_new. A card refuses kernels built with another DF_KV. */
 #ifndef DF_INFERENCE
 int df_card_regs(int n);    /* a measurement: the most registers a thread of the tensor-core module may take (0: the driver's choice) */
 /* Whether the tensor-core kernels are loaded; then sha is the SHA-256 of their PTX. */
