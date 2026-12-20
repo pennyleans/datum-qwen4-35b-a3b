@@ -2,12 +2,17 @@
  * usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid [--cells-out F] [--cells-ref F]]
  *           [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph]
  *           [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par|--no-par] [--fuse N] [--prefill] [--batch N]
- *           [--tensor 0|1] [--place 0|1] [--host-release 0|1] [--step-first K] [--mtp D [--oracle FILE]] [--seqs] MODEL.gguf [MORE.gguf ...]
+ *           [--tensor 0|1] [--place 0|1] [--host-release 0|1] [--step-first K] [--mtp D [--oracle FILE]] [--seqs]
+ *           [--pos-digests FILE] MODEL.gguf [MORE.gguf ...]
  * --seqs     with --prefill: each line of the ids file is a text of its own, fed from position 0 on a
  *            fresh context (df_card_reset) with the weights loaded once; the logits rows go out text by
  *            text, and each text gets its own "logits digest" line, the one a run on that line alone
  *            prints. Not with --greedy, --mtp, --grid, --check, --last or --step-first
  * --stop     end the generation after a step that picks this token id (repeatable, up to 8)
+ * --pos-digests FILE  one line per position with logits: "pos SHA-256 argmax" (the logits as
+ *            float32 little-endian). Two runs' files differ first at the first position whose logits
+ *            differ: rerun up to that position with --grid --check avx2 to name the layer.
+ *            Not with --pick-card or --seqs
  * --mtp D    generate with D drafts of the MTP block per trunk pass (df_card_generate; D = 0: one
  *            token a pass); the block follows the prompt too. Same tokens, digest and grid as
  *            without it. With --check the CPU generates the same positions plainly (df_generate)
@@ -190,8 +195,8 @@ static void on_logits(void *user, int pos, const float *lg) {
 }
 
 int main(int argc, char **argv) {
-    const char *ptx = NULL, *ids = NULL, *lout = NULL, *check = NULL, *dry = NULL, *paths[8], *c_out = NULL, *c_ref = NULL;
-    int threads = 1, n_ctx = 0, last = 0, greedy = 0, np = 0, grid = 0, profile = 0, kernels = 0;
+    const char *ptx = NULL, *ids = NULL, *lout = NULL, *check = NULL, *dry = NULL, *pdout = NULL, *paths[8], *c_out = NULL, *c_ref = NULL;
+    int threads = 1, kvf = 0, n_ctx = 0, last = 0, greedy = 0, np = 0, grid = 0, profile = 0, kernels = 0;
 #ifdef DF_EMU
     int graph = 0;      /* host emulation records launches only with --graph */
 #else
@@ -206,6 +211,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--ctx") && i + 1 < argc) n_ctx = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ids") && i + 1 < argc) ids = argv[++i];
         else if (!strcmp(argv[i], "--logits") && i + 1 < argc) lout = argv[++i];
+        else if (!strcmp(argv[i], "--pos-digests") && i + 1 < argc) pdout = argv[++i];
         else if (!strcmp(argv[i], "--greedy") && i + 1 < argc) greedy = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--stop") && i + 1 < argc && n_stop < 8) stop[n_stop++] = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--check") && i + 1 < argc) check = argv[++i];
@@ -231,6 +237,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--tensor") && i + 1 < argc) tensor = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--place") && i + 1 < argc) place = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--host-release") && i + 1 < argc) hrel = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--kv") && i + 1 < argc) { kvf = atoi(argv[++i]); if (df_card_kv(kvf)) { fprintf(stderr, "refused: --kv takes 0, 16, 8 or 3\n"); return 2; } }
         else if (!strcmp(argv[i], "--regs") && i + 1 < argc) { if (df_card_regs(atoi(argv[++i]))) { fprintf(stderr, "refused: --regs takes 0 to 255\n"); return 2; } }
         else if (!strcmp(argv[i], "--step-first") && i + 1 < argc) first = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--mtp") && i + 1 < argc) mtp = atoi(argv[++i]);
@@ -274,11 +281,11 @@ int main(int argc, char **argv) {
         else { fprintf(stderr, "refused: more than 8 files\n"); return 2; }
     }
     if (!ptx || !ids || np == 0) {
-        fprintf(stderr, "usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid [--cells-out FILE] [--cells-ref FILE]] [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph] [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par|--no-par] [--fuse N] [--prefill] [--batch N] [--tensor 0|1] [--step-first K] [--mtp D [--oracle FILE]] MODEL.gguf [MORE.gguf]\n");
+        fprintf(stderr, "usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid [--cells-out FILE] [--cells-ref FILE]] [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph] [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par|--no-par] [--fuse N] [--prefill] [--batch N] [--tensor 0|1] [--step-first K] [--mtp D [--oracle FILE]] [--pos-digests FILE] MODEL.gguf [MORE.gguf]\n");
         return 2;
     }
-    if (pickc && (check || lout || seqs)) { fprintf(stderr, "refused: --pick-card takes none of --check, --logits, --seqs\n"); return 2; }
-    if ((c_out || c_ref) && !grid) { fprintf(stderr, "refused: --cells-out and --cells-ref take --grid\n"); return 2; }
+    if (pickc && (check || lout || seqs || pdout)) { fprintf(stderr, "refused: --pick-card takes none of --check, --logits, --seqs, --pos-digests\n"); return 2; }
+    if (seqs && pdout) { fprintf(stderr, "refused: --seqs takes no --pos-digests\n"); return 2; }
 #ifdef DF_METAL
     if (pickc) { fprintf(stderr, "refused: --pick-card is not on Metal yet\n"); return 2; }
 #endif
@@ -362,6 +369,8 @@ int main(int argc, char **argv) {
     }
     printf("weights on the card in %.1f s\n", now() - t0);
     df_ctx *cpu = K ? df_ctx_new(m, K, n_ctx, threads) : NULL;
+    if (cpu) df_ctx_kv(cpu, kvf);
+    if (kvf) printf("kv cache format %d (experiment, not the law)\n", kvf);
 #ifdef DF_CUDA
     if (!cpu) {
         const double up = (double)df_card_host_released() / 1073741824.0;     /* bytes advised: the sweep covers the files again */
@@ -498,6 +507,16 @@ int main(int argc, char **argv) {
     df_hex(chain, 32, hex);
     if (seqs) printf("%d texts\n", n_seq);
     else if (!pickc || total <= n_tok) printf("logits digest %s\n", hex);
+    if (pdout) {        /* the positions the logits digest chains, one line each */
+        FILE *pf = fopen(pdout, "w");
+        if (!pf) { fprintf(stderr, "refused: cannot write %s\n", pdout); return 3; }
+        for (int i = last ? n_tok - 1 : 0; i < total; i++) {
+            char h[65];
+            df_hex(lsha + 32 * (size_t)i, 32, h);
+            fprintf(pf, "%d %s %d\n", i, h, top[i]);
+        }
+        if (fclose(pf)) { fprintf(stderr, "refused: cannot write %s\n", pdout); return 3; }
+    }
     if (!seqs && total > n_tok) {       /* the picks from the last prompt position on */
         uint8_t *ib = (uint8_t *)malloc(4 * (size_t)(total - n_tok + 1));
         if (!ib) { fprintf(stderr, "refused: host memory\n"); return 3; }

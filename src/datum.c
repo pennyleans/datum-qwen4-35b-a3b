@@ -12,7 +12,7 @@
  *           each on one line (ask's PROMPT_COUNT 0 output); the context keeps what the next prompt shares,
  *           and the stash what it set aside
  * FLAGS: --ctx N (positions), --keep N (checkpoints), --max N (answer ids), --effort xhigh|high|low|off,
- *   --think-max N (default 3000; 0: no limit), --temp T --top-k K --top-p P --seed S (L-7; temp 0 is greedy), --hide-think, --name NAME, --segments (ids),
+ *   --think-max N (default 3000; 0: no limit), --kv 0|16|8|3 (experiment: the attention cache in integer codes), --temp T --top-k K --top-p P --seed S (L-7; temp 0 is greedy), --hide-think, --name NAME, --segments (ids),
  *   --host H --port P --receipts DIR --stash-mb N --store DIR --store-mb N --keep-alive S --api-key KEY --think-inline --cors-all (serve),
  *   --mmproj FILE (the vision tower: pictures in chat requests) --image-max-tokens N (rows a picture may take, 8 .. 4096). */
 #define _POSIX_C_SOURCE 200809L
@@ -169,7 +169,7 @@ int main(int argc, char **argv) {
         "usage: datum chat|serve|ids|feed [FLAGS] TARGET MODEL [TABLE]\n"
         "       datum replay [FLAGS] TARGET RECEIPT MODEL [TABLE]\n"
         "  TARGET: the PTX file (CUDA), the Metal source (Metal) or the CPU thread count; --target T also gives it\n"
-        "  FLAGS: --ctx N --keep N --max N --effort xhigh|high|low|off --think-max N (3000; 0 none)\n"
+        "  FLAGS: --ctx N --keep N --max N --effort xhigh|high|low|off --think-max N (3000; 0 none) --kv 0|16|8|3 (experiment: the attention cache in integer codes)\n"
         "         --temp T --top-k K --top-p P --seed S\n"
         "         --hide-think (chat) --segments (ids) --name NAME --host H --port P --api-key KEY --receipts DIR\n"
         "         --stash-mb N --store DIR --store-mb N --keep-alive S (300; 0 never) --think-inline --cors-all (serve) --mmproj FILE --image-max-tokens N\n";
@@ -211,6 +211,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(f, "--think-max")) { if (number(x, 0, 1 << 20, &v)) { fprintf(stderr, "refused: --think-max %s\n", x); return 2; } cfg.think_max = (int)v; }
         else if (!strcmp(f, "--keep-alive")) { if (number(x, 0, 1 << 30, &v)) { fprintf(stderr, "refused: --keep-alive %s\n", x); return 2; } cfg.keep_alive = (int)v; }
         else if (!strcmp(f, "--worker")) { if (number(x, 0, 1 << 20, &v)) { fprintf(stderr, "refused: --worker %s\n", x); return 2; } cfg.worker = (int)v; }   /* serve starts it */
+        else if (!strcmp(f, "--kv")) { if (number(x, 0, 16, &v) || df_run_kv((int)v)) { fprintf(stderr, "refused: --kv takes 0, 16, 8 or 3\n"); return 2; } }
         else if (!strcmp(f, "--stash-mb")) { if (number(x, 0, 1 << 22, &v)) { fprintf(stderr, "refused: --stash-mb %s\n", x); return 2; } cfg.stash_mb = (int)v; }
         else if (!strcmp(f, "--store-mb")) { if (number(x, 0, 1 << 24, &v)) { fprintf(stderr, "refused: --store-mb %s\n", x); return 2; } cfg.store_mb = (int)v; }
         else if (!strcmp(f, "--store")) cfg.store = x;

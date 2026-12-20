@@ -74,6 +74,9 @@ struct df_run {
 #define B_LAYOUT "cpu"
 #endif
 
+static int run_kv;
+int df_run_kv(int fmt) { if (fmt != 0 && fmt != 16 && fmt != 8 && fmt != 3) return 1; run_kv = fmt; return 0; }
+
 df_run *df_run_open(const char *target, const char **paths, int n_paths, int n_ctx, int n_keep, char *err, int cap) {
     if (n_ctx < 2 || n_keep < 1) { snprintf(err, (size_t)cap, "context of %d positions with %d checkpoints", n_ctx, n_keep); return NULL; }
     df_run *r = (df_run *)calloc(1, sizeof *r);
@@ -99,6 +102,7 @@ df_run *df_run_open(const char *target, const char **paths, int n_paths, int n_c
 #ifdef DF_CUDA
     df_card_host_release(1);
 #endif
+    df_card_kv(run_kv);
     r->c = df_card_new(r->m, n_ctx, target, name, (int)sizeof name, NULL);
     int queued = df_card_graph(r->c, DF_CARD_GRAPH);
 #ifdef DF_CUDA
@@ -123,6 +127,7 @@ df_run *df_run_open(const char *target, const char **paths, int n_paths, int n_c
     if (!r->lg || !(r->c = df_ctx_new(r->m, r->k, n_ctx, r->threads)) || df_ctx_keep(r->c, n_keep)) {
         snprintf(err, (size_t)cap, "host memory for %d positions", n_ctx); df_run_close(r); return NULL;
     }
+    df_ctx_kv(r->c, run_kv);
     snprintf(r->device, sizeof r->device, "CPU (%s, %d threads)", r->k->name, r->threads);
 #endif
     return r;

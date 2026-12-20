@@ -58,7 +58,7 @@ int df_card_options(int block, int block_wide, int block_deep, int f32_down, int
  * takes card memory for its buffers (about 2 MB on the 35B model). Nonzero on a bad count. */
 int df_card_slots(int n);
 /* For a prompt that needs only its last logits, all slots can share the output
- * buffer. Up to 2048 positions. A request for earlier logits then fails. */
+ * buffer. Up to 2048 positions. A request for earlier logits or CUDA drafting then fails. */
 int df_card_last_slots(int n);
 /* Before df_card_new: 1 (the default) lets a prefill pass run its coded products on the integer
  * tensor cores where the card has them (sm_80 on, with ptx/df_fwd80.ptx beside the PTX file); 0
@@ -124,7 +124,7 @@ void df_card_reset(df_card *c);
 int df_card_pos(const df_card *c);
 int df_card_rpos(const df_card *c);
 /* Checkpoints, as df_ctx_keep, df_ctx_save and df_ctx_back (df_model.h): the recurrent region and the
-   trunk's last residual streams, copied on the card. */
+   trunk's last residual streams. CUDA can keep completed checkpoints in host memory. */
 int df_card_keep(df_card *c, int n);
 int df_card_save(df_card *c, int slot);
 int df_card_back(df_card *c, int slot);
@@ -146,6 +146,8 @@ typedef void (*df_ffn_tap_fn)(void *user, int pos, int layer, const float *rec, 
 void df_card_ffn_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *user);
 #endif
 
+int df_card_kv(int fmt);    /* an experiment, not the law: the attention cache in integer codes with an exponent byte a run of 32:
+                              int16 (16), int8 (8) or ternary (3); 0 binary32. Before df_card_new. A card refuses kernels built with another DF_KV. */
 #ifndef DF_INFERENCE
 int df_card_regs(int n);    /* a measurement: the most registers a thread of the tensor-core module may take (0: the driver's choice) */
 /* Whether the tensor-core kernels are loaded; then sha is the SHA-256 of their PTX. */

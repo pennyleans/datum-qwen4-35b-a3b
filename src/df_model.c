@@ -439,6 +439,7 @@ struct df_ctx {
     int n_ctx, pos, threads, bad;
     int rpos;                     /* the RoPE position of the next text token (pos until a picture) */
     int32_t *rp;                  /* [cell][3]: the RoPE position t, y, x each cell took */
+    int kv;                       /* the cache format of the experiment --kv (df_kv_round); 0 binary32, the law */
 #ifndef DF_INFERENCE
     int ed1;                      /* 1 = edition 1 of L-5 (float form on coded weights); not a law run */
     df_tap_fn tap; void *tap_user;
@@ -518,6 +519,7 @@ void df_ctx_free(df_ctx *c) {
 int df_ctx_pos(const df_ctx *c) { return c->pos; }
 int df_ctx_rpos(const df_ctx *c) { return c->rpos; }
 int df_ctx_size(const df_ctx *c) { return c->n_ctx; }
+void df_ctx_kv(df_ctx *c, int fmt) { c->kv = fmt; }
 
 /* ---- checkpoints ---- */
 
@@ -816,6 +818,7 @@ static int qsa(df_ctx *c, int il, float *cur) {
 
     /* indexer: raw key, pooled key of the block this token closes, query */
     mv(c, y->idx_k, 0, E, id, cur, kraw);
+    df_kv_round(c->kv, kraw, id);     /* --kv: the raw key as the cache holds it (no-op for binary32) */
     if ((p + 1) % kp == 0) {
         int j = p / kp, first = p - kp + 1;
         float *pk = c->ip[il] + (size_t)j * id;
@@ -872,6 +875,7 @@ static int qsa(df_ctx *c, int il, float *cur) {
     mv(c, y->wk, 0, E, hd * nkv, cur, kv);
     for (int g = 0; g < nkv; g++) { K->rmsnorm(kv + g * hd, y->k_norm, hd, m->eps, kcur + g * hd); rope(c, kcur + g * hd); }
     mv(c, y->wv, 0, E, hd * nkv, cur, vcur);
+    df_kv_round(c->kv, kcur, nkv * hd); df_kv_round(c->kv, vcur, nkv * hd);
     TAP("Kcur", il, kcur, nkv * hd);
     TAP("Vcur", il, vcur, nkv * hd);
 

@@ -40,6 +40,7 @@ static int opt_last;
 static int opt_slots = 1;   /* positions a prefill pass can hold */
 static int opt_tensor = 1;  /* a prefill pass runs its coded products on the integer tensor cores (_m kernels) where the card has them */
 static int opt_mma_min = DF_CARD_MMA_MIN; /* ... when it holds at least this many positions (fewer: each position's step bodies, the _b twins) */
+static int opt_kv;          /* the attention cache's cell format (df_card_kv; the module must be built with the same DF_KV) */
 static int opt_short = DF_CARD_SHORT;     /* a pass of at most this many positions reads each row with no pick once for all of them (the _t kernels; 0: never) */
 static int opt_short_kinds = DF_CARD_SHORT_KINDS;     /* which of the _t forms (bits in KT order) such a pass takes */
 static int opt_attn = 3;    /* a step's attention: 1 the softmax a block a head (else a warp), 2 the value sums a block per (two heads, 32 elements)
@@ -48,6 +49,7 @@ static int opt_attn = 3;    /* a step's attention: 1 the softmax a block a head 
 void *df_fwd_emu_lookup(const char *name);
 void df_fwd_emu_launch(void *fn, unsigned threads, unsigned bx, void **params);
 static void *kfn(const char *n) { void *f = df_fwd_emu_lookup(n); if (!f) refuse(n, 0); return f; }
+static void *kfind(const char *n) { return df_fwd_emu_lookup(n); }
 static void *kfn_m(const char *n) { return opt_tensor ? kfn(n) : NULL; }
 static void go(void *fn, size_t threads, unsigned bx, void **p) { df_fwd_emu_launch(fn, (unsigned)((threads + bx - 1) / bx * bx), bx, p); }
 static void wait_all(void) {}
@@ -94,6 +96,7 @@ static inline int dev_sm_count(void) { return 0; }
 #else
 static void *fwd_mod, *fwd80_mod;     /* fwd80_mod: the tensor-core kernels (ptx/df_fwd80.ptx), on a card from sm_80 on */
 static void *kfn(const char *n) { return function_in(fwd_mod, n); }
+static void *kfind(const char *n) { void *f; return cu.module_function(&f, fwd_mod, n) ? NULL : f; }
 static void *kfn_m(const char *n) { return fwd80_mod ? function_in(fwd80_mod, n) : NULL; }
 static void go(void *fn, size_t threads, unsigned bx, void **p) { launch_q(fn, (unsigned)((threads + bx - 1) / bx), bx, p); }
 static void wait_all(void) { cu_wait(); }
@@ -129,7 +132,7 @@ typedef struct {
     int down_qk8, down_gt8, down_gt;               /* ffn_down: experts in a 4 or 5 bit K type (in GT1_XS or GT2_XS), the shared expert in Q8_0; experts in GT1_XS or GT2_XS */
     int ffn_m;                                     /* a pass can take the experts' products on the tensor cores, pairs grouped by expert */
     int rot_in, rot_mid;                           /* edition 3, L-5b: the routed experts read H_64 cur (xr) and H_64 h (in place) */
-    cu_ptr pc[4];               /* attention layers: kc, vc, ir (a row a position) and ip (a row a pool), for the stash */
+    cu_ptr pc[7];               /* attention layers, for the stash: kc, vc, ir (a row a position), ip (a row a pool), ks, vs, is (--kv: a row a position; else 0) */
     cu_ptr L, hc_norm[2];
 } clayer;
 enum { GTIERS = 16 };       /* 4 tiers of kept cells (steps that keep every cell), then tiers of visible pools (steps that select) */
@@ -212,14 +215,15 @@ struct df_card {
     int n_gdep, n_gbase, n_gnew, par;
     kern k_act32, k_mv, k_mv_q8, k_mv_qk, k_mv_q6, k_mv_iq4, k_mv_deep, k_mv_q8_deep, k_rms, k_out_res, k_out_res_q8, k_up_mix, k_up_mix_q6,
          k_finite, k_gdn_conv, k_gdn_ab, k_gdn_norm, k_softmax, k_route, k_ffn_out, k_ffn_out_qk8, k_mv_gt, k_ffn_out_gt8, k_qsa_norm, k_qsa_pool, k_qsa_dot,
-         k_qsa_score, k_qsa_rank, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64, k_act64r;
+         k_qsa_score, k_qsa_rank, k_qsa_top, k_qsa_cells, k_qsa_logit, k_qsa_val, k_ple_gate, k_ple_conv, k_fwht64, k_act64r;
     cu_ptr xr;                  /* edition 3: [E] H_64 cur, the routed experts' input, a slot buffer (0 without edition 3 tensors) */
     void *f_gdn_hist_b, *f_gdn_ab_w, *f_ple_hist_b, *f_mvf_b, *f_in_b, *f_qsa_valc, *f_softmax1, *f_qsa_logit_s;
     /* The recurrent state of every layer (GDN st and cs, the n-gram history ph) in one region, so a
        snapshot of it is one block and goes back in one copy. */
     cu_ptr rec, rec_n;          /* the region; its bytes */
+    uint8_t *ck_host;          /* a tight memory budget keeps completed checkpoints in host RAM */
     cu_ptr ck; size_t ck_stride; int *ck_pos, *ck_rpos, n_ck;    /* checkpoints (df_card_keep): the region and each one's position (-1: none) */
-    size_t pc_row[4];           /* bytes of a row of kc, vc, ir and ip (clayer pc) */
+    size_t pc_row[7];           /* bytes of a row of kc, vc, ir, ip, ks, vs and is (clayer pc) */
     /* MTP (GRAPH.md "MTP block"; m->mtp): the block is layer n_layer of L */
     int mtp_on, snap_on;        /* the block's caches follow the trunk; the running pass writes snapshots */
     cu_ptr sd;                  /* snapshot b of live address x is at x + sd + b rec_n (df_card_mtp; 0: none) */
@@ -752,6 +756,10 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     open_driver(ptx, n, name, cap);
     c->mma = opt_tensor;
 #endif
+    {   /* the cache format of the module (its k_kv<N> entry) and of the host agree */
+        int mk = kfind("k_kv16") ? 16 : kfind("k_kv8") ? 8 : kfind("k_kv3") ? 3 : 0;
+        if (mk != opt_kv) refuse("the kernels' cache format (DF_KV) differs from --kv", 0);
+    }
     /* the kernels fix two shapes: RoPE pairs (s, s + 32), and vectors of at least 64 under it */
     if (m->n_rot != 64 || m->head_dim < 64 || m->head_dim % 32 || m->head_dim > 256 || m->n_head > 8 * m->n_head_kv || m->idx_dim < 64 || m->n_used > 32 || m->n_expert > 256 || m->ssm_state > 32 * DF_GQ || m->ssm_conv_k > 4 || m->kpool > 32 ||
         m->n_head_kv < 1 || m->n_head % m->n_head_kv || m->n_head / m->n_head_kv > DF_QR) refuse("model shape outside the card kernels", 0);
@@ -765,6 +773,8 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     if (na < (size_t)hcd) na = (size_t)hcd;
     if (na < (size_t)m->n_expert) na = (size_t)m->n_expert;
     c->last_only = opt_last;
+    /* Draft verification requires every position's logits. */
+    const int draft = m->mtp && !c->last_only;
     c->m = m; c->n_ctx = n_ctx; c->rope_pos = -1;
     if (opt_host_release) {     /* the tables the host reads a row of per position stay mapped: no read-around */
         df_gguf_random(m->tok_embd->data, m->tok_embd->bytes);
@@ -776,18 +786,42 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     c->logits = (float *)host_alloc(sizeof(float) * (size_t)m->n_vocab);
 
     df_dev *g = &c->g;
-    /* the buffers of a slot: sizes in binary32 (or int), each rounded up to 256 bytes */
-#define SLOT_BUFS(X) \
-    X(res, (size_t)hcd + (size_t)E + 128 + DF_ST_N) X(xn, hcd) X(lo, lr) X(inj, hc) X(cur, E) X(a, na) X(b, vd > E ? vd : E) X(c, cd) \
-    X(g, (size_t)U * F + Fs) X(pick, U) X(pw, U) X(sg, 1) X(qf, (size_t)2 * hd * nh) X(kv, (size_t)hd * nkv) X(qh, (size_t)hd * nh) \
-    X(qi, (size_t)ih * id) X(att, (size_t)hd * nh) X(cells, max_sel) X(lg, (size_t)nh * max_sel) X(aw, (size_t)nh * max_sel) \
-    X(sd, (size_t)ih * n_pool) X(score, n_pool) X(beta, m->ssm_v_heads) X(eg, m->ssm_v_heads) X(gated, hcd) X(nrm, hcd) \
-    X(logits, c->last_only ? 0 : m->n_vocab) X(injw, hc) X(sel, n_pool) X(qa, qa_floats) X(dn, opt_slots > 1 ? (size_t)U * E : 1)
-    /* the code arena: under 2 bytes per element of every vector a coded product reads, and room to round each record up */
-    size_t qa_floats = ((size_t)hcd + (size_t)lr + (m->gt ? 3 : 2) * (size_t)E + (size_t)hd * nh + (size_t)cd + (size_t)vd + (size_t)U * F + (size_t)Fs
-                        + (m->mtp ? 2 * (size_t)hcd : 0)) / 2 + 64 * ((size_t)U + 24 + (m->mtp ? (size_t)hc : 0));
+    /* Within each slot, the layer schedule completes the n-gram block, then
+       either linear or sparse attention, then the FFN. Only the largest of these
+       temporary layouts needs space. Keep all inputs, mixer state and codes separate. */
+#define SLOT_COMMON(X) \
+    X(res, (size_t)hcd + (size_t)E + 128 + DF_ST_N) X(xn, hcd) X(lo, lr) X(inj, hc) X(cur, E) \
+    X(logits, c->last_only ? 0 : m->n_vocab) X(injw, hc) X(qa, qa_floats)
+#define SLOT_AB(X) X(a, na) X(b, vd > E ? vd : E)
+#define SLOT_CONV(X) X(c, cd) X(beta, m->ssm_v_heads) X(eg, m->ssm_v_heads)
+#define SLOT_PLE(X) X(gated, hcd) X(nrm, hcd)
+#define SLOT_FFN(X) X(g, (size_t)U * F + Fs) X(pick, U) X(pw, U) X(sg, 1) X(dn, opt_slots > 1 ? (size_t)U * E : 1)
+#define SLOT_QSA(X) \
+    X(qf, (size_t)2 * hd * nh) X(kv, (size_t)hd * nkv * (opt_kv ? 2 : 1) + (opt_kv ? (size_t)id : 0)) X(qh, (size_t)hd * nh) \
+    X(qi, (size_t)ih * id) X(att, (size_t)hd * nh) X(cells, max_sel)
+#define SLOT_SELECT(X) X(sd, (size_t)ih * n_pool) X(score, n_pool) X(sel, n_pool)
+#define SLOT_WEIGHTS(X) X(lg, (size_t)nh * max_sel)
+    /* At most one code record each for xn, lo, cur, in, xr, att, b, the U
+       routed and one shared FFN vectors, and hc draft pairs. Each needs 40
+       bytes per 32 elements and up to 255 bytes of alignment (codes_of). */
+    size_t elems = (size_t)hcd + lr + (m->gt ? 3 : 2) * (size_t)E + (size_t)hd * nh + vd
+                 + (size_t)U * F + Fs + (draft ? 2 * (size_t)hcd : 0);
+    size_t qa_floats = (elems * 5 + 15) / 16 + 64 * (8 + (size_t)U + (draft ? (size_t)hc : 0));
     n_qreg = 0; qa_used = 0; qa_cap = 4 * qa_floats;
-    c->n_slot = opt_slots; c->job_cap = (m->n_layer + m->mtp) * 48 + 8 + (m->mtp ? hc + 2 : 0);
+    c->n_slot = opt_slots;
+#ifdef DF_INFERENCE
+    /* Only the default chat and generation batch is elastic. Keep diagnostic
+       batch requests exact. A full cache competes with the prompt workspace. */
+    if (m->gt && c->last_only) {
+        size_t available, total;
+        dev_mem(&available, &total);
+        if (total && (available >> 20) < 17 * 1024) {
+            int limit = n_ctx <= 8192 ? 512 : 128;
+            if (c->n_slot > limit) c->n_slot = limit;
+        }
+    }
+#endif
+    c->job_cap = (m->n_layer + draft) * 48 + 8 + (draft ? hc + 2 : 0);
     c->host_all = (float *)host_alloc(sizeof(float) * ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot);
     c->stage = floats(c, ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot);
     c->head = HEAD_G + sizeof(df_job) * (size_t)c->job_cap;
@@ -795,19 +829,50 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     {
         size_t off = (c->head + 255) & ~(size_t)255;
 #define X(f, n) g->f = off; off += (4 * (size_t)(n) + 255) & ~(size_t)255;
-        SLOT_BUFS(X)
+        SLOT_COMMON(X)
+        size_t scratch = off;
+        SLOT_AB(X)
+        size_t ab = off;
+        SLOT_CONV(X)
+        size_t end = off;
+        off = ab;
+        SLOT_PLE(X)
+        if (off > end) end = off;
+        off = ab;
+        SLOT_FFN(X)
+        if (off > end) end = off;
+        off = scratch;
+        SLOT_QSA(X)
+        size_t scores = off;
+        SLOT_SELECT(X)
+        if (off > end) end = off;
+        /* The cell list remains live, the scores and ranks do not. Softmax
+           finishes reading each logit before replacing it in the same lane. */
+        off = scores;
+        SLOT_WEIGHTS(X)
+        if (off < end) off = end;
 #undef X
         c->xr = m->gt ? off : 0; off += m->gt ? (4 * (size_t)E + 255) & ~(size_t)255 : 0;
-        c->mp = m->mtp ? off : 0; off += m->mtp ? (8 * (size_t)hcd + 255) & ~(size_t)255 : 0;
+        c->mp = draft ? off : 0; off += draft ? (8 * (size_t)hcd + 255) & ~(size_t)255 : 0;
         c->slab = (off + 4095) & ~(size_t)4095;
         c->slab0 = dev_alloc((size_t)c->n_slot * c->slab);
         dev_zero(c->slab0, (size_t)c->n_slot * c->slab);
         DIAG(c->bytes += (size_t)c->n_slot * c->slab);
 #define X(f, n) g->f += c->slab0;
-        SLOT_BUFS(X)
+        SLOT_COMMON(X) SLOT_AB(X) SLOT_CONV(X) SLOT_PLE(X) SLOT_FFN(X)
+        SLOT_QSA(X) SLOT_SELECT(X) SLOT_WEIGHTS(X)
 #undef X
+#undef SLOT_COMMON
+#undef SLOT_AB
+#undef SLOT_CONV
+#undef SLOT_PLE
+#undef SLOT_FFN
+#undef SLOT_QSA
+#undef SLOT_SELECT
+#undef SLOT_WEIGHTS
+        g->aw = g->lg;
         if (m->gt) c->xr += c->slab0;
-        if (m->mtp) c->mp += c->slab0;
+        if (draft) c->mp += c->slab0;
     }
     g->in = g->res + 4 * (cu_ptr)hcd;
     c->step = g->in + 4 * (cu_ptr)(E + 128);
@@ -834,7 +899,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     }
     size_t rec_off = 0;
 
-    for (int il = 0; il < m->n_layer + m->mtp; il++) {
+    for (int il = 0; il < m->n_layer + draft; il++) {
         const df_layer *y = &m->L[il];
         clayer *L = &c->L[il];
         df_dlayer d;
@@ -856,16 +921,27 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         if (!m->recr[il]) {
             d.q_norm = fvec(c, y->q_norm, (size_t)hd); d.k_norm = fvec(c, y->k_norm, (size_t)hd);
             d.idx_q_norm = fvec(c, y->idx_q_norm, (size_t)id); d.idx_k_norm = fvec(c, y->idx_k_norm, (size_t)id);
-            d.kc = floats(c, (size_t)n_ctx * (size_t)(nkv * hd)); d.vc = floats(c, (size_t)n_ctx * (size_t)(nkv * hd));
-            d.ir = floats(c, (size_t)n_ctx * (size_t)id); d.ip = floats(c, (size_t)n_pool * (size_t)id);
-            L->pc[0] = d.kc; L->pc[1] = d.vc; L->pc[2] = d.ir; L->pc[3] = d.ip;
-            c->pc_row[0] = c->pc_row[1] = 4 * (size_t)(nkv * hd); c->pc_row[2] = c->pc_row[3] = 4 * (size_t)id;
+            const size_t ncv = (size_t)n_ctx * (size_t)(nkv * hd);    /* values of the K cache, and of the V cache */
+            if (!opt_kv) { d.kc = floats(c, ncv); d.vc = floats(c, ncv); }
+            else {      /* --kv: integer codes (2 bytes a value for 16, else 1) and an exponent byte a run of 32 */
+                d.kc = room(c, (opt_kv == 16 ? 2 : 1) * ncv); d.vc = room(c, (opt_kv == 16 ? 2 : 1) * ncv);
+                d.ks = room(c, ncv / 32); d.vs = room(c, ncv / 32);
+            }
+            const size_t cb = !opt_kv ? 4 : opt_kv == 16 ? 2 : 1;      /* bytes of a cached value */
+            if (!opt_kv) d.ir = floats(c, (size_t)n_ctx * (size_t)id);
+            else { d.ir = room(c, cb * (size_t)n_ctx * (size_t)id); d.is = room(c, (size_t)n_ctx * (size_t)id / 32); }
+            d.ip = floats(c, (size_t)n_pool * (size_t)id);
+            L->pc[0] = d.kc; L->pc[1] = d.vc; L->pc[2] = d.ir; L->pc[3] = d.ip; L->pc[4] = d.ks; L->pc[5] = d.vs; L->pc[6] = d.is;
+            c->pc_row[0] = c->pc_row[1] = cb * (size_t)(nkv * hd); c->pc_row[2] = cb * (size_t)id; c->pc_row[3] = 4 * (size_t)id;
+            c->pc_row[4] = c->pc_row[5] = opt_kv ? (size_t)(nkv * hd) / 32 : 0; c->pc_row[6] = opt_kv ? (size_t)id / 32 : 0;
             /* the small products of a stage are held as binary32 (the decoder's values), so they
                ride in the launch of its large product whatever that one's storage type */
-            decode_next = 1; j = job(c, y->idx_k, 0, E, id, g->cur, d.ir, DF_POST_NONE); j->y_step = id;
+            if (opt_kv) { decode_next = 1; job(c, y->idx_k, 0, E, id, g->cur, g->kv + 8 * (cu_ptr)(hd * nkv), DF_POST_NONE); }   /* k_qsa_norm stores it */
+            else { decode_next = 1; j = job(c, y->idx_k, 0, E, id, g->cur, d.ir, DF_POST_NONE); j->y_step = id; }
             job(c, y->wq, 0, E, 2 * hd * nh, g->cur, g->qf, DF_POST_NONE);
             job(c, y->wk, 0, E, hd * nkv, g->cur, g->kv, DF_POST_NONE);
-            j = job(c, y->wv, 0, E, hd * nkv, g->cur, d.vc, DF_POST_NONE); j->y_step = nkv * hd;
+            if (opt_kv) job(c, y->wv, 0, E, hd * nkv, g->cur, g->kv + 4 * (cu_ptr)(hd * nkv), DF_POST_NONE);    /* k_qsa_norm stores it */
+            else { j = job(c, y->wv, 0, E, hd * nkv, g->cur, d.vc, DF_POST_NONE); j->y_step = nkv * hd; }
             decode_next = 1; job(c, y->idx_q, 0, E, ih * id, g->cur, g->qi, DF_POST_NONE);
             L->attn_in = stages(c, "attn_in");
             job(c, y->wo, 0, hd * nh, E, g->att, g->cur, DF_POST_NONE);
@@ -932,7 +1008,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     c->head_up = stage(c, "head_up", 0);
     job(c, m->output, 0, E, m->n_vocab, g->cur, g->logits, DF_POST_NONE);
     c->head_out = stage(c, "head_out", 0);
-    if (m->mtp) {   /* the MTP block's own products: eh_proj stream by stream, its head mixer; the output is the trunk's */
+    if (draft) {   /* the MTP block's own products: eh_proj stream by stream, its head mixer; the output is the trunk's */
         c->mtp_hnorm = fvec(c, m->mtp_hnorm, (size_t)hcd); c->mtp_enorm = fvec(c, m->mtp_enorm, (size_t)E);
         c->mtp_head_norm = fvec(c, m->mtp_head_norm, (size_t)hcd);
         for (int s = 0; s < hc; s++) job(c, m->mtp_eh, 0, 2 * E, E, c->mp + 8 * (cu_ptr)E * (cu_ptr)s, g->res + 4 * (cu_ptr)E * (cu_ptr)s, DF_POST_NONE);
@@ -941,8 +1017,9 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         c->mtp_down = stage(c, "mtp_head_down", 1);
         { df_job *j = job(c, m->mtp_head_up, 0, lr, hcd, g->lo, 0, DF_POST_GATE); j->aux = g->xn; }
         c->mtp_up = stage(c, "mtp_head_up", 0);
-        c->mh = floats(c, (size_t)hcd);
     }
+    /* Keep the last residual streams in the common checkpoint format. */
+    if (m->mtp) c->mh = floats(c, (size_t)hcd);
 
 #define K(name, bx) c->name = kget(c, #name, &bx, 1)
 #define KM(name, bx) c->name = kget(c, #name, &bx, 2)
@@ -963,7 +1040,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 #else
     K(k_gdn_norm, BXW); K(k_route, BXW);
 #endif
-    K(k_softmax, BXW); K(k_qsa_norm, BXW); K(k_qsa_pool, BXW); K(k_qsa_dot, BXW); K(k_qsa_score, BXW); K(k_qsa_rank, BXW); K(k_qsa_cells, BXW);
+    K(k_softmax, BXW); K(k_qsa_norm, BXW); K(k_qsa_pool, BXW); K(k_qsa_dot, BXW); K(k_qsa_score, BXW); K(k_qsa_rank, BXW); K(k_qsa_top, BX32W); K(k_qsa_cells, BXW);
     K(k_qsa_logit, BXW);
 #ifdef DF_PACKED_QSA
     /* Different entry names prevent a host and a module with different grids from running together. */
@@ -1000,9 +1077,10 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     c->f_ffx_iq4 = kget_m(c, "k_ffx_iq4"); c->f_ffd_qk = kget_m(c, "k_ffd_qk");
 #endif
     c->k_ffn_mix.m = kget_m(c, "k_ffn_mix"); c->k_ffn_mix_q8.m = kget_m(c, "k_ffn_mix_q8"); c->k_ffn_mix.bx = c->k_ffn_mix_q8.bx = &BXF;
-    c->qcap = qa_cap;
+    /* The tensor-core layout can use the exact span registered by codes_of. */
+    c->qcap = qa_used;
     if (c->mma && c->n_slot > 1) {
-        c->pq = room(c, (size_t)((c->n_slot + 31) / 32) * 32 * qa_cap);
+        c->pq = room(c, (size_t)((c->n_slot + 31) / 32) * 32 * c->qcap);
         c->cnt = room(c, 4 * 33 * (size_t)m->n_expert); c->perm = room(c, 4 * (size_t)c->n_slot * (size_t)U);
         const size_t groups = ((size_t)c->n_slot * (size_t)U + 31) / 32 + (size_t)m->n_expert;
         c->grp = room(c, 12 * groups);
@@ -1027,6 +1105,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 void df_card_free(df_card *c) {     /* card memory goes with the process */
     if (!c) return;
     DIAG(free(c->trace_buf));
+    free(c->ck_host); free(c->ck_pos);
     free(c->tok); free(c->rp); free(c->img); free(c);
     n_seen = n_q8 = n_qreg = 0;
 }
@@ -1055,6 +1134,7 @@ int df_card_last_slots(int n) {
     return 0;
 }
 int df_card_place(int on) { opt_place = on != 0; return on != 0 && on != 1; }
+int df_card_kv(int fmt) { opt_kv = fmt; return fmt != 0 && fmt != 16 && fmt != 8 && fmt != 3; }
 int df_card_host_release(int on) { opt_host_release = on != 0; return on != 0 && on != 1; }
 size_t df_card_host_released(void) { return host_released; }
 #ifndef DF_INFERENCE
@@ -1376,7 +1456,9 @@ static void sparse(df_card *c, clayer *L) {
         size_t grid = c->gmode ? (size_t)256 << pool_tier(nv) : (size_t)nv;
         kick(c, c->k_qsa_dot, (size_t)g->idx_heads * grid * 32, a, 2);
         kick(c, c->k_qsa_score, grid, a, 1);
-        kick(c, c->k_qsa_rank, grid * 32, a, 1);
+        /* a pass, or a step past 4096 pools: a block per position (k_qsa_top); else a warp per pool */
+        if (c->nb || (256 << pool_tier(nv)) > 4096) kick(c, c->k_qsa_top, 1024, a, 1);
+        else kick(c, c->k_qsa_rank, grid * 32, a, 1);
         kick(c, c->k_qsa_cells, grid * 32, a, 1);
         mark(c, P_SELECT);
     }
@@ -1954,11 +2036,29 @@ int df_card_keep(df_card *c, int n) {
     c->ck_pos = (int *)xalloc((size_t)n * 2, sizeof(int));
     c->ck_rpos = c->ck_pos + n;
     for (int i = 0; i < n; i++) c->ck_pos[i] = -1;
-    c->ck = room(c, (size_t)n * c->ck_stride);
+    /* Save the state between turns. Leave room for graphs and the driver's
+       working set. No weight, attention cache or live state moves off device. */
+    size_t available, total, bytes = (size_t)n * c->ck_stride;
+    dev_mem(&available, &total);
+    if (total && c->m->gt && c->last_only && (bytes > available || available - bytes < ((size_t)256 << 20)))
+        c->ck_host = (uint8_t *)xalloc((size_t)n, c->ck_stride);
+    else c->ck = room(c, bytes);
     c->n_ck = n;
     return 0;
 }
 static void ck_copy(df_card *c, int slot, int out) {
+    if (c->ck_host) {
+        uint8_t *p = c->ck_host + (size_t)slot * c->ck_stride;
+        size_t h = c->mh ? 4 * (size_t)c->g.hc * (size_t)c->g.E : 0;
+        if (out) {
+            if (c->rec_n) dtoh(p, c->rec, (size_t)c->rec_n);
+            if (h) dtoh(p + c->rec_n, c->mh, h);
+        } else {
+            if (c->rec_n) htod(c->rec, p, (size_t)c->rec_n);
+            if (h) htod(c->mh, p + c->rec_n, h);
+        }
+        return;
+    }
     cu_ptr q = c->ck + (cu_ptr)slot * c->ck_stride;
     if (c->rec_n) { if (out) copy(c, q, c->rec, (size_t)c->rec_n / 4); else copy(c, c->rec, q, (size_t)c->rec_n / 4); }
     if (c->mh) { if (out) copy(c, q + c->rec_n, c->mh, (size_t)c->g.hc * (size_t)c->g.E); else copy(c, c->mh, q + c->rec_n, (size_t)c->g.hc * (size_t)c->g.E); }
@@ -1983,7 +2083,7 @@ static size_t stash_pools(const df_card *c, int pos) { return (size_t)(pos / c->
 size_t df_card_stash_bytes(const df_card *c, int pos) {
     size_t n = c->ck_stride;
     for (int il = 0; il < c->m->n_layer; il++)        /* the trunk's: plain steps leave the MTP layer's unread */
-        if (c->L[il].pc[0]) n += (size_t)pos * (c->pc_row[0] + c->pc_row[1] + c->pc_row[2]) + stash_pools(c, pos) * c->pc_row[3];
+        if (c->L[il].pc[0]) n += (size_t)pos * (c->pc_row[0] + c->pc_row[1] + c->pc_row[2] + c->pc_row[4] + c->pc_row[5] + c->pc_row[6]) + stash_pools(c, pos) * c->pc_row[3];
     return n + sizeof(int32_t) * (3 * (size_t)pos + 1);     /* then the cells' RoPE positions and the next text position */
 }
 /* The caches of positions [from, pos) (pools from from's on) between the card and h, laid out for pos. */
@@ -1991,8 +2091,9 @@ static uint8_t *stash_caches(df_card *c, uint8_t *h, int from, int pos, int out)
     for (int il = 0; il < c->m->n_layer; il++) {
         const clayer *L = &c->L[il];
         if (!L->pc[0]) continue;
-        for (int k = 0; k < 4; k++) {
-            size_t row = c->pc_row[k], a = k < 3 ? (size_t)from : (size_t)(from / c->m->kpool), b = k < 3 ? (size_t)pos : stash_pools(c, pos);
+        for (int k = 0; k < 7; k++) {
+            if (!c->pc_row[k]) continue;
+            size_t row = c->pc_row[k], a = k != 3 ? (size_t)from : (size_t)(from / c->m->kpool), b = k != 3 ? (size_t)pos : stash_pools(c, pos);
             if (b > a) {
                 if (out) dtoh(h + a * row, L->pc[k] + (cu_ptr)(a * row), (b - a) * row);
                 else htod(L->pc[k] + (cu_ptr)(a * row), h + a * row, (b - a) * row);
@@ -2005,7 +2106,8 @@ static uint8_t *stash_caches(df_card *c, uint8_t *h, int from, int pos, int out)
 int df_card_stash_out(df_card *c, int slot, void *host) {
     if (slot < 0 || slot >= c->n_ck || c->ck_pos[slot] < 0) return 1;
     wait_all();
-    dtoh(host, c->ck + (cu_ptr)slot * c->ck_stride, c->ck_stride);
+    if (c->ck_host) memcpy(host, c->ck_host + (size_t)slot * c->ck_stride, c->ck_stride);
+    else dtoh(host, c->ck + (cu_ptr)slot * c->ck_stride, c->ck_stride);
     int pos = c->ck_pos[slot];
     uint8_t *t = stash_caches(c, (uint8_t *)host + c->ck_stride, 0, pos, 1);
     memcpy(t, c->rp, sizeof(int32_t) * 3 * (size_t)pos);
@@ -2040,7 +2142,7 @@ void df_card_ffn_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *us
 
 int df_card_mtp(df_card *c, int on) {
     if (!on) { c->mtp_on = 0; return 0; }
-    if (!c->m->mtp) return 1;
+    if (!c->m->mtp || c->last_only) return 1;
     if (!c->sd) c->sd = room(c, (size_t)DF_MTP_MAX * (size_t)c->rec_n) - c->rec;     /* a snapshot per draft */
     c->mtp_on = 1;
     return 0;

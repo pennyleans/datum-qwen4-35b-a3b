@@ -1652,6 +1652,108 @@ K_GJ(k_ffn_out_qk8, ffn_out_body, 12, 8)
 KERNEL k_ffn_out_gt8(const df_dev *g, const df_job *b) { gt_tab_fill(); ffn_out_body(tid(), g, b, 1001, 8); }
 KERNEL k_ffn_out_gt8_b(const df_dev *g, const df_job *b, SLOT_ARGS) { gt_tab_fill(); SLOT_OPEN_W; ffn_out_body(t, AT(const df_dev *, g), AT(const df_job *, b), 1001, 8); }
 
+/* ---- the attention cache's cell format (an experiment, DF_KV; not in LAW.md) ----
+   Integers only. A run of 32 values (one head's dimensions 32 j .. 32 j + 31 of one cell) is held as
+   integer codes and one exponent byte e (ks, vs): a value is code * 2^e, an exact widening.
+   DF_KV 16: int16 codes, e = E - 14; 8: int8 codes, e = E - 6, with E = floor(log2 max |x|), and
+   code = rne(x * 2^-e) clamped to +-32767 / +-127. 3: ternary codes (bytes), E = floor(log2 m) of
+   m = mean |x| (the L-4 tree, then 2^-5), e = E or E + 1 when m >= 1.5 * 2^E (at most 127), and
+   t = sign(x) where |x| > 2^(e-1). A run with a non-finite value: codes 0, e = -128 (it reads back
+   NaN, and the refusal of L-1 sees it). A run below 2^-100: codes 0, e = 0. The only rounding is
+   the rne of a store. df_kv_round (df_common.c) gives the CPU pass the same values. 0: binary32, the
+   law. A kv module has the entry k_kv<DF_KV>, so the host can tell it apart. */
+#ifndef DF_KV
+#define DF_KV 0
+#endif
+#if DF_KV == 0
+typedef const float *kvp;
+#define KVK(l) CF((l)->kc)
+#define KVV(l) CF((l)->vc)
+#define KVI(l) CF((l)->ir)
+#define KV4(p) (*(const v4f *)(p))
+#else
+#if DF_KV != 16 && DF_KV != 8 && DF_KV != 3
+#error "DF_KV is 0, 16, 8 or 3"
+#endif
+#ifdef DF_EMU
+#define KVM inline
+#else
+#define KVM __attribute__((device, always_inline)) inline
+#endif
+/* 2^e for the exponent byte; -128 marks a run that held a non-finite value */
+DEV float kv_pow(int e) { return bits_f32(e == -128 ? 0x7FC00000u : (u32)(127 + e) << 23); }
+DEV float kv_w(const u8 *c, const i8 *ex, long long i) {
+#if DF_KV == 16
+    return (float)(int)((const short *)c)[i] * kv_pow(ex[i >> 5]);
+#else
+    return (float)(int)(i8)c[i] * kv_pow(ex[i >> 5]);
+#endif
+}
+/* the cache from element e on (element = cell * n_head_kv * head_dim + head * head_dim + dimension) */
+struct kvp {
+    const u8 *c; const i8 *ex; long long e;
+    KVM kvp operator+(long long n) const { kvp r = {c, ex, e + n}; return r; }
+    KVM float operator[](long long i) const { return kv_w(c, ex, e + i); }
+};
+DEV kvp kv_at(dptr c, dptr ex) { kvp r = {(const u8 *)c, (const i8 *)ex, 0}; return r; }
+#define KVK(l) kv_at((l)->kc, (l)->ks)
+#define KVV(l) kv_at((l)->vc, (l)->vs)
+#define KVI(l) kv_at((l)->ir, (l)->is)
+/* four values from element e (a multiple of 4: one run, one aligned load) */
+DEV v4f kv_w4(kvp p) {
+    v4f r;
+    const float d = kv_pow(p.ex[p.e >> 5]);
+#if DF_KV == 16
+    const unsigned long long u = *(const unsigned long long *)(p.c + 2 * p.e);
+    for (int j = 0; j < 4; j++) r[j] = (float)(int)(short)(unsigned short)(u >> (16 * j)) * d;
+#else
+    const u32 u = *(const u32 *)(p.c + p.e);
+    for (int j = 0; j < 4; j++) r[j] = (float)(int)(i8)(u8)(u >> (8 * j)) * d;
+#endif
+    return r;
+}
+#define KV4(p) kv_w4(p)
+/* Store element e0 + s of the run from element e0 (a multiple of 32), lane s holding its value v.
+   Every lane of the warp comes here. */
+DEV void kv_put(dptr c, dptr ex, u64 e0, float v, int s) {
+    const float a = bits_f32(__builtin_bit_cast(u32, v) & 0x7FFFFFFFu);
+    const float nbad = wsum(a - a == 0.0f ? 0.0f : 1.0f, s);
+#if DF_KV == 3
+    const float m = wsum(a, s) * 0x1p-5f;
+#else
+    const float m = wmax(a, s);
+#endif
+    int e = 0, q = 0;
+    if (nbad > 0.0f) e = -128;
+    else if (!(m < 0x1p-100f)) {
+        const u32 mb = __builtin_bit_cast(u32, m);
+        const int E = (int)(mb >> 23) - 127;
+#if DF_KV == 3
+        e = E + ((mb & 0x7FFFFFu) >= 0x400000u);
+        if (e > 127) e = 127;
+        const float h = bits_f32((u32)(126 + e) << 23);
+        q = v > h ? 1 : v < -h ? -1 : 0;
+#else
+        const float lim = DF_KV == 16 ? 32767.0f : 127.0f;
+        e = E - (DF_KV == 16 ? 14 : 6);
+        float r = rne(v * bits_f32((u32)(127 - e) << 23));
+        if (r > lim) r = lim;
+        if (r < -lim) r = -lim;
+        q = (int)r;
+#endif
+    }
+#if DF_KV == 16
+    ((short *)c)[e0 + s] = (short)q;
+#else
+    ((u8 *)c)[e0 + s] = (u8)(i8)q;
+#endif
+    if (s == 0) ((i8 *)ex)[e0 >> 5] = (i8)e;
+}
+#define KV_NAME2(n) k_kv##n
+#define KV_NAME(n) KV_NAME2(n)
+KERNEL KV_NAME(DF_KV)(const df_dev *g) { (void)g; }
+#endif
+
 /* ---- sparse attention (QSA) ---- */
 
 /* rms_norm * weight, then RoPE on the first 64 elements. Lane s owns the pair (s, s + 32). */
@@ -1671,7 +1773,20 @@ DEV void qsa_norm_body(int t, const df_dev *g, const df_dlayer *l) {
     int w = t >> 5, s = t & 31, hd = g->head_dim, nkv = g->n_head_kv, id = g->idx_dim, p = DF_STEP(g)[DF_ST_POS];
     const float *cs = CF(g->in) + g->E;
     if (w < nkv) {
+#if DF_KV
+        /* K normed and turned in place, then K and V (the slot's kv after K) into the cache by runs */
+        float *kx = MF(g->kv) + w * hd;
+        const float *vx = CF(g->kv) + nkv * hd + w * hd;
+        const u64 e0 = (u64)p * (u64)(nkv * hd) + w * hd;
+        norm_rope(kx, CF(l->k_norm), kx, hd, g->eps, cs, s);
+        for (int k = 0; k < hd; k += 32) { kv_put(l->kc, l->ks, e0 + k, kx[k + s], s); kv_put(l->vc, l->vs, e0 + k, vx[k + s], s); }
+        if (w == 0) {   /* the indexer's raw key (the slot's kv after V) */
+            const float *ix = CF(g->kv) + 2 * nkv * hd;
+            for (int k = 0; k < id; k += 32) kv_put(l->ir, l->is, (u64)p * (u64)id + k, ix[k + s], s);
+        }
+#else
         norm_rope(CF(g->kv) + w * hd, CF(l->k_norm), MF(l->kc) + (u64)p * (u64)(nkv * hd) + w * hd, hd, g->eps, cs, s);
+#endif
     } else if (w < nkv + g->n_head) {
         int h = w - nkv;
         norm_rope(CF(g->qf) + h * 2 * hd, CF(l->q_norm), MF(g->qh) + h * hd, hd, g->eps, cs, s);
@@ -1685,6 +1800,7 @@ DEV void qsa_norm_body(int t, const df_dev *g, const df_dlayer *l) {
    Each spare 8192-float vector holds 32 complete cells of a KV head,
    in dimension tiles of 16. Short passes retain the cache layout. */
 DEV int use_value_copy(const df_dev *g, int nslot) {
+    if (DF_KV) return 0;    /* the copy moves binary32 cells */
     const u64 rows = (u64)DF_STEP(g)[DF_ST_POS] + nslot;
     return g->head_dim == 256 && g->n_head_kv == 2 && !(g->kpool & 1)
         && (u64)g->E * g->hc >= 8192 && ((rows + 31) >> 5) * 2 <= (u64)nslot;
@@ -1732,7 +1848,7 @@ KERNEL k_qsa_norm_b(const df_dev *g0, const df_dlayer *l, SLOT_ARGS) {
 K_GL(k_qsa_norm, qsa_norm_body)
 #endif
 
-DEV float pool1(const float *r0, int d, int id, int kp, float ik) {
+DEV float pool1(kvp r0, int d, int id, int kp, float ik) {
     float acc = r0[d];
     for (int i = 1; i < kp; i++) acc = acc + r0[(u64)i * id + d];
     return acc * ik;
@@ -1742,7 +1858,8 @@ DEV float pool1(const float *r0, int d, int id, int kp, float ik) {
 DEV void qsa_pool_body(int t, const df_dev *g, const df_dlayer *l) {
     int s = t & 31, id = g->idx_dim, kp = g->kpool, p = DF_STEP(g)[DF_ST_POS];
     if (t >= 32 || (p + 1) % kp) return;
-    const float *r0 = CF(l->ir) + (u64)(p - kp + 1) * id, *nw = CF(l->idx_k_norm), *cs = CF(g->in) + g->E + 64;
+    const kvp r0 = KVI(l) + (u64)(p - kp + 1) * id;
+    const float *nw = CF(l->idx_k_norm), *cs = CF(g->in) + g->E + 64;
     float *y = MF(l->ip) + (u64)(p / kp) * id, acc = 0.0f;
     for (int d = s; d < id; d += 32) { float v = pool1(r0, d, id, kp, g->ik); acc = FMA(v, v, acc); }
     float rr = 1.0f / SQRT(wsum(acc, s) / (float)id + g->eps);
@@ -1859,6 +1976,68 @@ DEV void qsa_rank_body(int t, const df_dev *g) {
     if (s == 0) MI(g->sel)[j] = rank < (g->max_sel - g->kpool) / g->kpool;
 }
 K_G(k_qsa_rank, qsa_rank_body)
+/* The same pick for a long row: a block of 32 warps per position (k_qsa_rank has every pool count
+   every pool, nv squared work a position). The block bisects the 32 bits of the n_top-th largest key,
+   then keeps the pools above it and, of those equal to it, the lowest indices: sel[j] = rank(j) <
+   n_top, as k_qsa_rank. Keys order as the scores (sums of non-negative terms; -0 counts as +0).
+   Counts are sums of small integers: exact in any order. Each thread of a block comes to every
+   barrier, or none does (DF_ST_IDENT is the position's, so the block's). */
+DEV u32 qsa_key(float v) {
+    u32 u = __builtin_bit_cast(u32, v);
+    if (u == 0x80000000u) u = 0;
+    return u & 0x80000000u ? ~u : u | 0x80000000u;
+}
+DEV int block_count(int n, int s, int w) {
+    float *sb = SM_BLOCK();
+    const float v = wsum((float)n, s);
+    if (s == 0) sb[w] = v;
+    BSYNC();
+    int tot = 0;
+    for (int i = 0; i < 32; i++) tot += (int)sb[i];
+    BSYNC();
+    return tot;
+}
+DEV void qsa_top_body(int t, const df_dev *g) {
+    const int s = t & 31, w = t >> 5, nv = DF_STEP(g)[DF_ST_NV], n_top = (g->max_sel - g->kpool) / g->kpool;
+    if (DF_STEP(g)[DF_ST_IDENT]) return;
+    const float *sc = CF(g->score);
+    int *sel = MI(g->sel);
+    u32 T = 0;          /* the largest key with n_top or more keys at or above it */
+    for (int b = 31; b >= 0; b--) {
+        const u32 cand = T | 1u << b;
+        int n = 0;
+        for (int i = t; i < nv; i += 1024) n += qsa_key(sc[i]) >= cand;
+        if (block_count(n, s, w) >= n_top) T = cand;
+    }
+    int n = 0, e = 0;
+    for (int i = t; i < nv; i += 1024) { const u32 k = qsa_key(sc[i]); n += k > T; e += k == T; }
+    const int need = n_top - block_count(n, s, w);
+    if (block_count(e, s, w) == need) {         /* every key equal to T is kept */
+        for (int i = t; i < nv; i += 1024) sel[i] = qsa_key(sc[i]) >= T;
+        return;
+    }
+    int before = 0;     /* keys equal to T at indices below this tile of 1024 */
+    for (int i0 = 0; i0 < nv; i0 += 1024) {
+        const int i = i0 + t;
+        const u32 k = i < nv ? qsa_key(sc[i]) : 0;
+        const int f = i < nv && k == T;
+        float pre = (float)f;                   /* inclusive count within the warp */
+        UNROLL_ALL for (int d = 1; d < 32; d *= 2) {
+            const float earlier = wget(pre, s, (s - d) & 31);
+            if (s >= d) pre = pre + earlier;
+        }
+        float *sb = SM_BLOCK();
+        const float wt = wget(pre, s, 31);
+        if (s == 0) sb[w] = wt;
+        BSYNC();
+        int below = 0, tile = 0;
+        for (int q = 0; q < 32; q++) { const int x = (int)sb[q]; below += q < w ? x : 0; tile += x; }
+        BSYNC();
+        if (i < nv) sel[i] = k > T || (f && before + below + (int)pre - 1 < need);
+        before += tile;
+    }
+}
+K_G(k_qsa_top, qsa_top_body)
 /* The kept cells in ascending order. Warp per visible pool j, after k_qsa_rank: a kept pool's place
    is the count of kept pools before it, and lane k writes its cell k there (kpool <= 32). Warp 0
    also writes the cells of the open pool: the positions after the last closed pool, up to p. */
@@ -1921,7 +2100,8 @@ DEV void qsa_logit_body(int t, const df_dev *g, const df_dlayer *l) {
     if (w >= nw * g->n_head_kv) return;
     const int gk = w / nw, a0 = 32 * (w % nw);
     const u64 cell_sz = (u64)(g->n_head_kv * hd);
-    const float *kc = CF(l->kc) + gk * hd + s, *qh = CF(g->qh) + gk * R * hd + s;
+    const kvp kc = KVK(l) + gk * hd + s;
+    const float *qh = CF(g->qh) + gk * R * hd + s;
     const int *cells = MI(g->cells);
     float q[8][8];
     UNROLL_ALL for (int r = 0; r < 8; r++) UNROLL_ALL for (int j = 0; j < 8; j++) q[r][j] = r < R && j < J ? qh[r * hd + 32 * j] : 0.0f;
@@ -1930,7 +2110,7 @@ DEV void qsa_logit_body(int t, const df_dev *g, const df_dlayer *l) {
         UNROLL_ALL for (int d = 0; d < 32; d++) acc[d] = 0.0f;
         UNROLL_ALL for (int c = 0; c < DF_LC; c++) {
             const int ac = a + c < n_keep ? a + c : n_keep - 1;
-            const float *k = kc + (u64)(ident ? ac : cells[ac]) * cell_sz;
+            const kvp k = kc + (u64)(ident ? ac : cells[ac]) * cell_sz;
             UNROLL_ALL for (int j = 0; j < 8; j++) if (j < J) {
                 const float kv_ = k[32 * j];
                 UNROLL_ALL for (int r = 0; r < 8; r++) acc[8 * c + r] = FMA(kv_, q[r][j], acc[8 * c + r]);
@@ -1947,7 +2127,8 @@ DEV void qsa_logit1_body(int t, const df_dev *g, const df_dlayer *l) {
     int w = t >> 5, s = t & 31, hd = g->head_dim, h = w / n_keep, a = w % n_keep;
     if (h >= g->n_head) return;
     int cell = ident ? a : MI(g->cells)[a], gk = h / (g->n_head / g->n_head_kv);
-    const float *k = CF(l->kc) + (u64)cell * (u64)(g->n_head_kv * hd) + gk * hd, *q = CF(g->qh) + h * hd;
+    const kvp k = KVK(l) + (u64)cell * (u64)(g->n_head_kv * hd) + gk * hd;
+    const float *q = CF(g->qh) + h * hd;
     float acc = 0.0f;
     for (int i = s; i < hd; i += 32) acc = FMA(k[i], q[i], acc);
     float v = wsum(acc, s);
@@ -1960,7 +2141,8 @@ KERNEL k_qsa_logit(const df_dev *g, const df_dlayer *l) { qsa_logit1_body(tid(),
 DEV void qsa_logits(const df_dev *g, const df_dlayer *l, int nk, int R, int hd, int gk,
                     int n, int ident, int a0, int s, int swz) {
     const u64 step = (u64)nk * hd;
-    const float *kc = CF(l->kc) + gk * hd + s, *qh = CF(g->qh) + gk * R * hd + s;
+    const kvp kc = KVK(l) + gk * hd + s;
+    const float *qh = CF(g->qh) + gk * R * hd + s;
     const int *cells = MI(g->cells);
     float q[8][8];
     UNROLL_ALL for (int r = 0; r < 8; r++) {
@@ -1972,7 +2154,7 @@ DEV void qsa_logits(const df_dev *g, const df_dlayer *l, int nk, int R, int hd, 
         float acc[32] = {};
         UNROLL_ALL for (int c = 0; c < 4; c++) {
             const int ac = a + c < n ? a + c : n - 1;
-            const float *k = kc + (u64)(ident ? ac : cells[ac]) * step;
+            const kvp k = kc + (u64)(ident ? ac : cells[ac]) * step;
             UNROLL_ALL for (int j = 0; j < 8; j++) if (32 * j < hd) {
                 const float x = k[32 * j];
                 UNROLL_ALL for (int r = 0; r < 8; r++)
@@ -2028,7 +2210,8 @@ KERNEL k_qsa_valc(const df_dev *g, const df_dlayer *l) {
     const int n_keep = DF_STEP(g)[DF_ST_KEEP], ident = DF_STEP(g)[DF_ST_IDENT];
     const int gk = h0 / (g->n_head / g->n_head_kv);
     const u64 cell_sz = (u64)g->n_head_kv * hd;
-    const float *vc = CF(l->vc) + gk * hd + e, *aw = CF(g->aw) + (u64)h0 * g->max_sel;
+    const kvp vc = KVV(l) + gk * hd + e;
+    const float *aw = CF(g->aw) + (u64)h0 * g->max_sel;
     const int *cells = MI(g->cells);
     float acc[DF_VH];
     UNROLL_ALL for (int r = 0; r < DF_VH; r++) acc[r] = 0.0f;
@@ -2059,14 +2242,15 @@ KERNEL k_qsa_val4(const df_dev *g, const df_dlayer *l) {
     const int n_keep = DF_STEP(g)[DF_ST_KEEP], ident = DF_STEP(g)[DF_ST_IDENT];
     const int gk = h / (g->n_head / g->n_head_kv);
     const u64 cell_sz = (u64)g->n_head_kv * hd;
-    const float *aw = CF(g->aw) + (u64)h * g->max_sel, *vc = CF(l->vc) + gk * hd + d;
+    const float *aw = CF(g->aw) + (u64)h * g->max_sel;
+    const kvp vc = KVV(l) + gk * hd + d;
     const int *cells = MI(g->cells);
     float acc[4] = {};
 #ifdef __clang__
 #pragma unroll 4
 #endif
     for (int a = s; a < n_keep; a += 32) {
-        const v4f v = *(const v4f *)(vc + (u64)(ident ? a : cells[a]) * cell_sz);
+        const v4f v = KV4(vc + (u64)(ident ? a : cells[a]) * cell_sz);
         UNROLL_ALL for (int j = 0; j < 4; j++) acc[j] = FMA(aw[a], v[j], acc[j]);
     }
     UNROLL_ALL for (int j = 0; j < 4; j++) {
@@ -2081,9 +2265,9 @@ KERNEL k_qsa_val4(const df_dev *g, const df_dlayer *l) {
    read consecutive float4s from the same cell. */
 typedef u64 qsa_pair __attribute__((may_alias));
 typedef int qsa_cells2 __attribute__((vector_size(8), may_alias));
-DEV void qsa_value_pair(float x[2][16], const float *vc, const float *aw) {
+DEV void qsa_value_pair(float x[2][16], const kvp vc, const float *aw) {
     v4f v[2];
-    UNROLL_ALL for (int j = 0; j < 2; j++) v[j] = *(const v4f *)(vc + 8 * j);
+    UNROLL_ALL for (int j = 0; j < 2; j++) v[j] = KV4(vc + 8 * j);
     UNROLL_ALL for (int r = 0; r < 4; r++) {
         const float weight = aw[r];
         UNROLL_ALL for (int j = 0; j < 8; j++) {
@@ -2143,7 +2327,8 @@ k_qsa_val4_b(const df_dev *g0, const df_dlayer *l, SLOT_ARGS) {
     const int n = DF_STEP(g)[DF_ST_KEEP], ident = DF_STEP(g)[DF_ST_IDENT];
     const int *cells = MI(g->cells);
     const u64 step = (u64)nk * hd;
-    const float *vc = CF(l->vc) + gk * hd + d0, *aw[4];
+    const kvp vc = KVV(l) + gk * hd + d0;
+    const float *aw[4];
     UNROLL_ALL for (int r = 0; r < 4; r++) {
         const int u = r ^ (s >> 4);
         const int h = gk * R + (r0 + u < R ? r0 + u : R - 1);
@@ -2218,8 +2403,8 @@ k_qsa_val4_b(const df_dev *g0, const df_dlayer *l, SLOT_ARGS) {
 #else
 /* In a pass a pair of lanes reads eight adjacent elements for four heads.
    One warp computes 32 outputs. Pair i holds stripes i and i + 16. */
-DEV void val4_cell(float *acc, const float *const *aw, const float *vc, u64 cell_sz, const int *cells, int ident, int a) {
-    const v4f v = *(const v4f *)(vc + (u64)(ident ? a : cells[a]) * cell_sz);
+DEV void val4_cell(float *acc, const float *const *aw, const kvp vc, u64 cell_sz, const int *cells, int ident, int a) {
+    const v4f v = KV4(vc + (u64)(ident ? a : cells[a]) * cell_sz);
     UNROLL_ALL for (int r = 0; r < 4; r++) {
         const float weight = aw[r][a];
         UNROLL_ALL for (int j = 0; j < 4; j++) acc[4 * r + j] = FMA(weight, v[j], acc[4 * r + j]);
@@ -2235,7 +2420,8 @@ KERNEL k_qsa_val4_b(const df_dev *g0, const df_dlayer *l, SLOT_ARGS) {
     const int r0 = 4 * (group % nr), d0 = 8 * (w % nd) + 4 * (s & 1);
     const int n_keep = DF_STEP(g)[DF_ST_KEEP], ident = DF_STEP(g)[DF_ST_IDENT];
     const u64 cell_sz = (u64)g->n_head_kv * hd;
-    const float *vc = CF(l->vc) + gk * hd + d0, *aw[4];
+    const kvp vc = KVV(l) + gk * hd + d0;
+    const float *aw[4];
     const int *cells = MI(g->cells);
     UNROLL_ALL for (int r = 0; r < 4; r++) {
         const int h = gk * R + (r0 + r < R ? r0 + r : R - 1);
@@ -2285,7 +2471,8 @@ DEV void qsa_val_body(int t, const df_dev *g, const df_dlayer *l) {
     const int nd = (hd + 31) >> 5, nr = (R + DF_VR - 1) / DF_VR, gk = w / (nd * nr), r0 = DF_VR * ((w / nd) % nr), d = 32 * (w % nd) + s;
     if (gk >= g->n_head_kv) return;
     const u64 cell_sz = (u64)(g->n_head_kv * hd), ms = (u64)g->max_sel;
-    const float *vc = CF(l->vc) + gk * hd + (d < hd ? d : hd - 1), *aw[DF_VR];
+    const kvp vc = KVV(l) + gk * hd + (d < hd ? d : hd - 1);
+    const float *aw[DF_VR];
     UNROLL_ALL for (int r = 0; r < DF_VR; r++) aw[r] = CF(g->aw) + (u64)(gk * R + (r0 + r < R ? r0 + r : R - 1)) * ms;
     const int *cells = MI(g->cells);
     float acc[DF_VR][32];
@@ -2306,7 +2493,8 @@ DEV void qsa_val1_body(int t, const df_dev *g, const df_dlayer *l) {
     if (h >= g->n_head) return;
     int gk = h / (g->n_head / g->n_head_kv);
     u64 cell_sz = (u64)(g->n_head_kv * hd);
-    const float *aw = CF(g->aw) + (u64)h * g->max_sel, *vc = CF(l->vc) + gk * hd + d;
+    const float *aw = CF(g->aw) + (u64)h * g->max_sel;
+    const kvp vc = KVV(l) + gk * hd + d;
     const int *cells = MI(g->cells);
     float acc = 0.0f;
     for (int a = s; a < n_keep; a += 32) acc = FMA(aw[a], vc[(u64)(ident ? a : cells[a]) * cell_sz], acc);
@@ -2621,15 +2809,32 @@ DEV void gt_eight(u32 w, int o, u32 *a, u32 *b) {
     const u32 t = ((e & 1023) | (od & 1023) << 10 | (e >> 16) << 20) >> (2 * o);
     *a = spread2(t & 255); *b = spread2(t >> 8 & 255);
 }
+#ifdef DF_EMU
+DEV const u32 *sp_tab(void) { static u32 t[256]; static int ok; if (!ok) { for (u32 v = 0; v < 256; v++) t[v] = spread2(v); ok = 1; } return t; }
+DEV void sp_tab_fill(void) { }
+#else
+DEV u32 *sp_tab(void) { static __attribute__((shared)) u32 t[256] __attribute__((aligned(16))); return t; }
+/* gt_tab_fill and the table of spread2 by byte; every thread of the block comes here before any return */
+DEV void sp_tab_fill(void) {
+    const int n = (int)__nvvm_read_ptx_sreg_ntid_x();
+    for (int i = (int)__nvvm_read_ptx_sreg_tid_x(); i < 256; i += n) sp_tab()[i] = spread2((u32)i);
+    gt_tab_fill();
+}
+#endif
+DEV void gt_eight_t(u32 w, int o, u32 *a, u32 *b) {
+    const u32 *tab = gt_tab(), *sp = sp_tab();
+    const u32 t = (tab[w & 255] | tab[w >> 8 & 255] << 10 | tab[w >> 16 & 255] << 20) >> (2 * o);
+    *a = sp[t & 255]; *b = sp[t >> 8 & 255];
+}
 /* Lane c's weights of run j of a block from its plane words h: elements 8c .. 8c + 3 (*A) and
-   8c + 4 .. 8c + 7 (*B) as signed bytes. */
-DEV void gt_words8(int type, const u32 *h, int j, int c, u32 *A, u32 *B) {
+   8c + 4 .. 8c + 7 (*B) as signed bytes. tab: the base-4 forms from gt_tab (the kernel filled it). */
+DEV void gt_words8(int type, const u32 *h, int j, int c, u32 *A, u32 *B, int tab = 0) {
     const int e = 32 * j + 8 * c, p = e / 5, o = e - 5 * p;
     u32 a, b;
-    gt_eight(bytes_at(h[0], h[1], p & 3), o, &a, &b);
+    if (tab) gt_eight_t(bytes_at(h[0], h[1], p & 3), o, &a, &b); else gt_eight(bytes_at(h[0], h[1], p & 3), o, &a, &b);
     if (type == 1002) {
         u32 ha, hb;
-        gt_eight(bytes_at(h[2], h[3], p & 3), o, &ha, &hb);
+        if (tab) gt_eight_t(bytes_at(h[2], h[3], p & 3), o, &ha, &hb); else gt_eight(bytes_at(h[2], h[3], p & 3), o, &ha, &hb);
         *A = minus_k(a + 3 * ha, 4); *B = minus_k(b + 3 * hb, 4);
     } else { *A = minus_k(a, 1); *B = minus_k(b, 1); }
 }
@@ -3861,8 +4066,8 @@ DEV void gt_expert_tile(const df_job *b, u64 row0, const u8 *packed, int gi, int
                             u32 ha[4], hb[4], a[4];
                             gt_planes8(ty, wa, k, c, ha);
                             gt_planes8(ty, wb, k, c, hb);
-                            gt_words8(ty, ha, lo, c, &a[0], &a[2]);
-                            gt_words8(ty, hb, lo, c, &a[1], &a[3]);
+                            gt_words8(ty, ha, lo, c, &a[0], &a[2], 1);
+                            gt_words8(ty, hb, lo, c, &a[1], &a[3], 1);
                             const float da = wget(dw[j][0], s, src), db = wget(dw[j][1], s, src);
                             const int sa = __builtin_bit_cast(int, wget(bits_f32((u32)sc[j][0]), s, src));
                             const int sb = __builtin_bit_cast(int, wget(bits_f32((u32)sc[j][1]), s, src));
@@ -3954,7 +4159,7 @@ DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
     KERNEL_M name(const df_job *jobs, const df_dev *g, G_ARGS) { ffx_m_body(jobs, g, T, perm, grp, per, gmax, slab, qa0, pq, qcap); }
 K_FFX(k_ffx_m, -1)
 #ifdef DF_PACKED_EXPERT
-K_FFX(k_ffx_gt_packed_m, 1001)
+KERNEL_M k_ffx_gt_packed_m(const df_job *jobs, const df_dev *g, G_ARGS) { sp_tab_fill(); ffx_m_body(jobs, g, 1001, perm, grp, per, gmax, slab, qa0, pq, qcap); }
 K_FFX(k_ffx_iq4_packed_m, 23)
 #else
 K_FFX(k_ffx_iq4_m, 23)
@@ -4080,7 +4285,7 @@ DEV void gt_down_tile(const u8 *const *row, const float (*dw)[2], const u32 (*ls
                         scale[r] = (int)(i8)(u8)((high ? ls[r][h][1] : ls[r][h][0]) >> (8 * lo));
                         u32 w[4];
                         gt_planes8(ty, row[r] + h * bs, j, c, w);
-                        gt_words8(ty, w, j, c, &a[r], &a[r + 2]);
+                        gt_words8(ty, w, j, c, &a[r], &a[r + 2], 1);
                     }
                     UNROLL_ALL for (int m = 0; m < G; m++) {
                         const u32 xb[2] = {codes[m][2 * h], codes[m][2 * h + 1]};
@@ -4207,7 +4412,7 @@ DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
     KERNEL_M name(const df_dev *g, const df_job *jobs, G_ARGS) { ffd_m_body(g, jobs, T, perm, grp, per, gmax, slab, qa0, pq, qcap); }
 K_FFD(k_ffd_m, -1)
 #ifdef DF_PACKED_EXPERT
-K_FFD(k_ffd_gt_packed_m, 1001)
+KERNEL_M k_ffd_gt_packed_m(const df_dev *g, const df_job *jobs, G_ARGS) { sp_tab_fill(); ffd_m_body(g, jobs, 1001, perm, grp, per, gmax, slab, qa0, pq, qcap); }
 K_FFD(k_ffd_qk_packed_m, 12)
 #else
 K_FFD(k_ffd_qk_m, 12)

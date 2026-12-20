@@ -340,6 +340,16 @@ check_store() {
     done
     grep -q 'from the store' "$out/store-2.log" && grep -q 'do not match its digest' "$out/store-3.log"
 }
+# The experiment --kv 8 (integer cache codes): one context with rewinds and the stash answers each line as
+# that line alone on a fresh context with the same format.
+check_feed_kv() {
+    "$1" feed --kv 8 --max 8 --keep 8 --stash-mb 64 "$2" "$tiny" < "$out/feed.ids" > "$out/feed-kv.got" 2> /dev/null || return 1
+    : > "$out/feed-kv.want"
+    while read -r l; do
+        echo "$l" | "$1" feed --kv 8 --max 8 --keep 1 --stash-mb 0 "$2" "$tiny" >> "$out/feed-kv.want" 2> /dev/null || return 1
+    done < "$out/feed.ids"
+    cmp -s "$out/feed-kv.got" "$out/feed-kv.want"
+}
 if [ -n "$tiny_logits" ]; then
     awk '{for (i = 1; i <= NF; i++) a[n++] = $i} END {
         line(0, 40); line2(0, 40, 40, 20); line2(0, 25, 60, 31); line(0, 40); line(100, 51); line2(0, 40, 40, 31)
@@ -354,6 +364,8 @@ if [ -n "$tiny_logits" ]; then
     check_store "$datum_cpu" "$threads" &&
         note PASS "datum: the store, the same prompts from files set aside by an earlier process, a changed file refused by its digest ($be)" ||
         note FAIL "datum: the store ($be; $out/store-*.log)"
+    check_feed_kv "$datum_cpu" 1 && note PASS "datum --kv 8: prompts on one context answered as each alone ($be)" ||
+        note FAIL "datum --kv 8: prompts on one context differ from each alone ($be; $out/feed-kv.got)"
     if python3 -c "import json" 2>/dev/null && python3 "$here/tools/make_tiny_chat.py" "$tiny" "$here/README.md" "$out/tiny_chat.gguf"; then
         if python3 "$here/tools/check_serve.py" "$datum_cpu" "$threads" "$out/tiny_chat.gguf" > "$out/serve-cpu.log" 2>&1; then
             note PASS "datum serve on the synthetic chat model ($be): $(grep -c '^PASS' "$out/serve-cpu.log") checks of the OpenAI and Ollama APIs"
@@ -454,6 +466,10 @@ elif [ "$card" = 1 ]; then
             note FAIL "datum on the card: prompts on one context differ from each alone ($out/feed.got)"
         check_store "$bin" "$target" && note PASS "datum on the card: the store, files set aside by an earlier process, a changed file refused" ||
             note FAIL "datum on the card: the store ($out/store-*.log)"
+        if [ "$card_be" = metal ]; then
+            check_feed_kv "$bin" "$target" && note PASS "datum --kv 8 on the card: prompts on one context answered as each alone" ||
+                note FAIL "datum --kv 8 on the card: prompts on one context differ from each alone ($out/feed-kv.got)"
+        fi
         if [ -f "$out/tiny_chat.gguf" ]; then
             python3 "$here/tools/check_serve.py" "$bin" "$target" "$out/tiny_chat.gguf" > "$out/serve-card.log" 2>&1 &&
                 note PASS "datum serve on the card: $(grep -c '^PASS' "$out/serve-card.log") checks of the OpenAI and Ollama APIs" ||

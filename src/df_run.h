@@ -12,6 +12,7 @@ typedef struct df_run df_run;
  * model, its table, as df_model_load takes them. n_ctx: positions the context holds. n_keep: checkpoints. */
 df_run *df_run_open(const char *target, const char **paths, int n_paths, int n_ctx, int n_keep, char *err, int cap);
 void df_run_close(df_run *r);
+int df_run_kv(int fmt);     /* the experiment --kv (0, 16, 8, 3) for the next df_run_open; 1 refused */
 const df_model *df_run_model(const df_run *r);
 const char *df_run_device(const df_run *r);
 int df_run_ctx(const df_run *r);

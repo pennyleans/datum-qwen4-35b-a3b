@@ -92,6 +92,7 @@ void df_ctx_free(df_ctx *c);
 int df_ctx_pos(const df_ctx *c);    /* cells fed */
 int df_ctx_rpos(const df_ctx *c);   /* the RoPE position the next text token takes: the cells fed, until a picture */
 int df_ctx_size(const df_ctx *c);    /* n_ctx */
+void df_ctx_kv(df_ctx *c, int fmt);  /* the experiment --kv: K and V as the cache format fmt gives them back (df_kv_round); before the first position */
 
 /* Checkpoints: going back to an earlier position of the same token path (a chat's earlier turn) without
  * feeding it again. A checkpoint holds the recurrent state and the residual streams of the last fed

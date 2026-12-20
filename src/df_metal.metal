@@ -95,6 +95,8 @@ struct df_dlayer {
     dptr q_norm, k_norm, idx_q_norm, idx_k_norm, kc, vc, ir, ip;
     dptr ssm_conv, ssm_norm, cs, st;
     dptr ple_norm_key, ple_norm_query, ple_norm_conv, ple_conv, ph;
+    dptr ks, vs;    /* --kv: exponents of the K and V codes, a byte a run of 32 */
+    dptr is;        /* --kv: exponents of the indexer raw key codes (ir) */
 };
 
 /* ---- Exact IEEE-754 binary32 primitives (L-1, L-3, L-6) ---- */
@@ -2005,6 +2007,85 @@ kernel void name(constant u64 &g [[buffer(0)]], constant u64 &jobs [[buffer(1)]]
 DEF_K_FFN_OUT2(k_ffn_out2, -1, -1)
 DEF_K_FFN_OUT2(k_ffn_out2_qk8, 12, 8)
 
+/* ---- the attention cache's cell format (an experiment, DF_KV; not in LAW.md): df_fwd.cu says what each is.
+   Integers only: codes and an exponent byte a run of 32, value = code * 2^e.
+   The host puts "#define DF_KV n" in front of this source for --kv n. ---- */
+#ifndef DF_KV
+#define DF_KV 0
+#endif
+#if DF_KV == 0
+typedef device const float *kvp;
+#define KVK(l) CF((l)->kc)
+#define KVV(l) CF((l)->vc)
+#define KVI(l) CF((l)->ir)
+#define KV4(p) (*reinterpret_cast<device const float4 *>(p))
+#else
+static inline float kv_pow(int e) { return bits_f32(e == -128 ? 0x7FC00000u : (u32)(127 + e) << 23); }
+static inline float kv_w(device const u8 *c, device const i8 *ex, long i) {
+#if DF_KV == 16
+    return (float)(int)reinterpret_cast<device const short *>(c)[i] * kv_pow(ex[i >> 5]);
+#else
+    return (float)(int)(i8)c[i] * kv_pow(ex[i >> 5]);
+#endif
+}
+struct kvp {
+    device const u8 *c; device const i8 *ex; long e;
+    kvp operator+(long n) const { kvp r = {c, ex, e + n}; return r; }
+    float operator[](long i) const { return kv_w(c, ex, e + i); }
+};
+static inline kvp kv_at(dptr c, dptr ex) { kvp r = {reinterpret_cast<device const u8 *>(c), reinterpret_cast<device const i8 *>(ex), 0}; return r; }
+#define KVK(l) kv_at((l)->kc, (l)->ks)
+#define KVV(l) kv_at((l)->vc, (l)->vs)
+#define KVI(l) kv_at((l)->ir, (l)->is)
+static inline float4 kv_w4(kvp p) {
+    const float d = kv_pow(p.ex[p.e >> 5]);
+#if DF_KV == 16
+    const uint2 u = *reinterpret_cast<device const uint2 *>(p.c + 2 * p.e);
+    return float4((float)(int)(short)(ushort)(u.x & 0xFFFFu) * d, (float)(int)(short)(ushort)(u.x >> 16) * d,
+                  (float)(int)(short)(ushort)(u.y & 0xFFFFu) * d, (float)(int)(short)(ushort)(u.y >> 16) * d);
+#else
+    const u32 u = *reinterpret_cast<device const u32 *>(p.c + p.e);
+    return float4((float)(int)(i8)(u8)u * d, (float)(int)(i8)(u8)(u >> 8) * d, (float)(int)(i8)(u8)(u >> 16) * d, (float)(int)(i8)(u8)(u >> 24) * d);
+#endif
+}
+#define KV4(p) kv_w4(p)
+/* Element e0 + s of the run from element e0 (a multiple of 32), lane s holding v; every lane comes. */
+static inline void kv_put(dptr c, dptr ex, u64 e0, float v, int s) {
+    const float a = bits_f32(as_type<u32>(v) & 0x7FFFFFFFu);
+    const float nbad = wsum(a - a == 0.0f ? 0.0f : 1.0f, s);
+#if DF_KV == 3
+    const float m = wsum(a, s) * 0x1p-5f;
+#else
+    const float m = wmax(a, s);
+#endif
+    int e = 0, q = 0;
+    if (nbad > 0.0f) e = -128;
+    else if (!(m < 0x1p-100f)) {
+        const u32 mb = as_type<u32>(m);
+        const int E = (int)(mb >> 23) - 127;
+#if DF_KV == 3
+        e = E + ((mb & 0x7FFFFFu) >= 0x400000u ? 1 : 0);
+        if (e > 127) e = 127;
+        const float h = bits_f32((u32)(126 + e) << 23);
+        q = v > h ? 1 : v < -h ? -1 : 0;
+#else
+        const float lim = DF_KV == 16 ? 32767.0f : 127.0f;
+        e = E - (DF_KV == 16 ? 14 : 6);
+        float r = rne(v * bits_f32((u32)(127 - e) << 23));
+        if (r > lim) r = lim;
+        if (r < -lim) r = -lim;
+        q = (int)r;
+#endif
+    }
+#if DF_KV == 16
+    reinterpret_cast<device short *>(c)[e0 + s] = (short)q;
+#else
+    reinterpret_cast<device u8 *>(c)[e0 + s] = (u8)(i8)q;
+#endif
+    if (s == 0) reinterpret_cast<device i8 *>(ex)[e0 >> 5] = (i8)e;
+}
+#endif
+
 /* ---- Sparse Attention (QSA) ---- */
 
 static inline void norm_rope(device const float *x, device const float *nw, device float *y, int n, float eps, device const float *cs, int s) {
@@ -2022,7 +2103,19 @@ static inline void qsa_norm_body(int t, device const df_dev *g, device const df_
     int w = t >> 5, s = t & 31, hd = g->head_dim, nkv = g->n_head_kv, id = g->idx_dim, p = DF_STEP(g)[DF_ST_POS];
     device const float *cs = CF(g->in) + g->E;
     if (w < nkv) {
+#if DF_KV
+        device float *kx = MF(g->kv) + w * hd;
+        device const float *vx = CF(g->kv) + nkv * hd + w * hd;
+        const u64 e0 = (u64)p * (u64)(nkv * hd) + w * hd;
+        norm_rope(kx, CF(l->k_norm), kx, hd, g->eps, cs, s);
+        for (int k = 0; k < hd; k += 32) { kv_put(l->kc, l->ks, e0 + k, kx[k + s], s); kv_put(l->vc, l->vs, e0 + k, vx[k + s], s); }
+        if (w == 0) {   /* the indexer's raw key (the slot's kv after V) */
+            device const float *ix = CF(g->kv) + 2 * nkv * hd;
+            for (int k = 0; k < id; k += 32) kv_put(l->ir, l->is, (u64)p * (u64)id + k, ix[k + s], s);
+        }
+#else
         norm_rope(CF(g->kv) + w * hd, CF(l->k_norm), MF(l->kc) + (u64)p * (u64)(nkv * hd) + w * hd, hd, g->eps, cs, s);
+#endif
     } else if (w < nkv + g->n_head) {
         int h = w - nkv;
         norm_rope(CF(g->qf) + h * 2 * hd, CF(l->q_norm), MF(g->qh) + h * hd, hd, g->eps, cs, s);
@@ -2033,6 +2126,7 @@ static inline void qsa_norm_body(int t, device const df_dev *g, device const df_
 }
 
 static inline int use_value_copy(device const df_dev *g, int nslot) {
+    if (DF_KV) return 0;    /* the copy moves binary32 cells */
     const u64 rows = (u64)DF_STEP(g)[DF_ST_POS] + nslot;
     return g->head_dim == 256 && g->n_head_kv == 2 && !(g->kpool & 1)
         && (u64)g->E * g->hc >= 8192 && ((rows + 31) >> 5) * 2 <= (u64)nslot;
@@ -2079,7 +2173,7 @@ kernel void k_qsa_norm_b(constant u64 &g0_p [[buffer(0)]], constant u64 &l_p [[b
     qsa_norm_body(t, g, l);
 }
 
-static inline float pool1(device const float *r0, int d, int id, int kp, float ik) {
+static inline float pool1(kvp r0, int d, int id, int kp, float ik) {
     float acc = r0[d];
     for (int i = 1; i < kp; i++) acc = acc + r0[(u64)i * id + d];
     return acc * ik;
@@ -2088,7 +2182,8 @@ static inline float pool1(device const float *r0, int d, int id, int kp, float i
 static inline void qsa_pool_body(int t, device const df_dev *g, device const df_dlayer *l) {
     int s = t & 31, id = g->idx_dim, kp = g->kpool, p = DF_STEP(g)[DF_ST_POS];
     if (t >= 32 || (p + 1) % kp) return;
-    device const float *r0 = CF(l->ir) + (u64)(p - kp + 1) * id, *nw = CF(l->idx_k_norm), *cs = CF(g->in) + g->E + 64;
+    const kvp r0 = KVI(l) + (u64)(p - kp + 1) * id;
+    device const float *nw = CF(l->idx_k_norm), *cs = CF(g->in) + g->E + 64;
     device float *y = MF(l->ip) + (u64)(p / kp) * id;
     float acc = 0.0f;
     for (int d = s; d < id; d += 32) { float v = pool1(r0, d, id, kp, g->ik); acc = FMA(v, v, acc); }
@@ -2263,7 +2358,8 @@ static inline void qsa_logit1_body(int t, device const df_dev *g, device const d
     int w = t >> 5, s = t & 31, hd = g->head_dim, h = w / n_keep, a = w % n_keep;
     if (h >= g->n_head) return;
     int cell = ident ? a : CI(g->cells)[a], gk = h / (g->n_head / g->n_head_kv);
-    device const float *k = CF(l->kc) + (u64)cell * (u64)(g->n_head_kv * hd) + gk * hd, *q = CF(g->qh) + h * hd;
+    const kvp k = KVK(l) + (u64)cell * (u64)(g->n_head_kv * hd) + gk * hd;
+    device const float *q = CF(g->qh) + h * hd;
     float acc = 0.0f;
     for (int i = s; i < hd; i += 32) acc = FMA(k[i], q[i], acc);
     float v = wsum(acc, s);
@@ -2273,7 +2369,8 @@ static inline void qsa_logit1_body(int t, device const df_dev *g, device const d
 static inline void qsa_logits(device const df_dev *g, device const df_dlayer *l, int nk, int R, int hd, int gk,
                               int n, int ident, int a0, int s) {
     const u64 step = (u64)nk * hd;
-    device const float *kc = CF(l->kc) + gk * hd + s, *qh = CF(g->qh) + gk * R * hd + s;
+    const kvp kc = KVK(l) + gk * hd + s;
+    device const float *qh = CF(g->qh) + gk * R * hd + s;
     device const int *cells = CI(g->cells);
     float q[8][8];
     UNROLL_ALL for (int r = 0; r < 8; r++) {
@@ -2285,7 +2382,7 @@ static inline void qsa_logits(device const df_dev *g, device const df_dlayer *l,
         float acc[32] = {};
         UNROLL_ALL for (int c = 0; c < 4; c++) {
             const int ac = a + c < n ? a + c : n - 1;
-            device const float *k = kc + (u64)(ident ? ac : cells[ac]) * step;
+            const kvp k = kc + (u64)(ident ? ac : cells[ac]) * step;
             UNROLL_ALL for (int j = 0; j < 8; j++) if (32 * j < hd) {
                 const float x = k[32 * j];
                 UNROLL_ALL for (int r = 0; r < 8; r++)
@@ -2329,12 +2426,13 @@ kernel void k_qsa_val4(constant u64 &g_p [[buffer(0)]], constant u64 &l_p [[buff
     const int n_keep = DF_STEP(g)[DF_ST_KEEP], ident = DF_STEP(g)[DF_ST_IDENT];
     const int gk = h / (g->n_head / g->n_head_kv);
     const u64 cell_sz = (u64)g->n_head_kv * hd;
-    device const float *aw = CF(g->aw) + (u64)h * g->max_sel, *vc = CF(l->vc) + gk * hd + d;
+    device const float *aw = CF(g->aw) + (u64)h * g->max_sel;
+    const kvp vc = KVV(l) + gk * hd + d;
     device const int *cells = CI(g->cells);
     float acc[4] = {};
     #pragma unroll 4
     for (int a = s; a < n_keep; a += 32) {
-        const float4 v = *reinterpret_cast<device const float4 *>(vc + (u64)(ident ? a : cells[a]) * cell_sz);
+        const float4 v = KV4(vc + (u64)(ident ? a : cells[a]) * cell_sz);
         const float wt = aw[a];
         acc[0] = FMA(wt, v.x, acc[0]);
         acc[1] = FMA(wt, v.y, acc[1]);
@@ -2347,9 +2445,9 @@ kernel void k_qsa_val4(constant u64 &g_p [[buffer(0)]], constant u64 &l_p [[buff
     }
 }
 
-static inline void qsa_value_pair(thread float x[2][16], device const float *vc, thread const float *aw) {
+static inline void qsa_value_pair(thread float x[2][16], const kvp vc, thread const float *aw) {
     float4 v[2];
-    UNROLL_ALL for (int j = 0; j < 2; j++) v[j] = *reinterpret_cast<device const float4 *>(vc + 8 * j);
+    UNROLL_ALL for (int j = 0; j < 2; j++) v[j] = KV4(vc + 8 * j);
     UNROLL_ALL for (int r = 0; r < 4; r++) {
         const float weight = aw[r];
         UNROLL_ALL for (int j = 0; j < 8; j++) {
@@ -2408,7 +2506,8 @@ kernel void k_qsa_val4_b(constant u64 &g0_p [[buffer(0)]], constant u64 &l_p [[b
     const int n = DF_STEP(g)[DF_ST_KEEP], ident = DF_STEP(g)[DF_ST_IDENT];
     device const int *cells = CI(g->cells);
     const u64 step = (u64)nk * hd;
-    device const float *vc = CF(l->vc) + gk * hd + d0, *aw[4];
+    const kvp vc = KVV(l) + gk * hd + d0;
+    device const float *aw[4];
     UNROLL_ALL for (int r = 0; r < 4; r++) {
         const int u = r ^ (s >> 4);
         const int h = gk * R + (r0 + u < R ? r0 + u : R - 1);
