@@ -1,0 +1,36 @@
+joint_panel.sh: OK
+joint-host: OK
+joint-module: OK
+execute: OK
+joint.manifest: OK
+2026-12-20T13:37:56Z live tier ctx 16384 batch 128 sanity.ids
+live exit 0
+card memory: 12.44 GiB held by this context, 2.64 of 15.56 GiB free on the card
+launches per step 803.0; 246 of 246 steps ran as one recorded graph
+match live control
+2026-12-20T13:38:53Z loss tier ctx 2048 batch 128 g0.ids
+loss exit 0
+card memory: 12.68 GiB held by this context, 2.43 of 15.56 GiB free on the card
+launches per step 0.0; 0 of 0 steps ran as one recorded graph
+match loss loss
+2026-12-20T13:39:37Z big96 tier ctx 98304 batch 256 w98304.ids
+big96 exit 0
+card memory: 13.64 GiB held by this context, 1.45 of 15.56 GiB free on the card
+launches per step 812.0; 255 of 255 steps ran as one recorded graph
+match big96 big96
+2026-12-20T13:40:57Z big128 tier ctx 131072 batch 256 w131072.ids
+big128 exit 0
+card memory: 14.09 GiB held by this context, 1.00 of 15.56 GiB free on the card
+launches per step 812.0; 255 of 255 steps ran as one recorded graph
+match big128 big128
+2026-12-20T13:42:37Z edit2 tier ctx 131072 batch 256 edit2.ids
+edit2 exit 0
+card memory: 14.09 GiB held by this context, 1.00 of 15.56 GiB free on the card
+launches per step 812.0; 30 of 30 steps ran as one recorded graph
+match edit2 edit2
+2026-12-20T13:44:19Z single tier ctx 65536 batch 64 w65536.ids
+single exit 0
+card memory: 13.02 GiB held by this context, 2.07 of 15.56 GiB free on the card
+launches per step 812.0; 255 of 255 steps ran as one recorded graph
+match single base0
+panel finished 0

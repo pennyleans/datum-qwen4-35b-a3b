@@ -125,3 +125,18 @@ panel finished 0'''
         from coverage_live import reaches
         for n,ids,expected in [(2051,[],False),(2052,[],True),(2051,[9],False),(2051,[9,1],True)]:
             self.assertEqual(reaches(dict(n=n,ids=ids)),expected)
+
+    def test_retained_physical_runs(self):
+        from hardware import LIVE,source,MACHINES
+        from joint_review import order
+        from placement_audit import reconcile
+        root=LIVE/'5070-joint'
+        source(root,'5070','joint')
+        order((root/'run.log').read_text())
+        summary=json.loads((LIVE/'compact.json').read_bytes())
+        for name in ('compact','thin'):
+            self.assertEqual(reconcile(name),summary['memory'][name])
+        self.assertEqual(set(summary['devices']),set(MACHINES))
+        self.assertFalse(summary['status']['confirmation_included'])
+        self.assertTrue(summary['unresolved_arizona'])
+        self.assertTrue(json.loads((root/'report.json').read_bytes())['screen_only'])

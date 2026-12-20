@@ -1,0 +1,102 @@
+{
+  "screen_only": true,
+  "paired_speed": null,
+  "full": {
+    "96": {
+      "prompt": 98049,
+      "steps": 255,
+      "prefill": 1670.1628969861933,
+      "decode": 138.92132459689557,
+      "picks": "755f8ad4fc6173c55642728c41fa53d6dfe060b4cd987d0989a4f421c3f390b1",
+      "batch": 256,
+      "peak_mib": 14450,
+      "free_mib": 1484,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    },
+    "128": {
+      "prompt": 130817,
+      "steps": 255,
+      "prefill": 1638.0421658746607,
+      "decode": 135.86066485261918,
+      "picks": "65e3ffda00aed92013731813945abc94783e6939e6ed99efad224b073cac3f50",
+      "batch": 256,
+      "peak_mib": 14910,
+      "free_mib": 1024,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    },
+    "64": {
+      "prompt": 65281,
+      "steps": 255,
+      "prefill": 983.7188500163861,
+      "decode": 143.90025565629793,
+      "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+      "batch": 64,
+      "peak_mib": 13814,
+      "free_mib": 2120,
+      "graph_steps": 255,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ]
+    }
+  },
+  "smoke": {
+    "live": {
+      "peak_mib": 13226,
+      "free_mib": 2708,
+      "graph_steps": 246,
+      "placement_bytes": [
+        12960399360,
+        10738532352,
+        4429856768,
+        330880
+      ],
+      "prefill_8k": 1326.81178260786,
+      "decode": 153.32400429897322,
+      "different_last": [],
+      "different_tokens": []
+    }
+  },
+  "loss": {
+    "peak_mib": 13450,
+    "free_mib": 2484,
+    "graph_steps": 0,
+    "placement_bytes": [
+      12960399360,
+      10738532352,
+      4429856768,
+      330880
+    ]
+  },
+  "edit": {
+    "task": "dev/edit/128/2",
+    "rotation": 2,
+    "prompt": 126976,
+    "output": 31,
+    "correct": true,
+    "text": "{\"build\": 111148, \"expr\": \"(n * 44 + 30) % 39\"}",
+    "peak_mib": 14910,
+    "free_mib": 1024,
+    "graph_steps": 30,
+    "placement_bytes": [
+      12960399360,
+      10738532352,
+      4429856768,
+      330880
+    ]
+  }
+}

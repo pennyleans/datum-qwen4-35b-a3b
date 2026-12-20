@@ -1,0 +1,16 @@
+{
+  "panels": [
+    "4060-compact",
+    "5060-compact",
+    "5070-compact",
+    "5070-joint"
+  ],
+  "distinct_cuda_rows": 13,
+  "cuda_generated_ids_per_panel": 260,
+  "cuda_rows_reaching_selection": 3,
+  "distinct_cpu_rows": 10,
+  "cpu_reset": true,
+  "cpu_generated_ids": 167,
+  "cpu_rows_reaching_selection": 0,
+  "cpu_full_decode_digests_checked": false
+}

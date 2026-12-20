@@ -820,3 +820,24 @@ The two timed panels below use the same 64K inputs and batches as above. Each ha
 The 4060 Ti still needs to save about 19 microseconds per prompt token at this batch size. That is the difference between the reciprocals of its two median prefill rates. It is a useful target for profiling. It does not predict the effect of combining the kernels.
 
 Run `python3 tools/successor/compact_report.py WORK GT1` to regrade the selector and smaller grid. Compare stdout with [the combined record](receipts/live/compact.json). Exit 1 is the expected negative decision. The 4060 Ti and 5060 Ti missed the first prefill target. The smaller grid missed on 4060 Ti, with the 5060 Ti screen still unqualified. The older Arizona failure remains unresolved. The full intelligence and independent replay gates stay open.
+
+### Did the combined kernel work on the full model?
+
+We used the remaining slot on the Iowa 5070 Ti. After the last measured pair we ran the [combined host and module](receipts/live/joint.manifest) once per input. The manifest fixes the same GT1 weights, comparison binary, batch sizes, tensor-core module and prompts. The combined build uses the smaller launch and computes the four head scores in the same warp.
+
+| Window | Batch | Prefill tok/s | Decode tok/s | Minimum free |
+| --- | ---: | ---: | ---: | ---: |
+| 64K | 64 | 983.72 | 143.90 | 2,120 MiB |
+| 96K | 256 | 1,670.16 | 138.92 | 1,484 MiB |
+| 128K | 256 | 1,638.04 | 135.86 | 1,024 MiB |
+
+The [single runs](receipts/live/5070-joint/report.json) matched every reference choice and final prompt score digest at all three lengths. The separate 126,976-token edit passed all input checks. The 14 development requests and four G0 documents matched too. The [CPU coverage](receipts/live/joint/coverage.json) has the same short-input limitation. These are exploratory throughput numbers. Neither the larger speed comparison nor the memory claim transfers from a different build.
+
+To reproduce, stage the smaller-grid panel on the 5070 Ti. Place the combined tier executable and general PTX beside it as joint-host and joint-module. Copy joint_panel.sh, receipts/live/joint.manifest and receipts/live/joint/joint.sha there. The [runner](joint_panel.sh) waits for both other panels to complete and checks the staged files. Save its standard output as run.log with the fresh results directory. Regrade the archive in receipts/live/5070-joint with these commands.
+
+```sh
+python3 "$t/joint_review.py" "$work" "$GT1" | cmp - "$r/5070-joint/report.json"
+python3 "$t/coverage_live.py" "$work" --joint | cmp - "$r/joint/coverage.json"
+```
+
+The next decision needs a matched run of this exact build on the 4060 Ti and 5060 Ti. Keep 128 and 64 as their respective comparison batches. Check all three cards with a single frozen build before opening held-out evaluation. The separate edit rotation, CPU replay and sealed evaluation remain different tests. The private preview is unchanged.
