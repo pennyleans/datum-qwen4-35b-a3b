@@ -1,0 +1,1 @@
+Write only a short Python function buses(n) that returns the minimum number of 12-seat buses needed to carry n groups of 60 passengers. n is a nonnegative integer.

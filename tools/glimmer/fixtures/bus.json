@@ -1,0 +1,9 @@
+{
+  "prompt_sha256": "965999a878dfb4b16b3c8fd4be5d0a883b1e7dc3fad300ae2803e6660354329d",
+  "generated_sha256": "ebe58377385eb15b2eb7b54ad310971f48623566f78f49e35166cff09f0403db",
+  "input_tokens": 177,
+  "generated_tokens": 154,
+  "answer": "def buses(n):\n    return 5 * n",
+  "arithmetic": "a8",
+  "encoding": "unsigned little-endian 32-bit IDs"
+}

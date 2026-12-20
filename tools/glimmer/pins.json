@@ -1,0 +1,58 @@
+{
+  "repo": "meta-models/Muse-Glimmer-1.5-30B-INT4",
+  "rev": "a40eef960bfbb0afd41ced4ba1fc168f46d968bf",
+  "files": {
+    "LICENSE": {
+      "bytes": 11358,
+      "digest": "d645695673349e3947e8e5ae42332d0ac3164cd7"
+    },
+    "USAGE_POLICY.md": {
+      "bytes": 5238,
+      "digest": "10bbe6ff834157c48f0edfefa68ce29a50a95e88"
+    },
+    "chat_template.jinja": {
+      "bytes": 17034,
+      "digest": "57cf3bfd886ecc129d2a8e529c76fb7c83942915"
+    },
+    "config.json": {
+      "bytes": 5428,
+      "digest": "761caf017c1822703fb12cd5a18948b240772804"
+    },
+    "generation_config.json": {
+      "bytes": 178,
+      "digest": "6ab3d6ecf5717aa6b54ba392fdbf2b3cba78ea3f"
+    },
+    "model-00001-of-00004.safetensors": {
+      "bytes": 5365367904,
+      "digest": "86f1da0b23f94cb766313474d805bf10638b0e6fe5506bc3a3562404023b84c5"
+    },
+    "model-00002-of-00004.safetensors": {
+      "bytes": 5325425088,
+      "digest": "2c2ada974242d0d6b67197770fcbe385422a58d6cd1aaa1277f98f2827b3d926"
+    },
+    "model-00003-of-00004.safetensors": {
+      "bytes": 3674087016,
+      "digest": "f2e095e0014e501e72918e99f9c3dbd87198326778285f4b4df0ee9c051a0b03"
+    },
+    "model.safetensors.index.json": {
+      "bytes": 270425,
+      "digest": "b9e12e1bcd4803d35a3094658d95508805c0e052"
+    },
+    "packed_quant_config.json": {
+      "bytes": 4524,
+      "digest": "f8146729fd6a1c01e131a9cafd2c60a9b5dfdb21"
+    },
+    "qat_quantization_spec.json": {
+      "bytes": 4856,
+      "digest": "6b8017b56f3143d736daa96006ee776e90dca121"
+    },
+    "tokenizer.json": {
+      "bytes": 28129897,
+      "digest": "c9dbee66967b58f31a7c27f723c3760da3526ccd0427578e8905b0abb0031c4d"
+    },
+    "tokenizer_config.json": {
+      "bytes": 79967,
+      "digest": "1423a32f774322ffa8d7158c45783a7f3c2bc66a"
+    }
+  }
+}
