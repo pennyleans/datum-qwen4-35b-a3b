@@ -80,6 +80,68 @@ template<int Heads> __global__ void read_ring_k(const float* __restrict__ q,
     }
 }
 
+// During prefill, adjacent lanes finish different heads. The butterfly
+// preserves the dot-product reduction tree. Stage the result so each
+// warp writes 32 contiguous positions, including at the causal boundary.
+__global__ void tiled_global_k(const float* __restrict__ q,const Block4* __restrict__ keys,
+                               float* __restrict__ scores,int start,int stride){
+    constexpr int Heads=16,Positions=32;
+    __shared__ float4 tile[Heads][32];
+    __shared__ float packed[Heads][Positions+1];
+    int t=blockIdx.y/2,head=(blockIdx.y&1)*Heads;
+    int r0=t*32+head;
+    int lane=threadIdx.x%8,loc=threadIdx.x/8;
+    int base=blockIdx.x*Positions,p=base+loc;
+    int n=min(Positions,start+t+1-base);
+    #pragma unroll
+    for(int idx=threadIdx.x;idx<Heads*32;idx+=256){
+        int col=(idx%32/8)*32+idx%8;
+        const float *x=q+(r0+idx/32)*D+col;
+        tile[idx/32][idx%32]=make_float4(x[0],x[8],x[16],x[24]);
+    }
+    __syncthreads();
+    if(loc<n){
+        float4 sum[Heads]={};
+        #pragma unroll
+        for(int k=0;k<4;k++){
+            const auto &b=keys[p*16+(head/16)*4+k];
+            float s=__half2float(b.s),o=__half2float(b.o);
+            float v[4];
+            #pragma unroll
+            for(int j=0;j<4;j++)
+                v[j]=(float((b.bytes[j*4+lane/2]>>(4*(lane&1)))&15)+o)*s;
+            #pragma unroll
+            for(int h=0;h<Heads;h++){
+                float4 x=tile[h][8*k+lane];
+                sum[h].x=fmaf(x.x,v[0],sum[h].x);
+                sum[h].y=fmaf(x.y,v[1],sum[h].y);
+                sum[h].z=fmaf(x.z,v[2],sum[h].z);
+                sum[h].w=fmaf(x.w,v[3],sum[h].w);
+            }
+        }
+        float z[Heads];
+        #pragma unroll
+        for(int h=0;h<Heads;h++)
+            z[h]=(sum[h].x+sum[h].z)+(sum[h].y+sum[h].w);
+        unsigned mask=0xffu<<(threadIdx.x&24);
+        #pragma unroll
+        for(int d=4;d;d>>=1){
+            #pragma unroll
+            for(int h=0;h<2*d;h++){
+                float u=z[h],w=z[h+2*d];
+                z[h]=((lane&d)?w:u)+__shfl_xor_sync(mask,(lane&d)?u:w,d,8);
+            }
+        }
+        #pragma unroll
+        for(int h=0;h<2;h++)packed[2*lane+h][loc]=z[h]*0x1.6a09e6p-4f;
+    }
+    __syncthreads();
+    #pragma unroll
+    for(int idx=threadIdx.x;idx<Heads*Positions;idx+=256)
+        if(idx%Positions<n)
+            scores[(r0+idx/Positions)*stride+base+idx%Positions]=packed[idx/Positions][idx%Positions];
+}
+
 inline void fast_scores(const float *q,Cache c,float *s,int start,int stride,int rows){
     if(c.local){
         if(rows==32){
@@ -90,5 +152,9 @@ inline void fast_scores(const float *q,Cache c,float *s,int start,int stride,int
         return;
     }
     int tiles=(start+rows/32+31)/32;
+    if(rows>=256){
+        tiled_global_k<<<dim3(tiles,rows/16),256>>>(q,c.global,s,start,stride);
+        return;
+    }
     read_global_k<16><<<dim3(tiles,rows/16),256>>>(q,c.global,s,start,stride);
 }

@@ -102,6 +102,7 @@ int main(int argc,char **argv)try{
             <<" baseline_us="<<us[0]<<" fast_us="<<us[1]<<" speedup="<<us[0]/us[1]
             <<" alt8_us="<<us[2]<<endl;
     };
+    for(int depth:{8,31,32,33,39,127,128,129})test(8,depth,7,false);
     for(int t=1;t<=8;t++)test(t,991+t,77-t,false);
     for(int depth:{1024,4096,16384,32768,65536,131072})
         for(int t:{1,8})test(t,depth,0,true);
