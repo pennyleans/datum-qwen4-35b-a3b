@@ -1,0 +1,36 @@
+[
+  {
+    "gate1": {
+      "pairs": 36,
+      "ratio": 1.002595507101399,
+      "mixed_outputs": 270336
+    },
+    "gate2": {
+      "pairs": 36,
+      "ratio": 1.000852135383906,
+      "mixed_outputs": 270336
+    },
+    "down2": {
+      "pairs": 36,
+      "ratio": 0.9880310156002301,
+      "mixed_outputs": 1081344
+    }
+  },
+  {
+    "gate1": {
+      "pairs": 36,
+      "ratio": 1.0055071768042918,
+      "mixed_outputs": 270336
+    },
+    "gate2": {
+      "pairs": 36,
+      "ratio": 1.00180553249684,
+      "mixed_outputs": 270336
+    },
+    "down2": {
+      "pairs": 36,
+      "ratio": 0.9879882014794406,
+      "mixed_outputs": 1081344
+    }
+  }
+]

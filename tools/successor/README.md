@@ -739,3 +739,27 @@ For the last column we let a simulator see the future. It can start with any pre
 The practical rule saved only 2.2–3.7% of transferred bytes. At batch 128 that is 0.045 MiB per token. Neither replay measures latency or includes overlap. Keep both out of the shipping path.
 
 Run `python3 tools/successor/reuse.py CAPTURE/control/picks.dat CAPTURE/results` in the NumPy environment and compare with [the saved traffic](receipts/live/reuse.json). The trace and layout are pinned to the previous allocation experiment.
+
+### Can we skip packing threads and empty groups?
+
+The gate packer reads each stripe together with its partner 32 stripes later. The down packer does the same with a gap of eight. The [experimental patch](receipts/live/trim/empty.diff) launches half the packing grid for these shapes. It also avoids filling shared lookup tables for empty down groups when every thread in a block belongs to the same group.
+
+Two runs on the local 3090 Ti covered 32 active and 40 empty groups. The mixed case included every width from 1 to 32. All tested outputs, untouched slots and guards matched the original. With widths 4, 8, 12, 16, 24 and 32 we alternated six pairs per width. Each sample averaged 14 launches of the packing and projection sequence. The [median paired throughput changes](receipts/live/trim/report.json) were +0.26% and +0.55% for single-plane gates, +0.09% and +0.18% for two-plane gates and −1.20% in both down runs. Individual times varied widely. We archived the combined experiment without adopting it. It does not isolate either change or measure end-to-end speed.
+
+To replay, apply the patch in a disposable checkout. The shorter launch and packing module must travel together. The comparison build without the flag reproduced the earlier executable and both PTX modules.
+
+```sh
+t=tools/successor
+git apply --unidiff-zero "$t/receipts/live/trim/empty.diff"
+export DF_TIER_DIRECT=64 DF_TIER_HIT=1 DF_TIER_COLS=8 DF_TIER_SPLIT=1
+export DF_QSA_COMPACT=1 DF_QSA_RIGHTSIZE=2
+DF_TIER_TRIM=0 sh "$t/build_live.sh" "$dest/off"
+DF_TIER_TRIM=1 sh "$t/build_live.sh" "$dest/on"
+g++ -std=c++17 -O3 -ffp-contract=off -Wall -Wextra -Isrc -I/usr/local/cuda/include \
+  -DDF_TIER_PIPE -DDF_TIER_RESOLVE -DDF_TIER_STEP -DCHECK_TRIM "$t/test_columns.cpp" \
+  -L"$LIBCUDA" -lcuda -o "$dest/check"
+for run in 1 2; do
+    "$dest/check" "$dest/off/ptx/df_fwd80.ptx" "$dest/on/ptx/df_fwd80.ptx" > "$dest/run-$run.csv"
+done
+python3 "$t/trim_audit.py" | cmp - "$t/receipts/live/trim/report.json"
+```

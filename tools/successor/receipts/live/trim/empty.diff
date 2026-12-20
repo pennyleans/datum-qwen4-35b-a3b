@@ -1,0 +1,57 @@
+diff --git a/src/df_card.c b/src/df_card.c
+index 131981a..2747cd8 100644
+--- a/src/df_card.c
++++ b/src/df_card.c
+@@ -1587 +1587,4 @@ static void pack_group(df_card *c, cu_ptr G, cu_ptr jobs, int groups, int down,
+-    const int width = down ? c->g.F : c->g.E;
++    int width = down ? c->g.F : c->g.E;
++#ifdef DF_TIER_TRIM
++    if (gt && width==(down?512:2048)) width/=2;
++#endif
+diff --git a/src/df_fwd.cu b/src/df_fwd.cu
+index 4ac1bca..7a60423 100644
+--- a/src/df_fwd.cu
++++ b/src/df_fwd.cu
+@@ -4044,0 +4045,9 @@ DEV void ff_pack_body(const df_dev *g, const df_job *jobs, const int *perm, cons
++#ifdef DF_TIER_TRIM
++    const int t = tid(), n = jobs->n_in, j = t & 31;
++    /* GT pairs k with k+32 for gates and k+8 for down. Each lane reads
++       the second half itself. Only launch threads for the first half. */
++    const int pitch = GT && n == (down ? 512 : 2048) ? n/2 : n;
++    const int gi = t / pitch;
++    if (gi >= gmax) return;
++    const int k = (t - gi * pitch) >> 5;
++#else
+@@ -4047,0 +4057 @@ DEV void ff_pack_body(const df_dev *g, const df_job *jobs, const int *perm, cons
++#endif
+@@ -4689,0 +4700,8 @@ KERNEL_M k_ffd_gt_packed_m(const df_dev *g, const df_job *jobs, G_ARGS) {
++#if defined(DF_TIER_TRIM) && !defined(DF_EMU)
++    /* Skip the shared tables only when a whole block belongs to one
++       group. A block spanning groups must reach the barrier together. */
++    if (per % (int)__nvvm_read_ptx_sreg_ntid_x()==0) {
++        const int group=tid()/per;
++        if (group>=gmax || !grp[3*group+2]) return;
++    }
++#endif
+diff --git a/tools/successor/build_live.sh b/tools/successor/build_live.sh
+index c11b9bb..c2243a4 100644
+--- a/tools/successor/build_live.sh
++++ b/tools/successor/build_live.sh
+@@ -37,0 +38 @@ esac
++if [ "${DF_TIER_TRIM:-0}" = 1 ]; then opts="$opts -DDF_TIER_TRIM"; fi
+diff --git a/tools/successor/test_columns.cpp b/tools/successor/test_columns.cpp
+index ea84e30..321465f 100644
+--- a/tools/successor/test_columns.cpp
++++ b/tools/successor/test_columns.cpp
+@@ -40,0 +41,3 @@ int main(int argc,char **argv){
++#ifdef CHECK_TRIM
++    int groups=72;
++#else
+@@ -41,0 +45 @@ int main(int argc,char **argv){
++#endif
+@@ -96,0 +101,3 @@ int main(int argc,char **argv){
++#ifdef CHECK_TRIM
++                launch(k.pack,groups*n/(&k==&ks.front()?1:2),pa);
++#else
+@@ -97,0 +105 @@ int main(int argc,char **argv){
++#endif

@@ -96,3 +96,9 @@ panel finished 0'''
             (folder/'tier0.log').write_text(text)
             (folder/'tier0.csv').write_text('3, 15555\n'*100)
             self.assertRaises(ValueError,compare,folder,expected,1)
+
+    def test_empty_group_experiment(self):
+        from trim_audit import ROOT,summarize
+        trials=summarize()
+        self.assertEqual(trials,json.loads((ROOT/'report.json').read_bytes()))
+        self.assertTrue(all(t['down2']['ratio']<1 for t in trials))
