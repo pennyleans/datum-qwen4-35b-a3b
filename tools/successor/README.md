@@ -448,7 +448,7 @@ We ran [five focused checks](receipts/live/swe/smoke.json) after generation. All
 | fsspec 1897 | Read the protocol through the cache wrapper | Still reported the underlying S3 aliases |
 | mypy 19705 | Check newly referenced names statically | Added an unresolved reference to `normalize_type` |
 
-The first two and the two failing behavior checks replay extracted functions under the bounded WASI judge. The last two behavior checks use small stand-ins for configuration sources and an underlying filesystem. For Matplotlib, we recognized two fixed array expressions and independently calculated the coordinates with NumPy. For mypy, Python symbol tables supply a warning only. We did not launch a repository, import an edited file or execute generated code on the host.
+The first two and the two failing behavior checks replay extracted functions under the bounded WASI judge. For cibuildwheel and fsspec we used small stand-ins for configuration sources and an underlying filesystem. For Matplotlib, we recognized two fixed array expressions and independently calculated the coordinates with NumPy. For mypy, Python symbol tables supply a warning only. We did not launch a repository, import an edited file or execute generated code on the host.
 
 For each snapshot, rank 100-line Python excerpts at an 80-line stride with a lexical score, excluding test paths. Select from the first 65 excerpts that fit around the public issue and instructions. Use a single greedy reply with a 1,024-token cap inside 16,384 tokens. The process timeout of 240 seconds covers all six issues per build. Each reply must name a supplied file and a unique, exact replacement span. Keep every issue in the exported predictions, including an empty patch for any failed edit. Never feed judge data back into generation.
 
@@ -465,3 +465,59 @@ cmp focused.json "$r/swe/smoke.json"
 ```
 
 The review rechecks the archived GPU outputs. To generate fresh replies, stage `swe_panel.sh` as run.sh beside functions.sh, the control and resolve builds, their PTX, and the panel's issues.ids. Copy [swe.manifest](receipts/live/swe.manifest) as manifest. As for the timing panel, put device.csv and the weight verification log pins.log in ../results. Run `bash run.sh` on the GPU. Separately retain the exact output and log. Keep snapshots, prompts and generated patch files outside the source archive.
+
+### Can we take a lookup out of the hot path?
+
+We tested each change on the same 24 GB RTX 3090, driver 595.99.02, using GT1 and INT8 KV. These runs isolate costs. We still require three measured pairs after warmup on each 16 GB board.
+
+The [combined router](receipts/live/fused/report.json) removed 40 launches per step by planning slots in the block that selects experts. Throughput **fell** from 145.59 to 140.77 tok/s. The two builds made the same decisions through 8,192 timed steps. Keep the operations separate.
+
+In the [prefill experiment](receipts/live/groups/report.json), each group of up to 32 token and expert pairs carries both physical addresses and a refill bit in its existing 32-bit word. The resolve build still looks up addresses during prefill. We ran the three builds in both orders at batch 128 with 65,281 prompt tokens and 255 decode steps. Four shorter requests preceded each fill. Both 64K timings count. Peak memory includes other GPU use and comes from samples every 50 ms.
+
+| Build | Peak MiB | Prefill tok/s | Decode tok/s |
+| --- | ---: | ---: | ---: |
+| GT1 | 16,022 | 1,038.17 | 114.73 |
+| Resolve once per step | 13,916 | 997.05 | 112.48 |
+| Also pack prefill addresses | 13,916 | 999.47 | 112.30 |
+
+All 30 requests agreed with the 4060 Ti control on prompt-end hashes and picks. Both successors saved 2,106 MiB on this card and used about 4.13 GiB of pinned host RAM. The 0.24% increase in prefill relative to resolving once is too small to call a speed win. The address packing is experimental.
+
+[Separate edge tests](receipts/live/edges.log) matched choices and probabilities bit for bit on 768 sets of logits including ties. The group checks compare the order, addresses, refill flag and padding across 48 inputs up to 1,024 positions, covering 8,391 groups and 102,624 selected rows.
+
+### Can the GPU skip the job table?
+
+The [direct variant](receipts/live/direct/report.json) supplies the weight, input and output pointers as launch arguments. It checks the GT1 row widths and strides at load time. We tested three block sizes in both orders. The new entry points leave the accumulation order intact. At 4K, with batch 64 for the short prompt and 512 decode steps per request, each median includes three warm requests in each direction. We checked all four requests per run for agreement. All 16,384 decisions matched the archived GT1 run.
+
+| Method | Decode tok/s | Median paired change |
+| --- | ---: | ---: |
+| Resolve eight addresses | 145.42 | Reference |
+| Direct, 256 threads | 146.14 | +0.61% |
+| Direct, 128 threads | 147.12 | +1.29% |
+| Direct, 64 threads | 147.48 | +1.53% |
+
+The timed runs compare every generated ID and final prompt logit digest. A separate trace checks the complete vocabulary at 246 decode positions for the 128-thread version. We selected 64 threads for the combined test. Its separate trace covers that combination only.
+
+The [eight-lane vote](receipts/live/hit/report.json) ranks misses in pick order and publishes the addresses of hits immediately. If all eight hit, the block can return before it reads the other ages. The paired change was −0.16%, 145.61 to 145.50 tok/s. This alone gave no measurable advantage. The GPU and independent slot simulation agreed on 381,513 payload comparisons, including tests that filled the shared overflow area.
+
+The [combined run](receipts/live/combo/report.json) put the eight-lane vote and direct 64-thread kernels against GT1 on the same 24 GB board in both orders. GT1 reached 148.73 tok/s and the candidate reached 147.80. The paired median change was -0.57%. The candidate matched or beat GT1 on 0 of six warm comparisons. All 8,192 timed step choices matched. A separate check matched the full logit vector at all 246 sampled decode positions. This result covers a 4K configuration. The 64K prefill and decode targets on 16 GB remain open.
+
+### Rebuilding these comparisons
+
+Set `parent` to the isolation folder containing the control executable as base, PTX8 modules in ptx8, the resolve executable as tier with its modules in ptx, and live_test. The following commands verify hashes of all binaries, PTX, inputs and scripts. Use a new folder for each run. The separate validation binary is built with `DF_LIVE_TRACE`. The timed binaries contain no such instrumentation.
+
+```sh
+t=tools/successor
+r=$t/receipts/live
+for panel in fused groups direct hit combo
+do
+    python3 "$t/stage_follow.py" "$panel" "$work" "$parent" "$dest/$panel"
+    python3 "$t/compare_follow.py" "$work" "$panel" >"$dest/$panel/report.json"
+    cmp "$dest/$panel/report.json" "$r/$panel/report.json"
+done
+g++ -std=c++17 -O3 -Wall -Wextra -Isrc -I/usr/local/cuda/include \
+  -DDF_TIER_PIPE -DDF_TIER_STEP -DDF_TIER_RESOLVE "$t/test_routes.cpp" \
+  -L/usr/lib/wsl/lib -lcuda -o "$dest/test_routes"
+"$dest/test_routes" "$dest/fused/ptx/df_fwd.ptx" "$dest/groups/ptx/df_fwd80.ptx"
+```
+
+The comparison command regrades the archived runs. For fresh timings on one GPU, place the fresh isolation results in `$dest/results`. Make the verified GT1 files base.dpf and table.dpf available in each staged directory and run `bash run.sh` from that directory. Capture stdout and stderr together into run.log. Preserve every output, even for a failing comparison. These measurements apply only to the exact archived hardware and builds.

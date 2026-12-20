@@ -26,6 +26,10 @@ case "${DF_TIER_DIRECT:-0}" in
     64|128|256) opts="-DDF_TIER_PIPE -DDF_TIER_STEP -DDF_TIER_RESOLVE -DDF_TIER_DIRECT=$DF_TIER_DIRECT" ;;
     *) echo "unexpected GT1 block size" >&2; exit 2 ;;
 esac
+if [ "${DF_TIER_HIT:-0}" = 1 ]; then
+    if [ "${DF_TIER_DIRECT:-0}" = 0 ]; then opts="-DDF_TIER_PIPE -DDF_TIER_STEP -DDF_TIER_RESOLVE"; fi
+    opts="$opts -DDF_TIER_HIT"
+fi
 "$cc" $opts -std=c17 -O3 -ffp-contract=off -Wall -Wextra -Isrc -I"$out" -DDF_EXPERT_TIER -DDF_CUDA -fopenmp \
     tools/successor/probe.c src/df_model.c src/df_gguf.c src/df_math.c src/df_trig.c src/df_common.c \
     src/df_ref.c src/sha256.c src/df_card.c -ldl -lm -o "$out/tier"

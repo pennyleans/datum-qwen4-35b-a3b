@@ -108,15 +108,46 @@ class EvidenceTests(unittest.TestCase):
 
     def test_followup_timing_controls(self):
         from compare_follow import checked,decode_order,paired
-        _,order,names=decode_order(False)
+        _,order,names=decode_order('fused')
         checked('fused','fused.sh',order)
         self.assertRaisesRegex(ValueError,'incomplete measurements',checked,'fused','fused.sh',order[:-1])
         self.assertRaisesRegex(ValueError,'different benchmark',checked,'fused','direct_panel.sh',order)
         self.assertRaises(ValueError,paired,{'resolve':[1,2],'tier':[2]})
         self.assertRaises(ValueError,paired,{'resolve':[],'tier':[]})
         self.assertRaises(ValueError,paired,{'resolve':[1],'tier':[0]})
+        self.assertRaises(ValueError,paired,{'resolve':[1],'tier':[float('nan')]})
         self.assertEqual(paired({'resolve':[1,3],'tier':[2,3]})['tier']['median_ratio'],1.5)
-        for direct in (True,False):
-            _,_,names=decode_order(direct)
+        for panel in ('fused','direct','hit','combo'):
+            _,_,names=decode_order(panel)
             arms=[a for _,a in names]
             self.assertEqual(arms,arms[::-1])
+
+    def test_timing_archive(self):
+        from compare_follow import SCRIPTS,checked,decode_order
+        from hardware import LIVE
+        from live_panel import check_pairs
+        import json
+        for key,script in SCRIPTS.items():
+            audit,order,names=decode_order(key)
+            d,_=checked(key,script,order)
+            def load(path):
+                return [json.loads(x) for x in path.read_text().splitlines()]
+            expected=load(LIVE/'isolate/results/baseA.jsonl')
+            for name,_ in names:check_pairs(load(d/(name+'.jsonl')),expected)
+            check_pairs(load(d/(audit+'.jsonl')),load(LIVE/'4060-trace/results/base.jsonl'))
+            self.assertEqual(json.loads((d.parent/'report.json').read_bytes())['steps'],len(names)*2048)
+
+    def test_packed_groups(self):
+        from hardware import LIVE
+        from live_panel import check_pairs,verify_files
+        import json
+        d=LIVE/'groups/results'
+        verify_files(d)
+        def load(key):
+            return [json.loads(x) for x in (d/(key+'.jsonl')).read_text().splitlines()]
+        truth=load('baseA')
+        self.assertEqual(truth[-1]['n'],65281)
+        for key in ('baseB','resolveA','tierA','resolveB','tierB'):
+            check_pairs(truth,load(key))
+        self.assertEqual((LIVE/'edges.log').read_text().splitlines()[-1],
+          'route_cases=768 choices=6144 prefill_cases=48 groups=8391 late=5879 rows=102624')

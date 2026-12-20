@@ -15,6 +15,9 @@ typedef struct {
 #if defined(DF_TIER_ROUTE) && !defined(DF_TIER_RESOLVE)
 #error "fused routing requires step picks"
 #endif
+#if defined(DF_TIER_HIT) && !defined(DF_TIER_RESOLVE)
+#error "hit vote requires resolved step picks"
+#endif
 #if defined(DF_TIER_DIRECT) && !defined(DF_TIER_RESOLVE)
 #error "direct projection requires step picks"
 #endif

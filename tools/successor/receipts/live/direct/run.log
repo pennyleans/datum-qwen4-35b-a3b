@@ -1,0 +1,27 @@
+2026-12-20T10:56:36Z audit audit ptx 16384 128 sanity.ids
+launches per step 804.6; 246 of 246 steps ran as one recorded graph
+2026-12-20T10:57:28Z resolveA resolve resolvedptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match resolveA resolveA
+2026-12-20T10:57:58Z smallA small ptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match resolveA smallA
+2026-12-20T10:58:25Z tierA tier ptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match resolveA tierA
+2026-12-20T10:58:52Z largeA large ptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match resolveA largeA
+2026-12-20T10:59:22Z largeB large ptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match resolveA largeB
+2026-12-20T10:59:51Z tierB tier ptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match resolveA tierB
+2026-12-20T11:00:17Z smallB small ptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match resolveA smallB
+2026-12-20T11:00:46Z resolveB resolve resolvedptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match resolveA resolveB
+panel finished 0

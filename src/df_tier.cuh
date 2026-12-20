@@ -125,9 +125,36 @@ DEV void tier_step_body(df_tier *m,const int *pick) {
 #else
 KERNEL k_tier_step(df_tier *m,const int *pick) {
 #endif
-    static __attribute__((shared)) int need[8],victim[8],n,order[8],available;
+#ifndef DF_TIER_HIT
+    static __attribute__((shared)) int need[8];
+#endif
+    static __attribute__((shared)) int victim[8],n,order[8],available;
     static __attribute__((shared)) u64 age[256],now;
     const int t=tid(),slots=m->slots;
+#ifdef DF_TIER_HIT
+    /* The first eight lanes rank misses in pick order. A hit needs no scan
+       of victim ages. Publish its physical addresses before the block joins. */
+    if (t<8) {
+        const int e=pick[t],slot=m->slot[e];
+        const u64 stamp=m->clock;
+        unsigned misses=__nvvm_vote_ballot_sync(255u,slot<0)&255u;
+        if (slot<0) {
+            int j=__builtin_popcount(misses&((1u<<t)-1u));
+            m->request[j]=e;
+            order[j]=t;
+        } else {
+            if (slot<slots) m->age[slot]=stamp+t;
+            m->request[DF_GATE_IDS+t]=m->gates[e];
+            m->request[DF_DOWN_IDS+t]=m->downs[e];
+        }
+        if (!t) { now=stamp; available=0; n=__builtin_popcount(misses); }
+    }
+    __nvvm_barrier_sync(0);
+    if (!t) { m->count=n; m->clock=now+16; m->boundary=now+8; }
+    if (!n) return;
+    if (t<slots) age[t]=m->age[t];
+    __nvvm_barrier_sync(0);
+#else
     if (t<8) {
         const int e=pick[t],slot=m->slot[e];
         const u64 stamp=m->clock;
@@ -153,6 +180,7 @@ KERNEL k_tier_step(df_tier *m,const int *pick) {
 #endif
         return;
     }
+#endif
     if (t<slots && age[t]<now) {
         int r=0;
         for (int i=0;i<slots;i++) r+=age[i]<age[t];
@@ -172,7 +200,9 @@ KERNEL k_tier_step(df_tier *m,const int *pick) {
         } else m->gates[e]=m->downs[e]=t-available;
     }
     __nvvm_barrier_sync(0);
-#ifdef DF_TIER_RESOLVE
+#ifdef DF_TIER_HIT
+    if (t<n) tier_resolve(m,pick,order[t]);
+#elif defined(DF_TIER_RESOLVE)
     tier_resolve(m,pick,t);
 #endif
     for (int i=0;i<n;i++) {

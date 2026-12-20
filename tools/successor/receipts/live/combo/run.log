@@ -1,0 +1,15 @@
+layers=40 passes=1280 graph_steps=560 overflow=18507 matched_payloads=381513
+2026-12-20T11:04:20Z combo audit ptx 16384 128 sanity.ids
+launches per step 804.6; 246 of 246 steps ran as one recorded graph
+2026-12-20T11:04:59Z controlA base ptx8 4096 64 generation.ids
+launches per step 752.0; 2048 of 2048 steps ran as one recorded graph
+2026-12-20T11:05:25Z comboA tier ptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match controlA comboA
+2026-12-20T11:05:52Z comboB tier ptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match controlA comboB
+2026-12-20T11:06:19Z controlB base ptx8 4096 64 generation.ids
+launches per step 752.0; 2048 of 2048 steps ran as one recorded graph
+match controlA controlB
+panel finished 0

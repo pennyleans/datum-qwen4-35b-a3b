@@ -1,0 +1,19 @@
+2026-12-20T10:45:25Z baseA base ptx8 65536 128 pack.ids
+launches per step 792.0; 375 of 375 steps ran as one recorded graph
+match baseA baseA
+2026-12-20T10:47:12Z resolveA resolve resolvedptx 65536 128 pack.ids
+launches per step 832.0; 375 of 375 steps ran as one recorded graph
+match baseA resolveA
+2026-12-20T10:49:04Z tierA tier ptx 65536 128 pack.ids
+launches per step 832.0; 375 of 375 steps ran as one recorded graph
+match baseA tierA
+2026-12-20T10:51:06Z tierB tier ptx 65536 128 pack.ids
+launches per step 832.0; 375 of 375 steps ran as one recorded graph
+match baseA tierB
+2026-12-20T10:52:58Z resolveB resolve resolvedptx 65536 128 pack.ids
+launches per step 832.0; 375 of 375 steps ran as one recorded graph
+match baseA resolveB
+2026-12-20T10:54:49Z baseB base ptx8 65536 128 pack.ids
+launches per step 792.0; 375 of 375 steps ran as one recorded graph
+match baseA baseB
+panel finished 0
