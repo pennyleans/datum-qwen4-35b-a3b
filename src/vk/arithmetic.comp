@@ -6,10 +6,16 @@
 layout(local_size_x=32) in;
 layout(binding=0, std430) readonly buffer Input { uint x[]; };
 layout(binding=1, std430) writeonly buffer Output { uint y[]; };
+#ifdef MATRIX
+layout(binding=2, std430) readonly buffer Weights { uint weights[]; };
+#else
+#define weights x
+#endif
 layout(push_constant) uniform Params { uint op, n, offsetQ, offsetD; };
 shared uint stripe[32];
 
-int byteAt(uint i) { return bitfieldExtract(int(x[i >> 2]), int(i & 3u) * 8, 8); }
+int byteAt(uint i) { return bitfieldExtract(int(weights[i >> 2]), int(i & 3u) * 8, 8); }
+int codeAt(uint i) { return bitfieldExtract(int(x[i >> 2]), int(i & 3u) * 8, 8); }
 
 int trit(uint start, uint k) {
     int t = byteAt(start + k / 5u) + 121;
@@ -26,10 +32,10 @@ uint packedTerm(uint row, uint k, uint acc) {
         uint index = j * 32u + i;
         int w = trit(base + 12u, index);
         if (op == 1002u) w += 3 * trit(base + 64u, index);
-        dotQ += w * byteAt(offsetQ + k * 32u + i);
+        dotQ += w * codeAt(offsetQ + k * 32u + i);
     }
     int s = dotQ * byteAt(base + 4u + j);
-    uint halfScale = x[base / 4u] & 65535u;
+    uint halfScale = weights[base / 4u] & 65535u;
     uint d = halfScale < 1024u ? mul32(floatBitsToUint(float(halfScale)), 0x33800000u)
                                : (halfScale << 13) + (112u << 23);
     return fma32(floatBitsToUint(float(s)), mul32(d, x[offsetD + k]), acc);

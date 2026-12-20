@@ -15,6 +15,7 @@ static void fail(const char *reason) {
 enum { CAPACITY = 8*1024*1024 };
 typedef struct {
     VkInstance instance;
+    VkPhysicalDevice physical;
     VkDevice dev;
     VkQueue queue;
     VkCommandPool commands;
@@ -26,6 +27,8 @@ typedef struct {
     VkPipeline pipeline;
     VkDeviceMemory mem;
     VkBuffer buffer;
+    VkBuffer upload;
+    VkBufferCopy copy;
     uint32_t *input, *output;
 } Probe;
 
@@ -40,6 +43,7 @@ static void open_probe(Probe *p, const char *path, int mask_fma) {
     if (count != 1) fail("expose exactly one GPU");
     VkPhysicalDevice gpu;
     VK(vkEnumeratePhysicalDevices(p->instance, &count, &gpu));
+    p->physical = gpu;
     VkPhysicalDeviceFloatControlsProperties fc = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES};
     VkPhysicalDeviceProperties2 prop = {.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext=&fc};
     vkGetPhysicalDeviceProperties2(gpu, &prop);
@@ -87,7 +91,7 @@ static void open_probe(Probe *p, const char *path, int mask_fma) {
     VK(vkCreateDevice(gpu, &dc, NULL, &p->dev));
     vkGetDeviceQueue(p->dev, family, 0, &p->queue);
     VkBufferCreateInfo bc = {.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size=2*CAPACITY,
-                             .usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT};
+                             .usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
     VK(vkCreateBuffer(p->dev, &bc, NULL, &p->buffer));
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(p->dev, p->buffer, &req);
@@ -105,13 +109,13 @@ static void open_probe(Probe *p, const char *path, int mask_fma) {
     VK(vkMapMemory(p->dev, p->mem, 0, VK_WHOLE_SIZE, 0, &map));
     p->input = map;
     p->output = p->input + CAPACITY/4;
-    VkDescriptorSetLayoutBinding binds[2];
-    for (uint32_t i = 0; i < 2; i++)
+    VkDescriptorSetLayoutBinding binds[3];
+    for (uint32_t i = 0; i < 3; i++)
         binds[i] = (VkDescriptorSetLayoutBinding){i,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL};
     VkDescriptorSetLayoutCreateInfo sl = {.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-                                          .bindingCount=2,.pBindings=binds};
+                                          .bindingCount=3,.pBindings=binds};
     VK(vkCreateDescriptorSetLayout(p->dev, &sl, NULL, &p->bindings));
-    VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
+    VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
     VkDescriptorPoolCreateInfo pool = {.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,.maxSets=1,
                                        .poolSizeCount=1,.pPoolSizes=&size};
     VK(vkCreateDescriptorPool(p->dev, &pool, NULL, &p->pool));
@@ -158,6 +162,14 @@ static void dispatch(Probe *p, Params params, uint32_t groups, size_t words) {
     VK(vkResetCommandPool(p->dev, p->commands, 0));
     VkCommandBufferBeginInfo begin = {.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     VK(vkBeginCommandBuffer(p->cmd, &begin));
+    if (p->upload) {
+        vkCmdCopyBuffer(p->cmd, p->buffer, p->upload, 1, &p->copy);
+        VkMemoryBarrier ready = {.sType=VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask=VK_ACCESS_SHADER_READ_BIT};
+        vkCmdPipelineBarrier(p->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &ready, 0, NULL, 0, NULL);
+        p->upload = VK_NULL_HANDLE;
+    }
     vkCmdBindPipeline(p->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipeline);
     vkCmdBindDescriptorSets(p->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p->layout, 0, 1, &p->set, 0, NULL);
     vkCmdPushConstants(p->cmd, p->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof params, &params);

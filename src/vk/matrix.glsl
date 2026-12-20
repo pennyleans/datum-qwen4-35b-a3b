@@ -1,7 +1,7 @@
 /* One 32-element run of the edition 2 coded matrix types, L-5.
  * Offsets into the weights and quantized bytes are measured in bytes.
  * The scale array starts at offsetD words. */
-uint u8at(uint pos) { return (x[pos / 4u] >> (8*(pos & 3u))) & 255u; }
+uint u8at(uint pos) { return (weights[pos / 4u] >> (8*(pos & 3u))) & 255u; }
 uint u16at(uint pos) { return u8at(pos) | (u8at(pos+1) << 8); }
 
 uint binary16(uint h) {
@@ -14,7 +14,7 @@ uint binary16(uint h) {
 
 uint plainTerm(uint row, uint k, uint acc) {
     uint col = row*n+k;
-    uint w = op == 0u ? x[col] :
+    uint w = op == 0u ? weights[col] :
              op == 30u ? u16at(2*col) << 16 : binary16(u16at(2*col));
     return fma32(w, x[offsetQ+k], acc);
 }
@@ -28,13 +28,13 @@ uint codedTerm(uint row, uint k, uint acc) {
     uint dw = binary16(u16at(base + (op == 14u ? 208u : 0u)));
     int s = 0, m = 0;
     if (op == 8u) {
-        for (uint i = 0; i < 32; i++) s += byteAt(base+2+i)*byteAt(q+i);
+        for (uint i = 0; i < 32; i++) s += byteAt(base+2+i)*codeAt(q+i);
     } else if (op == 23u) {
         uint lo = (u8at(base+4+j/2) >> (4u*(j%2))) & 15u;
         uint hi = (u16at(base+2) >> (2*j)) & 3u;
         for (uint i = 0; i < 16; i++) {
             uint v = u8at(base+8+j*16+i);
-            s += iq[v & 15u]*byteAt(q+i) + iq[v >> 4]*byteAt(q+16+i);
+            s += iq[v & 15u]*codeAt(q+i) + iq[v >> 4]*codeAt(q+16+i);
         }
         s *= int(lo | (hi << 4))-32;
     } else if (op == 14u) {
@@ -44,7 +44,7 @@ uint codedTerm(uint row, uint k, uint acc) {
             uint lo = (u8at(base+64*halfId+32*(group%2)+i) >> (4*(group/2))) & 15u;
             uint hi = (u8at(base+128+32*halfId+i) >> (2*group)) & 3u;
             int w = int(lo | (hi << 4)) - 32;
-            s += (i < 16 ? sc0 : sc1)*w*byteAt(q+i);
+            s += (i < 16 ? sc0 : sc1)*w*codeAt(q+i);
         }
     } else {
         uint a = base+4;
@@ -57,7 +57,7 @@ uint codedTerm(uint row, uint k, uint acc) {
         for (uint i = 0; i < 32; i++) {
             uint w = (u8at(low+i) >> (4*(j%2))) & 15u;
             if (op == 13u) w |= ((u8at(base+16+i) >> j) & 1u) << 4;
-            int qi = byteAt(q+i);
+            int qi = codeAt(q+i);
             s += int(w)*qi;
             sumQ += qi;
         }

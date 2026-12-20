@@ -45,3 +45,25 @@ The test checks the chained logits digest at each batch size and compares
 every output word to the step run. It checks both checkpoint rewind and
 stash import. With an MTP block and a generated continuation, it also
 compares decoding with three drafts to plain steps.
+
+## Weight reuse
+
+Set `VK_WEIGHT_MIB=14336` to allow up to 14 GiB of device allocations
+for immutable weight slices. The default, zero, streams every matrix.
+The accepted nonzero range is 8 to 16384 MiB. We allocate up to 128 MiB
+at a time, share the pool across layers and evict least recently used
+slices. A lookup uses the file mapping address and byte count, valid for
+one loaded model. We stream F32 matrices because they can include mutable
+state. A device allocation failure stops the test.
+
+The printed counters accumulate across passes. Allocated bytes include
+unused space. Peak used bytes count aligned slices. Uploaded and avoided
+bytes count only cacheable weight data. Staged bytes also count streamed
+weights, inputs and returned rows. These are logical byte counts. The pool
+bound excludes the staging buffer and driver memory. A capped run on a
+larger device cannot establish fit on a smaller one.
+
+Run `cc -std=c17 tools/vk/cache_test.c -lvulkan -o /tmp/vk-cache-test`
+and `/tmp/vk-cache-test` to check splitting, coalescing and repeated reuse
+under pressure without a GPU. For device checks, run
+`VK_WEIGHT_MIB=8 VK_AUDIT=1 sh tools/vk/forward.sh`.
