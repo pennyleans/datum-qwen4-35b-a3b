@@ -28,7 +28,8 @@ def verify_run(folder, split):
     return receipt
 
 
-PLACEMENTS={'serial':'serial.manifest','overlap':'overlap/manifest','step':'step.manifest'}
+PLACEMENTS={'serial':'serial.manifest','overlap':'overlap/manifest','step':'step.manifest',
+            'resolve':'isolate.manifest','fused':'fused.manifest'}
 
 
 def check_placement(base,trial,placement):

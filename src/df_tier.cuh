@@ -120,7 +120,11 @@ DEV void tier_resolve(df_tier *m,const int *pick,int t) {
     m->request[DF_DOWN_IDS+t]=m->downs[e];
 }
 #endif
+#ifdef DF_TIER_ROUTE
+DEV void tier_step_body(df_tier *m,const int *pick) {
+#else
 KERNEL k_tier_step(df_tier *m,const int *pick) {
+#endif
     static __attribute__((shared)) int need[8],victim[8],n,order[8],available;
     static __attribute__((shared)) u64 age[256],now;
     const int t=tid(),slots=m->slots;
@@ -179,4 +183,7 @@ KERNEL k_tier_step(df_tier *m,const int *pick) {
         tier_span((v4u *)m->down+(u64)m->downs[e]*d,src+2*g,d);
     }
 }
+#ifdef DF_TIER_ROUTE
+KERNEL k_tier_step(df_tier *m,const int *pick) { tier_step_body(m,pick); }
+#endif
 #endif

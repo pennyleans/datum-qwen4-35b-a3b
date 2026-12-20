@@ -1620,7 +1620,10 @@ static void ffn(df_card *c, clayer *L) {
     mvs(c, &L->ffn_in, 0);
 #ifdef DF_PACKED
     const int per_warp = c->nb ? 8 : 1;
-    kick(c, c->k_route, (size_t)((g->n_expert + per_warp - 1) / per_warp) * 32, r, 3);
+#ifdef DF_TIER_ROUTE
+    if (c->nb || L-c->L>=40)
+#endif
+        kick(c, c->k_route, (size_t)((g->n_expert + per_warp - 1) / per_warp) * 32, r, 3);
 #else
     kick(c, c->k_route, (size_t)g->n_expert * 32, r, 3);
 #endif
@@ -1635,7 +1638,14 @@ static void ffn(df_card *c, clayer *L) {
         int n=c->nb?c->nb:1;
         void *args[]={&meta,&pick,&c->slab,&n};
 #ifdef DF_TIER_STEP
+#ifdef DF_TIER_ROUTE
+        if (!c->nb) {
+            void *p[]={&meta,&G,&lg,&np};
+            fire(c,c->tier_step,512,512,p);
+        }
+#else
         if (!c->nb) fire(c,c->tier_step,512,512,args);
+#endif
         else
 #endif
         {

@@ -1526,6 +1526,15 @@ DEV void route_body(int t, const df_dev *g, const float *x, const int *np, int g
         }
     }
 }
+#if defined(DF_TIER_ROUTE) && !defined(DF_SM80)
+/* One block of sixteen warps, each ranking sixteen adjacent experts. No
+   group crosses a stripe. The same rounded probabilities decide the ties. */
+KERNEL k_tier_route(df_tier *m,const df_dev *g,const float *x,const int *np) {
+    route_body(tid(),g,x,np,16);
+    __nvvm_barrier_sync(0);
+    tier_step_body(m,(const int *)g->pick);
+}
+#endif
 KERNEL k_route_group(const df_dev *g, const float *x, const int *np) { route_body(tid(), g, x, np, 1); }
 KERNEL k_route_group_b(const df_dev *g, const float *x, const int *np, SLOT_ARGS) {
     /* One warp computes the probabilities once for the position.
