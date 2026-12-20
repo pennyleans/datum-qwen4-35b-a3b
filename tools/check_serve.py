@@ -214,6 +214,12 @@ try:
     st, a4 = call("POST", "/v1/chat/completions", A)
     note(st == 200 and sha(a4) == sha(a1), f"a client that leaves mid-answer frees the model ({time.time() - t0:.1f} s to the next answer, which is unchanged)")
 
+    # Release the first context before starting the reload test. Both servers
+    # otherwise need to fit the full model on the same device at once.
+    proc.terminate()
+    try: proc.wait(10)
+    except subprocess.TimeoutExpired: proc.kill(); proc.wait()
+
     # --keep-alive: the model leaves memory when idle, and the next request loads it again with the same answer
     import tempfile
     lf = tempfile.TemporaryFile("w+")
