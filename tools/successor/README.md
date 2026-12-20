@@ -703,3 +703,20 @@ python3 "$t/selection.py" | cmp - "$r/selection/report.json"
 ```
 
 The plus sign requests the direct cell output kernel. The other columns are the ordinary and histogram-only paths. The [physical panel](physical.sh) keeps the same trial order, edit assignment and controls as the previous panel. The [compact manifest](receipts/live/compact.manifest) changes only the candidate binary and the general CUDA module. Use `narrow.py WORK GT1 DEVICE --schedule compact` to check it. The [grid follow-up](launch_panel.sh) changes only the host binary. Use `launch_review.py WORK DEVICE` for this separate run. The 4060 Ti and 5070 Ti have four 64K pairs each. The slower 5060 Ti has one exploratory pair within its rental limit. That screen is ineligible for a speed verdict. No long-context result transfers between builds.
+
+### Where did the memory go?
+
+We checked the original 12 full pairs again. [The audit](placement_audit.py) rebuilds the expert allocation from the pinned layer layout and checks the placement log of each process. It counts two gate-sized arenas and one down arena. Each starts with space for that projection's largest possible overflow. Each layer then aligns to its own expert stride. The pinned CPU bank also contains experts that can be resident on the device.
+
+| Change | MiB |
+| --- | ---: |
+| Expert blocks removed | 2,240.92 |
+| Less worst-case overflow | 120.98 |
+| Less alignment | 1.00 |
+| Less GPU metadata | 0.32 |
+| **Net reduction in expert storage** | **2,118.62** |
+| Additional pinned host bank | 4,224.64 |
+
+The probe holds its explicit device allocations until exit. The context total printed by df_card_report therefore gives their high-water mark, rounded to 0.01 GiB. Allowing for rounding on both builds bounds the difference between 2,109.44 and 2,129.92 MiB in all twelve pairs. The separate 50 ms samples showed 2,106 MiB less peak device use on each GPU. The explicit byte count excludes driver and graph overhead. Sampling can miss a transient. All three measures support a saving above 2 GiB on these runs.
+
+Recheck with `python3 tools/successor/placement_audit.py narrow` and compare with [the saved counts](receipts/live/selection/narrow-memory.json). Use `compact` or `thin` for the other builds. This check covers the matched 64K runs only.

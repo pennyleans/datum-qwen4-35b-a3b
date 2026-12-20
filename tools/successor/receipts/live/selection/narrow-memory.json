@@ -1,0 +1,36 @@
+{
+  "schedule": "narrow",
+  "bytes": {
+    "original": 12960399360,
+    "removed": 2349776896,
+    "overflow": 126861312,
+    "padding": 1048576,
+    "physical": 10738532352,
+    "metadata": 330880,
+    "pinned": 4429856768,
+    "net": 2221536128
+  },
+  "devices": {
+    "4060": {
+      "pairs": 4,
+      "allocator_lower_mib": 2109.44,
+      "allocator_upper_mib": 2129.92,
+      "sampled_saved_mib": 2106,
+      "above_target": true
+    },
+    "5060": {
+      "pairs": 4,
+      "allocator_lower_mib": 2109.44,
+      "allocator_upper_mib": 2129.92,
+      "sampled_saved_mib": 2106,
+      "above_target": true
+    },
+    "5070": {
+      "pairs": 4,
+      "allocator_lower_mib": 2109.44,
+      "allocator_upper_mib": 2129.92,
+      "sampled_saved_mib": 2106,
+      "above_target": true
+    }
+  }
+}

@@ -69,3 +69,30 @@ panel finished 0'''
         for bad in [failed.replace('388104192','444989440'),failed.replace('cuMemAlloc','upload'),
                     failed.replace('388104192','-1')]:
             self.assertRaises(ValueError,allocation,bad)
+
+    def test_allocator_bounds(self):
+        from placement_audit import ledger,LAYOUT,held,reconcile,compare
+        data=LAYOUT.read_bytes()
+        expected=ledger(data)
+        self.assertEqual(expected['net'],2221536128)
+        self.assertRaises(ValueError,ledger,data[:-1])
+        result=reconcile('narrow')
+        self.assertEqual(result,json.loads((DATA/'narrow-memory.json').read_bytes()))
+        self.assertTrue(all(v['above_target'] for v in result['devices'].values()))
+        trial=DATA.parent/'4060-iowa-narrow/results'
+        text=(trial/'tier0.log').read_text()
+        self.assertRaises(ValueError,held,text+text,expected)
+        self.assertRaises(ValueError,held,text.replace('metadata=330880','metadata=0'),expected)
+        self.assertRaises(ValueError,held,text,None)
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            for arm in ('tier','base'):
+                for ext in ('log','csv'):
+                    file=arm+'0.'+ext
+                    (folder/file).write_bytes((trial/file).read_bytes())
+            self.assertTrue(compare(folder,expected,1)['above_target'])
+            (folder/'tier0.log').write_text(text.replace('13.07 GiB held','13.03 GiB held'))
+            self.assertRaises(ValueError,compare,folder,expected,1)
+            (folder/'tier0.log').write_text(text)
+            (folder/'tier0.csv').write_text('3, 15555\n'*100)
+            self.assertRaises(ValueError,compare,folder,expected,1)

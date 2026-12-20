@@ -9,6 +9,7 @@ import launch_review
 from live_panel import tokenizer
 import narrow
 import no_fit
+import placement_audit
 from review_live import CHECKS, recorded
 import selection
 
@@ -59,7 +60,13 @@ def regrade(work,model,*,write=False):
                              single_fill={k:{f:x[f] for f in ('prefill','decode','free_mib')}
                                           for k,x in primary['full'].items()},
                              thin=follow['stats'])
-    return dict(status=verdict(main,grid),unresolved_arizona=sorted(az['mismatches']),
+    memory={k:placement_audit.reconcile(k) for k in ('compact','thin')}
+    for arm in memory:
+        for device,observed in memory[arm]['devices'].items():
+            stats=summary[device][arm]
+            if stats and observed['sampled_saved_mib']!=stats['saved_mib']:
+                raise ValueError('inconsistent memory checks')
+    return dict(status=verdict(main,grid),memory=memory,unresolved_arizona=sorted(az['mismatches']),
                 failed_control_nebraska=nv['allocation'],devices=summary)
 
 
@@ -71,4 +78,6 @@ if __name__=='__main__':
     args=p.parse_args()
     result=regrade(args.work,args.model,write=args.record)
     print(json.dumps(result,indent=2,allow_nan=False))
-    if result['status']['compact_failures'] or result['unresolved_arizona']:raise SystemExit(1)
+    if (result['status']['compact_failures'] or result['unresolved_arizona'] or
+        any(not v['above_target'] for v in result['memory']['compact']['devices'].values())):
+        raise SystemExit(1)
