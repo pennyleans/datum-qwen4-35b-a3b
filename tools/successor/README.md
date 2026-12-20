@@ -521,3 +521,25 @@ g++ -std=c++17 -O3 -Wall -Wextra -Isrc -I/usr/local/cuda/include \
 ```
 
 The comparison command regrades the archived runs. For fresh timings on one GPU, place the fresh isolation results in `$dest/results`. Make the verified GT1 files base.dpf and table.dpf available in each staged directory and run `bash run.sh` from that directory. Capture stdout and stderr together into run.log. Preserve every output, even for a failing comparison. These measurements apply only to the exact archived hardware and builds.
+
+### How much prefill work lands on padding?
+
+The recorded development trace contains 5,242,880 choices, across 16,384 tokens and 40 layers. With batches of 128 we get 676,927 nonempty expert groups. Of these, 485,953 contain at most eight columns. The old kernel projects 32 columns even for one token. Choosing the next width among 8, 16 and 32 reduces scheduled columns from 21,661,664 to 8,572,968, a 60.4% reduction for these projections. Transfers, routing, attention and all useful columns remain. These counts alone tell us nothing about end-to-end speed.
+
+We checked fixed and adaptive widths against the original GPU kernel on a local 3090 Ti. The synthetic tests include all partial widths, empty groups, both expert gate formats, the down projection and unwritten output guards. The microsecond samples include launch effects and desktop noise. The physical test uses the adaptive build with an eight-column fallback. Keep the common batch size fixed for paired timing.
+
+```sh
+t=tools/successor
+for k in c0 c8 c16 s8 s16; do
+    split=0
+    case "$k" in s*) split=1 ;; esac
+    DF_TIER_DIRECT=64 DF_TIER_HIT=1 DF_TIER_COLS="${k#?}" DF_TIER_SPLIT=$split \
+        sh "$t/build_live.sh" "$dest/$k"
+done
+g++ -std=c++17 -O3 -Wall -Wextra -Isrc -I/usr/local/cuda/include -DDF_TIER_PIPE \
+    "$t/test_columns.cpp" -L/usr/lib/wsl/lib -lcuda -o "$dest/test_columns"
+"$dest/test_columns" "$dest"/{c0,c8,c16,s8,s16}/ptx/df_fwd80.ptx > "$dest/split.csv"
+python3 "$t/columns.py" "$work/act/fetch/act1" | cmp - "$t/receipts/live/columns/report.json"
+```
+
+The last command replays the pinned activation trace and the archived timing rows. To reproduce the physical panel use the s8 build, the unchanged GT1 reference and the inputs from live_panel.py prepare with --extra. Run physical.sh on a single 16 GB device. Pass 128 0 on the 4060 Ti, 64 1 on the 5060 Ti or 64 2 on the 5070 Ti. Log the outer process exit as `finished N`. Archive run.log and results under receipts/live/DEVICE-narrow, then run `python3 tools/successor/narrow.py "$work" "$model" DEVICE`. The grader verifies the event order, per-file pins, device, graph execution, 64K to 128K reference outputs and each assigned edit. It exits 1 after printing the report if any bar misses.

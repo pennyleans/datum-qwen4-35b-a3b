@@ -3950,6 +3950,24 @@ KERNEL_M k_ffn_grp_m(const df_dev *g, const int *cnt, int *perm, int *grp, int n
    last live column into the tail. Only live columns reach the output. */
 /* GT: the order of GT1_XS and GT2_XS rows (gt_words8): lane c's two words are codes 8c .. 8c + 3 and
    8c + 4 .. 8c + 7 of the run, words 2c and 2c + 1 of its 32 bytes, and down takes no sums. */
+/* A GT expert can serve a partial group in independent eight-column
+   rounds. The packed strides stay fixed, including the tail of every row. */
+#if defined(DF_TIER_SPLIT) && (!defined(DF_TIER_COLS) || DF_TIER_COLS == 32)
+#error "adaptive rounds require an 8 or 16 column starting width"
+#endif
+#if defined(DF_TIER_COLS)
+#if DF_TIER_COLS != 8 && DF_TIER_COLS != 16 && DF_TIER_COLS != 32
+#error "GT column count must be 8, 16 or 32"
+#endif
+#if !defined(DF_TIER_PIPE) || DF_MG != 4
+#error "narrow GT groups require the tiered packed path"
+#endif
+#define GT_GROUPS (DF_TIER_COLS / 8)
+#define GT_DOWN_GROUPS GT_GROUPS
+#else
+#define GT_GROUPS DF_MG
+#define GT_DOWN_GROUPS 4
+#endif
 template<int GT>
 DEV void ff_pack_body(const df_dev *g, const df_job *jobs, const int *perm, const int *grp,
                       int gmax, u64 slab, u8 *out, int down) {
@@ -3961,6 +3979,15 @@ DEV void ff_pack_body(const df_dev *g, const df_job *jobs, const int *perm, cons
     /* Repeat the last live column so every MMA can read a full tile.
        Both projections restrict stores to the original column count. */
     if (!nc) return;
+#ifdef DF_TIER_COLS
+    /* Keep whole MMA fragments, including the tail of the last one. */
+#ifdef DF_TIER_SPLIT
+    const int pad=nc<=DF_TIER_COLS?DF_TIER_COLS:(nc<=16?16:32);
+    if (GT && j>=pad) return;
+#else
+    if (GT && (j & -DF_TIER_COLS) >= nc) return;
+#endif
+#endif
     const int U = g->n_used;
     const int p = perm[grp[3 * gi + 1] + (j < nc ? j : nc - 1)];
     const u8 *q = AT_I(const u8 *, jobs[down ? p % U : 0].xq, p / U);
@@ -4156,6 +4183,7 @@ DEV void expert_tile(const df_job *b, const u8 *w, u64 row0, const u8 *packed, i
    for the group's 32 columns, the codes as k_ff_pack_gt_m lays them out (gt_words8's order). Lane c holds
    the headers of blocks c and c + 4 of both rows (d and the eight run scales ls) and hands each run's
    to the lanes of its row; the sums and their order are tile_m's. */
+template<int W>
 DEV void gt_expert_tile(const df_job *b, u64 row0, const u8 *packed, int gi, int nrow, int m0, int s, int ty, float *v) {
     const int g = s >> 2, c = s & 3, bs = ty == 1002 ? 116 : 64;
     const u64 r = row0 + (u64)(g < nrow ? g : nrow - 1);
@@ -4168,7 +4196,7 @@ DEV void gt_expert_tile(const df_job *b, u64 row0, const u8 *packed, int gi, int
         dw[j][rr] = W_HALF(ld32(blk) & 65535u);
         ls[j][rr][0] = ld32(blk + 4); ls[j][rr][1] = ld32(blk + 8);
     }
-    float l1[DF_MV], l2[DF_MV], l4[DF_MV], l8[DF_MV], l16[DF_MV];
+    float l1[4 * W], l2[4 * W], l4[4 * W], l8[4 * W], l16[4 * W];
     LOOP1 for (int i1 = 0; i1 < 2; i1++) {
         LOOP1 for (int i2 = 0; i2 < 4; i2 += 2) {
             LOOP1 for (int i4 = 0; i4 < 8; i4 += 4) {
@@ -4178,12 +4206,12 @@ DEV void gt_expert_tile(const df_job *b, u64 row0, const u8 *packed, int gi, int
                     sc[j][rr] = (int)(i8)(u8)((i4 ? ls[j][rr][1] : ls[j][rr][0]) >> (8 * (lo & 3)));
                 LOOP1 for (int outer = 0; outer < 2; outer++) {
                     UNROLL_ALL for (int inner = 0; inner < 2; inner++) {
-                        float p[DF_MV];
-                        UNROLL_ALL for (int i = 0; i < DF_MV; i++) p[i] = 0.0f;
+                        float p[4 * W];
+                        UNROLL_ALL for (int i = 0; i < 4 * W; i++) p[i] = 0.0f;
                         const int stripe = lo + 8 * outer + 16 * inner, src = (s & 28) + outer + inner * 2;
                         const u8 *z = base + (u64)stripe * 2304;
-                        v4u codes[DF_MG], scales[DF_MG];
-                        UNROLL_ALL for (int m = 0; m < DF_MG; m++) {     /* column group m0 + m */
+                        v4u codes[W], scales[W];
+                        UNROLL_ALL for (int m = 0; m < W; m++) {     /* column group m0 + m */
                             codes[m] = ((const v4u *)z)[32 * (m0 + m) + s];
                             scales[m] = ((const v4u *)(z + 2048))[4 * (m0 + m) + c];
                         }
@@ -4197,7 +4225,7 @@ DEV void gt_expert_tile(const df_job *b, u64 row0, const u8 *packed, int gi, int
                             const float da = wget(dw[j][0], s, src), db = wget(dw[j][1], s, src);
                             const int sa = __builtin_bit_cast(int, wget(bits_f32((u32)sc[j][0]), s, src));
                             const int sb = __builtin_bit_cast(int, wget(bits_f32((u32)sc[j][1]), s, src));
-                            UNROLL_ALL for (int m = 0; m < DF_MG; m++) {
+                            UNROLL_ALL for (int m = 0; m < W; m++) {
                                 const u32 xb[2] = {codes[m][2 * j], codes[m][2 * j + 1]};
                                 const float fx[2] = {bits_f32(scales[m][2 * j]), bits_f32(scales[m][2 * j + 1])};
                                 int d[4];
@@ -4208,17 +4236,17 @@ DEV void gt_expert_tile(const df_job *b, u64 row0, const u8 *packed, int gi, int
                                 }
                             }
                         }
-                        UNROLL_ALL for (int i = 0; i < DF_MV; i++) l16[i] = inner ? l16[i] + p[i] : p[i];
+                        UNROLL_ALL for (int i = 0; i < 4 * W; i++) l16[i] = inner ? l16[i] + p[i] : p[i];
                     }
-                    UNROLL_ALL for (int i = 0; i < DF_MV; i++) l8[i] = outer ? l8[i] + l16[i] : l16[i];
+                    UNROLL_ALL for (int i = 0; i < 4 * W; i++) l8[i] = outer ? l8[i] + l16[i] : l16[i];
                 }
-                UNROLL_ALL for (int i = 0; i < DF_MV; i++) l4[i] = i4 ? l4[i] + l8[i] : l8[i];
+                UNROLL_ALL for (int i = 0; i < 4 * W; i++) l4[i] = i4 ? l4[i] + l8[i] : l8[i];
             }
-            UNROLL_ALL for (int i = 0; i < DF_MV; i++) l2[i] = i2 ? l2[i] + l4[i] : l4[i];
+            UNROLL_ALL for (int i = 0; i < 4 * W; i++) l2[i] = i2 ? l2[i] + l4[i] : l4[i];
         }
-        UNROLL_ALL for (int i = 0; i < DF_MV; i++) l1[i] = i1 ? l1[i] + l2[i] : l2[i];
+        UNROLL_ALL for (int i = 0; i < 4 * W; i++) l1[i] = i1 ? l1[i] + l2[i] : l2[i];
     }
-    UNROLL_ALL for (int i = 0; i < DF_MV; i++) v[i] = l1[i];
+    UNROLL_ALL for (int i = 0; i < 4 * W; i++) v[i] = l1[i];
 }
 /* A launch over the groups: `per` threads per group; the thread's tile is tw, its columns the
    group's pairs perm[r0 ..], all of expert ex. */
@@ -4229,6 +4257,7 @@ DEV void gt_expert_tile(const df_job *b, u64 row0, const u8 *packed, int gi, int
     if (!ncol) return
 /* Gate and up of the picked experts: g[pick][r] = silu(gate row . x) * (up row . x), tile tw of the
    F rows. jobs: the stage's table in the pass's first slot (job a = pick a; every job reads the same x). */
+template<int W=GT_GROUPS>
 DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
     G_OPEN;
     const int U = g->n_used, F = g->F;
@@ -4240,7 +4269,11 @@ DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
 #else
     const u64 row0 = (u64)EXPERT_POS(b, ex) * (u64)b->pick_rows + (u64)(16 * tw);
 #endif
+#ifdef DF_TIER_COLS
+    LOOP1 for (int m0 = 0; 8 * m0 < ncol; m0 += T == 1001 ? W : DF_MG) {
+#else
     M_ROUNDS(ncol) {
+#endif
         cols_t C;
 #ifdef DF_PACKED_EXPERT
         if (T < 0)
@@ -4264,11 +4297,11 @@ DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
             continue;
         } else if (T == 1001) {
             LOOP1 for (int off = 0; off < nrow; off += 8) {
-                float pair[DF_MV];
-                gt_expert_tile(b, row0 + off, pq, gi, nrow - off, m0, s, ty, pair);
-                UNROLL_ALL for (int q = 0; q < M_NQ; q++) pc[q] = pr[M_CQC(q, ncol)];
+                float pair[4 * W];
+                gt_expert_tile<W>(b, row0 + off, pq, gi, nrow - off, m0, s, ty, pair);
+                UNROLL_ALL for (int q = 0; q < 2 * W; q++) pc[q] = pr[M_CQC(q, ncol)];
                 const int r = off + (s >> 2);
-                UNROLL_ALL for (int q = 0; q < M_NQ; q++) if (r < nrow && M_CQ(q) < ncol) {
+                UNROLL_ALL for (int q = 0; q < 2 * W; q++) if (r < nrow && M_CQ(q) < ncol) {
                     const int p = pc[q], k = 4 * (q >> 1) + (q & 1);
                     AT_I(float *, gg, p / U)[(u64)(p % U) * F + 16 * tw + r] = silu1(pair[k]) * pair[k + 2];
                 }
@@ -4305,7 +4338,18 @@ DEV void tier_gate(const df_job *jobs,const df_dev *g,int late,G_ARGS) {
 #endif
     if (fresh!=late) return;
     sp_tab_fill();
+#ifdef DF_TIER_SPLIT
+    /* A group already fits in 32. Use a single width for every warp in
+       that group so a popularity spike never makes us reread its weights. */
+    const int n=grp[3*i+2];
+#if DF_TIER_COLS == 8
+    if (n<=8) return ffx_m_body<1>(jobs,g,1001,perm,grp,per,gmax,slab,qa0,pq,qcap);
+#endif
+    if (n<=16) return ffx_m_body<2>(jobs,g,1001,perm,grp,per,gmax,slab,qa0,pq,qcap);
+    ffx_m_body<4>(jobs,g,1001,perm,grp,per,gmax,slab,qa0,pq,qcap);
+#else
     ffx_m_body(jobs,g,1001,perm,grp,per,gmax,slab,qa0,pq,qcap);
+#endif
 }
 KERNEL_M k_tier_hot_m(const df_job *jobs,const df_dev *g,G_ARGS) {
     tier_gate(jobs,g,0,perm,grp,per,gmax,slab,qa0,pq,qcap);
@@ -4464,6 +4508,7 @@ DEV void gt_down_tile(const u8 *const *row, const float (*dw)[2], const u32 (*ls
 #endif
 /* Down of the picked experts: dn[pick][i] = down row i . g[pick], tile tw of the E rows. jobs: the
    ffn_down table in the pass's first slot (job a reads g[a]). */
+template<int W=GT_DOWN_GROUPS>
 DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
     G_OPEN;
     const int U = g->n_used, E = g->E;
@@ -4524,7 +4569,7 @@ DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
                 ls[r][h][0] = ld32(blk + 4); ls[r][h][1] = ld32(blk + 8);
             }
         }
-        const int G = 4;
+        const int G = W;
         LOOP1 for (int m0 = 0; 8 * m0 < ncol; m0 += G) {
             float v[4 * G];
             gt_down_tile<G>(row, dw, ls, packed, m0, s, ty, v);
@@ -4570,7 +4615,21 @@ DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
     KERNEL_M name(const df_dev *g, const df_job *jobs, G_ARGS) { ffd_m_body(g, jobs, T, perm, grp, per, gmax, slab, qa0, pq, qcap); }
 K_FFD(k_ffd_m, -1)
 #ifdef DF_PACKED_EXPERT
-KERNEL_M k_ffd_gt_packed_m(const df_dev *g, const df_job *jobs, G_ARGS) { sp_tab_fill(); ffd_m_body(g, jobs, 1001, perm, grp, per, gmax, slab, qa0, pq, qcap); }
+KERNEL_M k_ffd_gt_packed_m(const df_dev *g, const df_job *jobs, G_ARGS) {
+    sp_tab_fill();
+#ifdef DF_TIER_SPLIT
+    const int i=tid()/per;
+    if (i>=gmax) return;
+    const int n=grp[3*i+2];
+#if DF_TIER_COLS == 8
+    if (n<=8) return ffd_m_body<1>(g,jobs,1001,perm,grp,per,gmax,slab,qa0,pq,qcap);
+#endif
+    if (n<=16) return ffd_m_body<2>(g,jobs,1001,perm,grp,per,gmax,slab,qa0,pq,qcap);
+    ffd_m_body<4>(g,jobs,1001,perm,grp,per,gmax,slab,qa0,pq,qcap);
+#else
+    ffd_m_body(g,jobs,1001,perm,grp,per,gmax,slab,qa0,pq,qcap);
+#endif
+}
 K_FFD(k_ffd_qk_packed_m, 12)
 #else
 K_FFD(k_ffd_qk_m, 12)
