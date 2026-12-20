@@ -1,0 +1,37 @@
+2026-12-20T13:26:23Z base0 base ctx 65536 batch 64 w65536.ids
+base0 exit 0
+card memory: 15.09 GiB held by this context, 0.01 of 15.56 GiB free on the card
+launches per step 792.0; 255 of 255 steps ran as one recorded graph
+2026-12-20T13:27:48Z tier0 tier ctx 65536 batch 64 w65536.ids
+tier0 exit 0
+card memory: 13.02 GiB held by this context, 2.07 of 15.56 GiB free on the card
+launches per step 822.0; 255 of 255 steps ran as one recorded graph
+match base0 tier0
+2026-12-20T13:29:16Z tier1 tier ctx 65536 batch 64 w65536.ids
+tier1 exit 0
+card memory: 13.02 GiB held by this context, 2.07 of 15.56 GiB free on the card
+launches per step 822.0; 255 of 255 steps ran as one recorded graph
+2026-12-20T13:30:43Z base1 base ctx 65536 batch 64 w65536.ids
+base1 exit 0
+card memory: 15.09 GiB held by this context, 0.01 of 15.56 GiB free on the card
+launches per step 792.0; 255 of 255 steps ran as one recorded graph
+match base1 tier1
+2026-12-20T13:32:09Z base2 base ctx 65536 batch 64 w65536.ids
+base2 exit 0
+card memory: 15.09 GiB held by this context, 0.01 of 15.56 GiB free on the card
+launches per step 792.0; 255 of 255 steps ran as one recorded graph
+2026-12-20T13:33:35Z tier2 tier ctx 65536 batch 64 w65536.ids
+tier2 exit 0
+card memory: 13.02 GiB held by this context, 2.07 of 15.56 GiB free on the card
+launches per step 822.0; 255 of 255 steps ran as one recorded graph
+match base2 tier2
+2026-12-20T13:35:02Z tier3 tier ctx 65536 batch 64 w65536.ids
+tier3 exit 0
+card memory: 13.02 GiB held by this context, 2.07 of 15.56 GiB free on the card
+launches per step 822.0; 255 of 255 steps ran as one recorded graph
+2026-12-20T13:36:29Z base3 base ctx 65536 batch 64 w65536.ids
+base3 exit 0
+card memory: 15.09 GiB held by this context, 0.01 of 15.56 GiB free on the card
+launches per step 792.0; 255 of 255 steps ran as one recorded graph
+match base3 tier3
+panel finished 0

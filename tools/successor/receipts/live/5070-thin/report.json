@@ -1,0 +1,157 @@
+{
+  "device": "5070",
+  "paired_batch": 64,
+  "screen_only": false,
+  "runs": [
+    [
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 946.3283118483866,
+        "decode": 133.97237054282934,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 15920,
+        "free_mib": 14,
+        "graph_steps": 255,
+        "placement_bytes": null
+      },
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 980.5053409596055,
+        "decode": 143.472908970461,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 13814,
+        "free_mib": 2120,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ]
+      }
+    ],
+    [
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 946.9391333849071,
+        "decode": 133.98827390113726,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 15920,
+        "free_mib": 14,
+        "graph_steps": 255,
+        "placement_bytes": null
+      },
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 982.0370451169922,
+        "decode": 143.47743366161342,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 13814,
+        "free_mib": 2120,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ]
+      }
+    ],
+    [
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 946.6839260864496,
+        "decode": 133.96624901394406,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 15920,
+        "free_mib": 14,
+        "graph_steps": 255,
+        "placement_bytes": null
+      },
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 982.988201666921,
+        "decode": 143.52640649060857,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 13814,
+        "free_mib": 2120,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ]
+      }
+    ],
+    [
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 946.4501953092794,
+        "decode": 133.99365434217975,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 15920,
+        "free_mib": 14,
+        "graph_steps": 255,
+        "placement_bytes": null
+      },
+      {
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 982.482793955976,
+        "decode": 143.47707660023428,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 13814,
+        "free_mib": 2120,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ]
+      }
+    ]
+  ],
+  "stats": {
+    "ratios": {
+      "prefill": 1.0380713098536811,
+      "decode": 1.0708208224809113
+    },
+    "median": {
+      "base": {
+        "prefill": 946.6839260864496,
+        "decode": 133.98827390113726
+      },
+      "tier": {
+        "prefill": 982.482793955976,
+        "decode": 143.47743366161342
+      }
+    },
+    "peak_mib": [
+      15920,
+      13814
+    ],
+    "saved_mib": 2106
+  },
+  "checks": {
+    "memory": true,
+    "prefill": true,
+    "decode": true
+  }
+}

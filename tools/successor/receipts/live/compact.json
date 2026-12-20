@@ -1,0 +1,265 @@
+{
+  "status": {
+    "compact_failures": {
+      "prefill": [
+        "4060",
+        "5060"
+      ]
+    },
+    "thin_failures": {
+      "prefill": [
+        "4060"
+      ]
+    },
+    "thin_unmeasured": [
+      "5060"
+    ],
+    "thin_capacity_checked": false,
+    "confirmation_included": false,
+    "independent_backend_included": false
+  },
+  "memory": {
+    "compact": {
+      "schedule": "compact",
+      "bytes": {
+        "original": 12960399360,
+        "removed": 2349776896,
+        "overflow": 126861312,
+        "padding": 1048576,
+        "physical": 10738532352,
+        "metadata": 330880,
+        "pinned": 4429856768,
+        "net": 2221536128
+      },
+      "devices": {
+        "4060": {
+          "pairs": 4,
+          "allocator_lower_mib": 2109.44,
+          "allocator_upper_mib": 2129.92,
+          "sampled_saved_mib": 2106,
+          "above_target": true
+        },
+        "5060": {
+          "pairs": 4,
+          "allocator_lower_mib": 2109.44,
+          "allocator_upper_mib": 2129.92,
+          "sampled_saved_mib": 2106,
+          "above_target": true
+        },
+        "5070": {
+          "pairs": 4,
+          "allocator_lower_mib": 2109.44,
+          "allocator_upper_mib": 2129.92,
+          "sampled_saved_mib": 2106,
+          "above_target": true
+        }
+      }
+    },
+    "thin": {
+      "schedule": "thin",
+      "bytes": {
+        "original": 12960399360,
+        "removed": 2349776896,
+        "overflow": 126861312,
+        "padding": 1048576,
+        "physical": 10738532352,
+        "metadata": 330880,
+        "pinned": 4429856768,
+        "net": 2221536128
+      },
+      "devices": {
+        "4060": {
+          "pairs": 4,
+          "allocator_lower_mib": 2109.44,
+          "allocator_upper_mib": 2129.92,
+          "sampled_saved_mib": 2106,
+          "above_target": true
+        },
+        "5060": {
+          "pairs": 1,
+          "allocator_lower_mib": 2109.44,
+          "allocator_upper_mib": 2129.92,
+          "sampled_saved_mib": 2106,
+          "above_target": true
+        },
+        "5070": {
+          "pairs": 4,
+          "allocator_lower_mib": 2109.44,
+          "allocator_upper_mib": 2129.92,
+          "sampled_saved_mib": 2106,
+          "above_target": true
+        }
+      }
+    }
+  },
+  "unresolved_arizona": [
+    "base2",
+    "big128",
+    "edit0"
+  ],
+  "failed_control_nebraska": {
+    "request": 444989440,
+    "free": 388104192,
+    "total": 16602497024,
+    "short": 56885248
+  },
+  "devices": {
+    "4060": {
+      "batch": 128,
+      "driver": "595.112.07",
+      "compact": {
+        "ratios": {
+          "prefill": 0.9427278173089679,
+          "decode": 1.0109650911804204
+        },
+        "median": {
+          "base": {
+            "prefill": 809.1465219007966,
+            "decode": 67.89577299970722
+          },
+          "tier": {
+            "prefill": 762.2215936635148,
+            "decode": 68.63601792970998
+          }
+        },
+        "peak_mib": [
+          15879,
+          13773
+        ],
+        "saved_mib": 2106
+      },
+      "mismatches": {},
+      "single_fill": {
+        "98304": {
+          "prefill": 889.3441867042558,
+          "decode": 65.8256595403571,
+          "free_mib": 1599
+        },
+        "131072": {
+          "prefill": 852.1947155277669,
+          "decode": 64.05067461908054,
+          "free_mib": 1139
+        }
+      },
+      "thin": {
+        "ratios": {
+          "prefill": 0.9845873797988208,
+          "decode": 1.0321518910947585
+        },
+        "median": {
+          "base": {
+            "prefill": 806.8059833620238,
+            "decode": 67.92513313561835
+          },
+          "tier": {
+            "prefill": 794.4418435641473,
+            "decode": 70.10410910517926
+          }
+        },
+        "peak_mib": [
+          15879,
+          13773
+        ],
+        "saved_mib": 2106
+      }
+    },
+    "5060": {
+      "batch": 64,
+      "driver": "615.71.09",
+      "compact": {
+        "ratios": {
+          "prefill": 0.9732190434978845,
+          "decode": 1.0191710298443448
+        },
+        "median": {
+          "base": {
+            "prefill": 573.7636390725331,
+            "decode": 86.3738472412129
+          },
+          "tier": {
+            "prefill": 558.6686578545309,
+            "decode": 88.01011178063172
+          }
+        },
+        "peak_mib": [
+          15826,
+          13720
+        ],
+        "saved_mib": 2106
+      },
+      "mismatches": {},
+      "single_fill": {
+        "98304": {
+          "prefill": 865.353600453943,
+          "decode": 82.16074826372324,
+          "free_mib": 1587
+        },
+        "131072": {
+          "prefill": 826.0270929400292,
+          "decode": 80.18542326321877,
+          "free_mib": 1127
+        }
+      },
+      "thin": null
+    },
+    "5070": {
+      "batch": 64,
+      "driver": "615.71.09",
+      "compact": {
+        "ratios": {
+          "prefill": 1.0055401932244012,
+          "decode": 1.0506346614658126
+        },
+        "median": {
+          "base": {
+            "prefill": 946.0645075267165,
+            "decode": 133.9720994843838
+          },
+          "tier": {
+            "prefill": 951.2656502519022,
+            "decode": 140.75573138763974
+          }
+        },
+        "peak_mib": [
+          15920,
+          13814
+        ],
+        "saved_mib": 2106
+      },
+      "mismatches": {},
+      "single_fill": {
+        "98304": {
+          "prefill": 1531.4934697196707,
+          "decode": 134.06116214254686,
+          "free_mib": 1484
+        },
+        "131072": {
+          "prefill": 1456.878819416272,
+          "decode": 130.31167207293598,
+          "free_mib": 1024
+        }
+      },
+      "thin": {
+        "ratios": {
+          "prefill": 1.0380713098536811,
+          "decode": 1.0708208224809113
+        },
+        "median": {
+          "base": {
+            "prefill": 946.6839260864496,
+            "decode": 133.98827390113726
+          },
+          "tier": {
+            "prefill": 982.482793955976,
+            "decode": 143.47743366161342
+          }
+        },
+        "peak_mib": [
+          15920,
+          13814
+        ],
+        "saved_mib": 2106
+      }
+    }
+  }
+}

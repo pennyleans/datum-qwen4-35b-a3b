@@ -806,3 +806,17 @@ Each card saved 2,106 MiB in the 50 ms samples. The 5070 Ti cleared the prefill 
 These are single fills at batch 256, with 98,049 or 130,817 input tokens and 255 forced steps. Each GPU matched the reference outputs. Each also passed its assigned 126,976-token edit under normal stopping. Nebraska repeated Iowa's edit. This is three distinct problems. Nebraska's 64K GT1 control requested 444,989,440 device bytes with only 388,104,192 available. We kept its completed rows and the failure. It has no paired speed result. Recheck with `python3 tools/successor/no_fit.py WORK GT1`.
 
 [Replay coverage](receipts/live/selection/coverage.json) checks the same 13 short development requests and a repeat on all three completed panels. Each agreed on 260 choices and the final prompt digests. The earlier x86-64 CPU receipt covers ten unique requests and a reset with 167 choices. None reaches the first sparse selection at 2,052 positions. Three longer CUDA rows within the short panel do. Matching four 2,048-token development documents checks 8,188 predictions per device, also below that boundary. Neither check establishes cross-backend long-context parity. Run `python3 tools/successor/coverage_live.py WORK`. A full same-weight comparison supports the pinned joint host and PTX via `--placement joint`.
+
+### How much did the smaller launch buy?
+
+The two timed panels below use the same 64K inputs and batches as above. Each has a fresh control. All nine pairs matched the GT1 reference and showed the same 2,106 MiB sampled saving. The smaller grid uses the four-pass selector and skips excess dot-product warps. It runs a different binary. Its paired results do not establish its own 96K or 128K behavior.
+
+| GPU | GT1 → smaller grid prefill, tok/s | Paired change | GT1 → smaller grid decode, tok/s | Paired change |
+| --- | ---: | ---: | ---: | ---: |
+| [4060 Ti](receipts/live/4060-thin/report.json) | 806.81 → 794.44 | −1.54% | 67.93 → 70.10 | +3.22% |
+| [5060 Ti, single exploratory pair](receipts/live/5060-thin/report.json) | 573.66 → 580.54 | — | 86.37 → 90.35 | — |
+| [5070 Ti](receipts/live/5070-thin/report.json) | 946.68 → 982.48 | +3.81% | 133.99 → 143.48 | +7.08% |
+
+The 4060 Ti still needs to save about 19 microseconds per prompt token at this batch size. That is the difference between the reciprocals of its two median prefill rates. It is a useful target for profiling. It does not predict the effect of combining the kernels.
+
+Run `python3 tools/successor/compact_report.py WORK GT1` to regrade the selector and smaller grid. Compare stdout with [the combined record](receipts/live/compact.json). Exit 1 is the expected negative decision. The 4060 Ti and 5060 Ti missed the first prefill target. The smaller grid missed on 4060 Ti, with the 5060 Ti screen still unqualified. The older Arizona failure remains unresolved. The full intelligence and independent replay gates stay open.
