@@ -841,3 +841,9 @@ python3 "$t/coverage_live.py" "$work" --joint | cmp - "$r/joint/coverage.json"
 ```
 
 The next decision needs a matched run of this exact build on the 4060 Ti and 5060 Ti. Keep 128 and 64 as their respective comparison batches. Check all three cards with a single frozen build before opening held-out evaluation. The separate edit rotation, CPU replay and sealed evaluation remain different tests. The private preview is unchanged.
+
+### Locked full comparison of the combined kernel
+
+The candidate is the [same joint executable, CUDA modules, model and inputs](receipts/live/joint.manifest) as the 5070 Ti screen. Preserve that separate screen. Use physical.sh on fresh single GPUs. Repeat the exact trial order and thresholds of the first full selector comparison. Use 64K batch 128 with edit rotation 0 on 4060 Ti and batch 64 with rotations 1 and 2 on 5060 Ti and 5070 Ti. Require all three cards to clear the complete checks independently. A single fast phase, an interrupted series or an earlier build's measurements cannot substitute.
+
+Save the full trials under receipts/live/DEVICE-joint-paired. Use `python3 tools/successor/narrow.py WORK GT1 DEVICE --schedule joint` on each and `python3 tools/successor/placement_audit.py joint` across cards. Before grading, check every file against its original manifest. Keep the earlier failures and the unopened confirmation tests separate.

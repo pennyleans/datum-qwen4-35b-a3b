@@ -62,9 +62,9 @@ def differences(observed,expected):
 
 
 def inspect(work,model,device,bank=LIVE,*,pieces=None,schedule='narrow'):
-    if schedule not in ('narrow','compact','thin'):
+    if schedule not in ('narrow','compact','thin','joint'):
         raise ValueError('unknown physical schedule')
-    folder=bank/(device+'-'+schedule)
+    folder=bank/(device+'-'+schedule+('-paired' if schedule=='joint' else ''))
     if device=='4060-iowa':device='4060'
     index=MACHINES.index(device)
     trial_order((folder/'run.log').read_text(),index)
@@ -101,7 +101,7 @@ if __name__=='__main__':
     p.add_argument('work',type=Path)
     p.add_argument('model',type=Path)
     p.add_argument('device',choices=(*MACHINES,'4060-iowa'))
-    p.add_argument('--schedule',choices=('narrow','compact','thin'),default='narrow')
+    p.add_argument('--schedule',choices=('narrow','compact','thin','joint'),default='narrow')
     a=p.parse_args()
     result=inspect(a.work,a.model,a.device,schedule=a.schedule)
     print(json.dumps(result,indent=2,allow_nan=False))

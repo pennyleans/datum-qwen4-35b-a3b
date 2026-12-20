@@ -90,7 +90,7 @@ def reconcile(schedule):
     results={}
     for k in MACHINES:
         tag='4060-iowa' if schedule=='narrow' and k=='4060' else k
-        path=source(LIVE/(tag+'-'+schedule),k,schedule)
+        path=source(LIVE/(tag+'-'+schedule+('-paired' if schedule=='joint' else '')),k,schedule)
         num=1 if k=='5060' and schedule=='thin' else 4
         results[k]=compare(path,counts,num)
     return dict(schedule=schedule,bytes=counts,devices=results)
@@ -99,7 +99,7 @@ def reconcile(schedule):
 if __name__=='__main__':
     import argparse
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('schedule',choices=['narrow','compact','thin'])
+    p.add_argument('schedule',choices=['narrow','compact','thin','joint'])
     args=p.parse_args()
     data=reconcile(args.schedule)
     print(json.dumps(data,indent=2))
