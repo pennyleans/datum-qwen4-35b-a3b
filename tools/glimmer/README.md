@@ -158,3 +158,5 @@ python followup.py --model "$MODEL" --snapshot example-prefix/*.gkv \
 ```
 
 The saved state ends just before the first answer. Each question reuses the same state and processes the recorded reply through its first turn boundary plus the new question. No forced timing tokens enter the new turn. The caller must supply the original IDs even on a cache hit. This command starts independent branches and prints complete final answers only.
+
+To check a saved image offline against a trusted capture, run `python inspect_prefix.py example-prefix/*.gkv example-prefix/request.ids example-prefix/save`. It streams the cache, checks its digest, model identity and expected layout, then checks the boundary logits, first greedy choice and first score gap. Add `--index 0` to select the first record in a multi-row capture. This check does not rerun the model.
