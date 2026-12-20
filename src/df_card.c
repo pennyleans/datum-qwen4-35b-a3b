@@ -1025,6 +1025,16 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         L->down_gt8 = fam(y->down_exps->type) == 1001 && y->down_shexp->type == 8;
         L->down_gt = fam(y->down_exps->type) == 1001;
         L->ffn_down = stage(c, "ffn_down", 0);
+#ifdef DF_TIER_DIRECT
+        if (il<40) {
+            const df_job *a=jobs_of(c,L->ffn_exp),*b=jobs_of(c,L->ffn_down);
+            for (int u=0;u<8;u++) {
+                if (a[u].xq!=a->xq || a[u].y!=a->y+2048u*u || b[u].xq!=b->xq+768u*u ||
+                    a[u].w!=a->w || a[u].w2!=a->w2 || b[u].w!=b->w || b[u].rb!=232)
+                    refuse("unexpected GT1 code or row layout",il);
+            }
+        }
+#endif
         L->ffn_m = U > 0;
         for (int a = 0; a < U; a++) L->ffn_m &= mcoded(jobs_of(c, L->ffn_exp) + a) && mcoded(jobs_of(c, L->ffn_down) + a);
         L->ffn_m &= mcoded(jobs_of(c, L->ffn_down) + U);
@@ -1723,10 +1733,19 @@ static void ffn(df_card *c, clayer *L) {
 #ifdef DF_TIER_RESOLVE
     if (!c->nb && L-c->L<40) {
         codes(c,L->ffn_exp);
+#ifdef DF_TIER_DIRECT
+        cu_ptr meta=c->tier_data[L-c->L];
+        int type=jobs_of(c,L->ffn_exp)->type;
+        const df_job *j=jobs_of(c,L->ffn_exp);
+        cu_ptr q=at(c,j->xq),y=at(c,j->y),gate=j->w,up=j->w2;
+        void *args[]={&meta,&gate,&up,&q,&y};
+        fire(c,c->tier_gate[type==DF_GT2_XS],(size_t)8*512*32,DF_TIER_DIRECT,args);
+#else
         cu_ptr stage=at(c,L->ffn_exp.jobs), meta=c->tier_data[L-c->L];
         void *args[]={&stage,&meta};
         int type=jobs_of(c,L->ffn_exp)->type;
         fire(c,c->tier_gate[type==DF_GT2_XS],(size_t)8*512*32,256,args);
+#endif
     } else
 #endif
         mv(c, L->ffn_exp, 0);
@@ -1741,8 +1760,15 @@ static void ffn(df_card *c, clayer *L) {
     if (!c->nb && L-c->L<40 && L->down_gt8 && short_rows) {
 #ifdef DF_TIER_RESOLVE
         cu_ptr meta=c->tier_data[L-c->L];
+#ifdef DF_TIER_DIRECT
+        const df_job *j=jobs_of(c,L->ffn_down);
+        cu_ptr down=j->w,q=at(c,j->xq);
+        void *args[]={&G,&jobs,&meta,&down,&q};
+        fire(c,c->tier_mix,(size_t)g->E*32,DF_TIER_DIRECT,args);
+#else
         void *args[]={&G,&jobs,&meta};
         fire(c,c->tier_mix,(size_t)g->E*32,256,args);
+#endif
 #else
         fire(c,c->tier_mix,(size_t)g->E*32,256,o);
 #endif

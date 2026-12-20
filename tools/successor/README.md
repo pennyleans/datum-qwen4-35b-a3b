@@ -432,3 +432,36 @@ cmp isolate.json "$r/isolate/report.json"
 ```
 
 For a fresh GPU replay, stage the serial, step and control executables as serial, step and base, with their modules in serialptx, stepptx and ptx8. Use the same sanity.ids, base.sha and table.sha as the original run. Verify the manifest, base.dpf and table.dpf as in the physical panel. Collect verification output in results/manifest.log and results/pins.log and save device.csv with the same fields. Run `bash execute` and capture the log with the wrapper's final exit status as `finished 0` on success. The comparison script accepts a separate `--folder` containing run.log and results. Derive functions.sh for the smaller follow-ups with `awk '/^\.\/live_test/{exit}1' "$t/isolate.sh" >functions.sh`. The SHA-256 pins cover all measured executables and inputs.
+
+### Did the patch fix the bug?
+
+GT1 and the resolve build wrote [identical patches](receipts/live/swe/report.json) on six pinned public SWE-bench-Live issues. They agreed on all six prompt-end logit hashes and 964 choices across 91,462 input tokens. Every patch applied to the specified commit and every edited file parsed. All six still await the [full repository judge](https://github.com/microsoft/SWE-bench-Live/blob/main/evaluation/README.md).
+
+We ran [five focused checks](receipts/live/swe/smoke.json) after generation. All five reproduced the reported behavior before the edit. These checks are retrospective. The numbers below cannot be used as a benchmark score.
+
+| Project | Check | Both edits |
+|---|---|---|
+| Pillow 9048 | Open an empty path as bytes and as text | Matched the built-in file error |
+| Hypothesis 4532 | Bound a long function key and leave a short one intact | Both comparisons passed |
+| Matplotlib 30423 | Form three coordinate arrays from the five reported lines | All 23 points preserved |
+| cibuildwheel 2541 | Resolve an empty CIBW_ARCHS without a CLI override | Still returned an empty string |
+| fsspec 1897 | Read the protocol through the cache wrapper | Still reported the underlying S3 aliases |
+| mypy 19705 | Check newly referenced names statically | Added an unresolved reference to `normalize_type` |
+
+The first two and the two failing behavior checks replay extracted functions under the bounded WASI judge. The last two behavior checks use small stand-ins for configuration sources and an underlying filesystem. For Matplotlib, we recognized two fixed array expressions and independently calculated the coordinates with NumPy. For mypy, Python symbol tables supply a warning only. We did not launch a repository, import an edited file or execute generated code on the host.
+
+For each snapshot, rank 100-line Python excerpts at an 80-line stride with a lexical score, excluding test paths. Select from the first 65 excerpts that fit around the public issue and instructions. Use a single greedy reply with a 1,024-token cap inside 16,384 tokens. The process timeout of 240 seconds covers all six issues per build. Each reply must name a supplied file and a unique, exact replacement span. Keep every issue in the exported predictions, including an empty patch for any failed edit. Never feed judge data back into generation.
+
+```sh
+t=tools/successor
+r=$t/receipts/live
+repo=$work/repo6
+python3 "$t/swe_checkout.py" "$work/swe.jsonl" "$repo"
+python3 "$t/swe_context.py" "$work" "$GT1" "$repo" "$repo/panel"
+python3 "$t/swe_review.py" "$work" "$GT1" "$repo" "$repo/submissions" >review.json
+cmp review.json "$r/swe/report.json"
+"$work/act/venv/bin/python" "$t/swe_smoke.py" "$work" "$repo" "$work/act/python-wasi.zip" >focused.json
+cmp focused.json "$r/swe/smoke.json"
+```
+
+The review rechecks the archived GPU outputs. To generate fresh replies, stage `swe_panel.sh` as run.sh beside functions.sh, the control and resolve builds, their PTX, and the panel's issues.ids. Copy [swe.manifest](receipts/live/swe.manifest) as manifest. As for the timing panel, put device.csv and the weight verification log pins.log in ../results. Run `bash run.sh` on the GPU. Separately retain the exact output and log. Keep snapshots, prompts and generated patch files outside the source archive.

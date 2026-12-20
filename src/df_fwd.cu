@@ -1681,6 +1681,26 @@ KERNEL k_ffn_out_gt8_b(const df_dev *g, const df_job *b, SLOT_ARGS) { gt_tab_fil
 #ifdef DF_TIER_RESOLVE
 /* Eight experts, 512 output rows apiece. Each lane folds its two 32-value
    runs in the original order. The packed GT layout is checked at load. */
+#ifdef DF_TIER_DIRECT
+template<int Type>
+DEV void tier_gate_direct(const df_tier *m,const u8 *w,const u8 *w2,const u8 *q,float *y) {
+    gt_tab_fill();
+    int s=tid()&31,r=tid()>>5,a=r>>9,i=r&511;
+    const u64 rb=8*(Type==1002?116:64);
+    u64 offset=((u64)m->request[DF_GATE_IDS+a]*512+i)*rb;
+    float gate=lane_runs(Type,w+offset,0,0,q,2048,s,1);
+    float up=lane_runs(Type,w2+offset,0,0,q,2048,s,1);
+    float v=silu1(wsum(gate,s))*wsum(up,s);
+    if (!s) y[r]=v;
+}
+KERNEL k_tier_gate1(const df_tier *m,const u8 *w,const u8 *w2,const u8 *q,float *y) {
+    tier_gate_direct<1001>(m,w,w2,q,y);
+}
+KERNEL k_tier_gate2(const df_tier *m,const u8 *w,const u8 *w2,const u8 *q,float *y) {
+    tier_gate_direct<1002>(m,w,w2,q,y);
+}
+KERNEL k_tier_mix_direct(const df_dev *g,const df_job *jobs,const df_tier *m,const u8 *down,const u8 *q0) {
+#else
 template<int Type>
 DEV void tier_gate(const df_job *jobs,const df_tier *m) {
     gt_tab_fill();
@@ -1697,6 +1717,7 @@ DEV void tier_gate(const df_job *jobs,const df_tier *m) {
 KERNEL k_tier_gate1(const df_job *b,const df_tier *m) { tier_gate<1001>(b,m); }
 KERNEL k_tier_gate2(const df_job *b,const df_tier *m) { tier_gate<1002>(b,m); }
 KERNEL k_tier_mix_picked(const df_dev *g,const df_job *jobs,const df_tier *m) {
+#endif
 #else
 KERNEL k_tier_mix(const df_dev *g,const df_job *jobs) {
 #endif
@@ -1721,7 +1742,13 @@ KERNEL k_tier_mix(const df_dev *g,const df_job *jobs) {
 #else
         u64 row=(u64)map[pick[a]]*2048+i;
 #endif
+#ifdef DF_TIER_DIRECT
+        run_t reg;
+        run_load(1002,down+row*232,0,0,s&15,s&7,&reg,1);
+        v[q]=run_term(1002,&reg,q0+768*a,512,s&15,0.0f);
+#else
         v[q]=lane_one_t(1002,jobs+a,row,s&15,1);
+#endif
     }
     float shared=s<16?lane_one_t(8,jobs+8,i,s,0):0.0f;
     float acc=0.0f;

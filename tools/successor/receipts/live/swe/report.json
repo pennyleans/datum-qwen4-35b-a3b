@@ -1,0 +1,169 @@
+{
+  "judge": "pending",
+  "paired": 6,
+  "original": {
+    "rows": {
+      "python-pillow__Pillow-9048": {
+        "reply_sha": "5808f49e88c5846cd5bb6d0d5eaec2133b52725d21771e26eeaafaf1199d3257",
+        "applicable": true,
+        "parseable": true,
+        "paths": [
+          "src/PIL/Image.py"
+        ],
+        "new_unbound_globals": {
+          "src/PIL/Image.py": []
+        }
+      },
+      "pypa__cibuildwheel-2541": {
+        "reply_sha": "ec3106afca58ab6b7c3cb2260456ac5881601f62560da00b55859280bf1474bb",
+        "applicable": true,
+        "parseable": true,
+        "paths": [
+          "cibuildwheel/options.py"
+        ],
+        "new_unbound_globals": {
+          "cibuildwheel/options.py": []
+        }
+      },
+      "fsspec__filesystem_spec-1897": {
+        "reply_sha": "bb549c786827e130ae874bfaada3e48750ee7d4bc6416100e5389820784988e1",
+        "applicable": true,
+        "parseable": true,
+        "paths": [
+          "fsspec/spec.py"
+        ],
+        "new_unbound_globals": {
+          "fsspec/spec.py": []
+        }
+      },
+      "HypothesisWorks__hypothesis-4532": {
+        "reply_sha": "fbc17662d881055d0f10aff20bf94f428fad36dc8a67fa665481247a4a00f220",
+        "applicable": true,
+        "parseable": true,
+        "paths": [
+          "hypothesis-python/src/hypothesis/internal/lambda_sources.py"
+        ],
+        "new_unbound_globals": {
+          "hypothesis-python/src/hypothesis/internal/lambda_sources.py": []
+        }
+      },
+      "python__mypy-19705": {
+        "reply_sha": "46a129b886b951a3ed7894e13299c2fd4bc8264bdecaa9fa80bbb1abef5ddaff",
+        "applicable": true,
+        "parseable": true,
+        "paths": [
+          "mypy/checkexpr.py"
+        ],
+        "new_unbound_globals": {
+          "mypy/checkexpr.py": [
+            "normalize_type"
+          ]
+        }
+      },
+      "matplotlib__matplotlib-30423": {
+        "reply_sha": "9a41312faf3bb97f11793bd84bb00935a43f1dc58671c64b32cc35ce37e12dd5",
+        "applicable": true,
+        "parseable": true,
+        "paths": [
+          "lib/mpl_toolkits/mplot3d/axes3d.py"
+        ],
+        "new_unbound_globals": {
+          "lib/mpl_toolkits/mplot3d/axes3d.py": []
+        }
+      }
+    },
+    "peak_mib": 15794,
+    "free_mib": 8334,
+    "graph_steps": 958,
+    "placement_bytes": null,
+    "applicable": 6,
+    "applicable_and_parsed": 6,
+    "predictions": "30768373a709aa8de3746e942ecd61757f8b86bc9de392059821524c9b176092",
+    "attempts": "5f7a0135655d8eb439dee74dd7238b605dea11736d2889eead7fe53643ef79e5"
+  },
+  "resolved": {
+    "rows": {
+      "python-pillow__Pillow-9048": {
+        "reply_sha": "5808f49e88c5846cd5bb6d0d5eaec2133b52725d21771e26eeaafaf1199d3257",
+        "applicable": true,
+        "parseable": true,
+        "paths": [
+          "src/PIL/Image.py"
+        ],
+        "new_unbound_globals": {
+          "src/PIL/Image.py": []
+        }
+      },
+      "pypa__cibuildwheel-2541": {
+        "reply_sha": "ec3106afca58ab6b7c3cb2260456ac5881601f62560da00b55859280bf1474bb",
+        "applicable": true,
+        "parseable": true,
+        "paths": [
+          "cibuildwheel/options.py"
+        ],
+        "new_unbound_globals": {
+          "cibuildwheel/options.py": []
+        }
+      },
+      "fsspec__filesystem_spec-1897": {
+        "reply_sha": "bb549c786827e130ae874bfaada3e48750ee7d4bc6416100e5389820784988e1",
+        "applicable": true,
+        "parseable": true,
+        "paths": [
+          "fsspec/spec.py"
+        ],
+        "new_unbound_globals": {
+          "fsspec/spec.py": []
+        }
+      },
+      "HypothesisWorks__hypothesis-4532": {
+        "reply_sha": "fbc17662d881055d0f10aff20bf94f428fad36dc8a67fa665481247a4a00f220",
+        "applicable": true,
+        "parseable": true,
+        "paths": [
+          "hypothesis-python/src/hypothesis/internal/lambda_sources.py"
+        ],
+        "new_unbound_globals": {
+          "hypothesis-python/src/hypothesis/internal/lambda_sources.py": []
+        }
+      },
+      "python__mypy-19705": {
+        "reply_sha": "46a129b886b951a3ed7894e13299c2fd4bc8264bdecaa9fa80bbb1abef5ddaff",
+        "applicable": true,
+        "parseable": true,
+        "paths": [
+          "mypy/checkexpr.py"
+        ],
+        "new_unbound_globals": {
+          "mypy/checkexpr.py": [
+            "normalize_type"
+          ]
+        }
+      },
+      "matplotlib__matplotlib-30423": {
+        "reply_sha": "9a41312faf3bb97f11793bd84bb00935a43f1dc58671c64b32cc35ce37e12dd5",
+        "applicable": true,
+        "parseable": true,
+        "paths": [
+          "lib/mpl_toolkits/mplot3d/axes3d.py"
+        ],
+        "new_unbound_globals": {
+          "lib/mpl_toolkits/mplot3d/axes3d.py": []
+        }
+      }
+    },
+    "peak_mib": 13688,
+    "free_mib": 10440,
+    "graph_steps": 958,
+    "placement_bytes": [
+      12960399360,
+      10738532352,
+      4429856768,
+      330880
+    ],
+    "applicable": 6,
+    "applicable_and_parsed": 6,
+    "predictions": "340e64bf3fa7ab10c05078b86d6fae74e0818c7e1b7a64cc05df7d2fca772d2c",
+    "attempts": "5f7a0135655d8eb439dee74dd7238b605dea11736d2889eead7fe53643ef79e5"
+  }
+}

@@ -1,0 +1,108 @@
+{
+  "engine": "51.0.0",
+  "archive": "b14b2a33a64ab8b48cc21ab0fcc87d6164de8b60edb174d75a031ccea5112a81",
+  "fuel": 2000000000,
+  "memory": 134217728,
+  "checks": {
+    "python-pillow__Pillow-9048": {
+      "unpatched": {
+        "fixture": "9bbff718084872827b14863ad3bebf698d22f536a06139a2ff94d397794838de",
+        "status": "ok",
+        "output": "FileNotFoundError AttributeError\nFileNotFoundError AttributeError",
+        "passed": false
+      },
+      "original": {
+        "fixture": "5b90f99ee6e493e21d7e9e458cd3bbfa753683cce2f1851cba1373959377dc59",
+        "status": "ok",
+        "output": "FileNotFoundError FileNotFoundError\nFileNotFoundError FileNotFoundError",
+        "passed": true
+      },
+      "resolved": {
+        "fixture": "5b90f99ee6e493e21d7e9e458cd3bbfa753683cce2f1851cba1373959377dc59",
+        "status": "ok",
+        "output": "FileNotFoundError FileNotFoundError\nFileNotFoundError FileNotFoundError",
+        "passed": true
+      }
+    },
+    "HypothesisWorks__hypothesis-4532": {
+      "unpatched": {
+        "fixture": "e46293dfc17bf6cf7d27e7374352c909ac39034b0ddfeb2924e1be18bf2cdec5",
+        "status": "ok",
+        "output": "True False\nTrue",
+        "passed": false
+      },
+      "original": {
+        "fixture": "e8309e2ec977f65678d6a34af48f1d14e0d57372fd954dfbd1b02314f7a43d26",
+        "status": "ok",
+        "output": "True True\nTrue",
+        "passed": true
+      },
+      "resolved": {
+        "fixture": "e8309e2ec977f65678d6a34af48f1d14e0d57372fd954dfbd1b02314f7a43d26",
+        "status": "ok",
+        "output": "True True\nTrue",
+        "passed": true
+      }
+    },
+    "pypa__cibuildwheel-2541": {
+      "unpatched": {
+        "fixture": "e86df9be486fae776514ca43a54851a34536b795ae26b9afac9845d43843f1cc",
+        "status": "ok",
+        "output": "'auto'\n''\n'arm64'",
+        "passed": false
+      },
+      "original": {
+        "fixture": "f745bbb9a64b409522149f762a55d29f91b1deb7d84b09e6f19d420f53d51edc",
+        "status": "ok",
+        "output": "'auto'\n''\n'arm64'",
+        "passed": false
+      },
+      "resolved": {
+        "fixture": "f745bbb9a64b409522149f762a55d29f91b1deb7d84b09e6f19d420f53d51edc",
+        "status": "ok",
+        "output": "'auto'\n''\n'arm64'",
+        "passed": false
+      }
+    },
+    "fsspec__filesystem_spec-1897": {
+      "unpatched": {
+        "fixture": "01c04b71106b081e654d3a9550467c09776005e5123d4678f79bbb43fe4528c1",
+        "status": "ok",
+        "output": "('s3', 's3a')",
+        "passed": false
+      },
+      "original": {
+        "fixture": "01c04b71106b081e654d3a9550467c09776005e5123d4678f79bbb43fe4528c1",
+        "status": "ok",
+        "output": "('s3', 's3a')",
+        "passed": false
+      },
+      "resolved": {
+        "fixture": "01c04b71106b081e654d3a9550467c09776005e5123d4678f79bbb43fe4528c1",
+        "status": "ok",
+        "output": "('s3', 's3a')",
+        "passed": false
+      }
+    },
+    "matplotlib__matplotlib-30423": {
+      "unpatched": {
+        "expression": "*np.array(col._segments3d).transpose()",
+        "numpy": "2.5.3",
+        "output": "ValueError",
+        "passed": false
+      },
+      "original": {
+        "expression": "*np.concatenate(col._segments3d, axis=0).transpose()",
+        "numpy": "2.5.3",
+        "output": "(3, 23)",
+        "passed": true
+      },
+      "resolved": {
+        "expression": "*np.concatenate(col._segments3d, axis=0).transpose()",
+        "numpy": "2.5.3",
+        "output": "(3, 23)",
+        "passed": true
+      }
+    }
+  }
+}

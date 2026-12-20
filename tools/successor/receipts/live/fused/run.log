@@ -1,0 +1,14 @@
+2026-12-20T10:42:31Z fused audit ptx 16384 128 sanity.ids
+launches per step 764.6; 246 of 246 steps ran as one recorded graph
+2026-12-20T10:43:28Z controlA resolve resolvedptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+2026-12-20T10:43:56Z routeA tier ptx 4096 64 generation.ids
+launches per step 752.0; 2048 of 2048 steps ran as one recorded graph
+match controlA routeA
+2026-12-20T10:44:24Z routeB tier ptx 4096 64 generation.ids
+launches per step 752.0; 2048 of 2048 steps ran as one recorded graph
+match controlA routeB
+2026-12-20T10:44:52Z controlB resolve resolvedptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match controlA controlB
+panel finished 0

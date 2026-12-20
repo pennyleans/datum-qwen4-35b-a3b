@@ -70,6 +70,8 @@ def compare(issues,base,test):
     for key in ('agent','judge','max_turns','token_limit','time_limit_s','kv','table'):
         if a[key]!=b[key] or (key!='kv' and not a[key]):
             raise ValueError(f"unmatched {key}")
+    if not isinstance(a['judge'],str) or a['judge'].strip().lower() in ('','pending'):
+        raise ValueError("pending judge cannot produce a score")
     if any(type(a[k]) is not int or a[k]<=0 for k in ('max_turns','token_limit','time_limit_s')):
         raise ValueError("invalid budget")
     if 'placement' in a or 'placement' in b:

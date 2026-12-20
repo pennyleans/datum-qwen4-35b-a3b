@@ -1,0 +1,7 @@
+device NVIDIA GeForce RTX 3090, queued 0
+card memory: 14.93 GiB held by this context, 8.14 of 23.56 GiB free on the card
+launches per step 792.0; 958 of 958 steps ran as one recorded graph
+multiprocessors on the card: 82; threads per block 64 in the large products, 256 in the few-row launches, 256 in the others
+--fuse 15; kernels the driver takes in blocks of 32 warps (1 in a step, 2 in a pass): k_up_mix 0, k_up_mix_q6 3
+prefill: 91462 positions, up to 768 in a pass, 1.9 launches per position
+step split, ms per step as host inputs / queueing the launches / waiting for the card: 0.032 / 0.241 / 7.223

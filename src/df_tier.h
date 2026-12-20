@@ -15,6 +15,9 @@ typedef struct {
 #if defined(DF_TIER_ROUTE) && !defined(DF_TIER_RESOLVE)
 #error "fused routing requires step picks"
 #endif
+#if defined(DF_TIER_DIRECT) && !defined(DF_TIER_RESOLVE)
+#error "direct projection requires step picks"
+#endif
 #ifdef DF_TIER_RESOLVE
 #ifndef DF_TIER_STEP
 #error "resolving the eight choices requires the one-token planner"
