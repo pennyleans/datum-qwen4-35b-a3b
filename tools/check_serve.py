@@ -187,7 +187,7 @@ try:
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=30); c.request("POST", "/v1/chat/completions", "{not json", {"Content-Type": "application/json"}); r1 = c.getresponse().status; c.close()
     r2, _ = call("POST", "/v1/chat/completions", {"model": name})
     r3, _ = call("POST", "/v1/chat/completions", dict(A, n=2))
-    r4, e4 = call("POST", "/v1/chat/completions", dict(A, messages=[{"role": "user", "content": "word " * 5000}]))
+    r4, e4 = call("POST", "/v1/chat/completions", dict(A, messages=[{"role": "user", "content": "word " * (ctx + 1)}]))
     r5, _ = call("POST", "/v1/chat/completions", dict(A, messages=[{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:,"}}]}]))
     r6, _ = call("GET", "/v1/nothing")
     codes = (r1, r2, r3, r4, r5, r6)
