@@ -137,3 +137,12 @@ build/reject_test "$MODEL" panel/fixed.ids panel/panel.ids "$SNAP4K" "$SNAP128K"
 ```
 
 This test uses synthetic proposals and a greedy target. It measures neither a draft model's acceptance rate nor speculative decoding throughput.
+
+### How many proposals need to survive?
+
+```sh
+ARCH=86 ./build.sh verify_cost
+build/verify_cost "$MODEL" panel/fixed.ids panel/panel.ids "$SNAP4K" "$SNAP128K"
+```
+
+This microbenchmark uses a known 32-token continuation. It times one through 32 target rows, including host submission and synchronization but excluding draft generation, selection and result transfers. The target computes logits for every row. After warmup, five trials alternate order and compare all logits with the one-token control outside the timer. The ratio to one row is a lower bound on the average useful tokens per call needed to break even with this target path. A real draft and rejection handling add costs. The target-only rate assumes every proposal succeeds.
