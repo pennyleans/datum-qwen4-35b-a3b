@@ -6,29 +6,48 @@
  *   GET /health
  * At temperature 0 an answer is a function of the request alone: the same request gives the same bytes,
  * whatever the context held before, and every answer carries its receipt. */
-#define _GNU_SOURCE 1
 #define _DEFAULT_SOURCE 1
 #define _DARWIN_C_SOURCE 1
-#include "datum.h"
-#include "df_grammar.h"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <direct.h>
+#define gmtime_r(src, dst) gmtime_s((dst), (src))
+typedef SOCKET net_fd;
+#define NET_INVALID INVALID_SOCKET
+#define net_close closesocket
+#define net_interrupted() (WSAGetLastError() == WSAEINTR)
+#else
 #include <arpa/inet.h>
-#include <ctype.h>
-#include <errno.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <sys/time.h>
+#ifdef __linux__
+/* Keep the C17 library ABI when building against recent glibc headers. */
+extern int accept4(int, struct sockaddr *, socklen_t *, int);
+#endif
+typedef int net_fd;
+#define NET_INVALID (-1)
+#define net_close close
+#define net_interrupted() (errno == EINTR)
+#endif
+#include "datum.h"
+#include "df_grammar.h"
+#include <ctype.h>
+#include <errno.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <strings.h>
 #include <sys/stat.h>
-#include <sys/time.h>
-#include <sys/uio.h>
-#include <sys/wait.h>
 #include <fcntl.h>
 #include <time.h>
 #include <unistd.h>
@@ -64,7 +83,7 @@ static long body_max = BODY_MAX;
 #define IDLE_S 300                          /* seconds a connection may wait to send its next request */
 #define STALL_S 60                          /* seconds a client may leave an answer unread */
 
-typedef struct { server *s; int fd; char peer[64]; } conn;
+typedef struct { server *s; net_fd fd; char peer[64]; } conn;
 
 /* ---- HTTP ---- */
 
@@ -75,10 +94,10 @@ typedef struct {
     char *body; size_t n;
 } request;
 
-static int send_all(int fd, const char *p, size_t n) {
+static int send_all(net_fd fd, const char *p, size_t n) {
     while (n) {
         ssize_t k = send(fd, p, n, MSG_NOSIGNAL);
-        if (k < 0 && errno == EINTR) continue;
+        if (k < 0 && net_interrupted()) continue;
         if (k <= 0) return 1;
         p += k; n -= (size_t)k;
     }
@@ -86,7 +105,7 @@ static int send_all(int fd, const char *p, size_t n) {
 }
 
 /* Reads one request; buf keeps bytes past it for the next one on the connection. 0 ok, 1 closed, 2 bad, 3 too large. */
-static int read_request(int fd, db *buf, request *q) {
+static int read_request(net_fd fd, db *buf, request *q) {
     memset(q, 0, sizeof *q);
     size_t he = 0;
     for (;;) {
@@ -95,7 +114,7 @@ static int read_request(int fd, db *buf, request *q) {
         if (buf->n > 65536) return 3;
         char t[8192];
         ssize_t k = recv(fd, t, sizeof t, 0);
-        if (k < 0 && errno == EINTR) continue;
+        if (k < 0 && net_interrupted()) continue;
         if (k <= 0) return 1;
         db_put(buf, t, (size_t)k);
     }
@@ -126,7 +145,7 @@ static int read_request(int fd, db *buf, request *q) {
     while (buf->n - he < (size_t)len) {
         char t[65536];
         ssize_t k = recv(fd, t, sizeof t, 0);
-        if (k < 0 && errno == EINTR) continue;
+        if (k < 0 && net_interrupted()) continue;
         if (k <= 0) return 1;
         db_put(buf, t, (size_t)k);
     }
@@ -211,12 +230,20 @@ static void error(conn *k, const request *q, int code, const char *type, const c
 }
 
 /* 1 when the client has closed its side (an answer for it can stop). */
-static int gone(int fd) {
+static int gone(net_fd fd) {
     struct pollfd p = {fd, POLLIN, 0};
+#ifdef _WIN32
+    if (WSAPoll(&p, 1, 0) <= 0) return 0;
+#else
     if (poll(&p, 1, 0) <= 0) return 0;
+#endif
     if (p.revents & (POLLHUP | POLLERR)) return 1;
     char c;
+#ifdef _WIN32
+    int k = recv(fd, &c, 1, MSG_PEEK);
+#else
     ssize_t k = recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
+#endif
     return k == 0;
 }
 
@@ -456,6 +483,7 @@ static void write_receipt(server *s, const job *j, const request *q, const db *r
 
 static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + t.tv_nsec * 1e-9; }
 
+#ifndef _WIN32
 /* The worker (it holds the model) exits after keep_alive seconds with no connection open and no answer running or
    waiting: only the process ending gives the card and host memory back. The front starts a new worker at the
    next request that needs the model. */
@@ -496,6 +524,7 @@ static void *keeper(void *arg) {
     return NULL;
 }
 
+#endif
 static void answer(conn *k, const request *q, int api, const dj *body) {
     server *s = k->s;
     if (!s->r) { error(k, q, 503, "server_error", "the model did not load (the server's log says why)"); return; }
@@ -756,6 +785,7 @@ static void route(conn *k, request *q) {
     dj_free(body);
 }
 
+#ifndef _WIN32
 /* ---- the front and its worker (keep_alive > 0) ----
  * The front listens and never holds the model. A connection whose first request is a POST goes to the worker,
  * a process started from this same program with --worker FD that loads the model and takes connections over
@@ -788,7 +818,7 @@ static int send_fd(int sock, int fd) {
     h->cmsg_level = SOL_SOCKET; h->cmsg_type = SCM_RIGHTS; h->cmsg_len = CMSG_LEN(sizeof(int));
     memcpy(CMSG_DATA(h), &fd, sizeof fd);
     ssize_t k;
-    do k = sendmsg(sock, &m, MSG_NOSIGNAL); while (k < 0 && errno == EINTR);
+    do k = sendmsg(sock, &m, MSG_NOSIGNAL); while (k < 0 && net_interrupted());
     return k != 1;
 }
 
@@ -800,7 +830,7 @@ static int recv_fd(int sock) {             /* -1: the front is gone */
     memset(&m, 0, sizeof m);
     m.msg_iov = &io; m.msg_iovlen = 1; m.msg_control = u.c; m.msg_controllen = sizeof u.c;
     ssize_t k;
-    do k = recvmsg(sock, &m, 0); while (k < 0 && errno == EINTR);
+    do k = recvmsg(sock, &m, 0); while (k < 0 && net_interrupted());
     struct cmsghdr *h = k == 1 ? CMSG_FIRSTHDR(&m) : NULL;
     if (!h || h->cmsg_level != SOL_SOCKET || h->cmsg_type != SCM_RIGHTS) return -1;
     int fd;
@@ -876,7 +906,7 @@ static int handoff(server *s, int fd) {
         if (s->worker <= 0 && (spawned++ || spawn(s))) break;
         char a;
         ssize_t k = -1;
-        if (!send_fd(s->pass, fd)) do k = read(s->pass, &a, 1); while (k < 0 && errno == EINTR);
+        if (!send_fd(s->pass, fd)) do k = read(s->pass, &a, 1); while (k < 0 && net_interrupted());
         if (k == 1) { done = 1; break; }
         reap(s, 1);                             /* it left as the connection came, or it did not load */
     }
@@ -898,10 +928,13 @@ static int is_post(int fd) {
     return 0;
 }
 
+#endif
 static void *serve_conn(void *u) {
     conn *k = (conn *)u;
     db buf = {0};
+#ifndef _WIN32
     if (k->s->front && is_post(k->fd) && !handoff(k->s, k->fd)) goto done;
+#endif
     for (;;) {
         request q;
         int r = read_request(k->fd, &buf, &q);
@@ -912,9 +945,11 @@ static void *serve_conn(void *u) {
         free(q.body);
         if (!q.keep) break;
     }
+#ifndef _WIN32
 done:
+#endif
     db_free(&buf);
-    close(k->fd);
+    net_close(k->fd);
     pthread_mutex_lock(&k->s->mu); k->s->live--; pthread_mutex_unlock(&k->s->mu);
     free(k);
     return NULL;
@@ -1024,6 +1059,7 @@ out:
     return rcode;
 }
 
+#ifndef _WIN32
 /* SIGTERM, SIGINT, SIGHUP with a store: taken by the parker from before the model loads. Once the server runs, it
    leaves: with no answer running, the context's conversation goes to the store first. */
 static server *volatile parked;
@@ -1044,21 +1080,29 @@ void datum_serve_signals(void) {
     pthread_detach(th);
 }
 
-static void start_conn(server *s, int cfd) {    /* s->live already counts it */
+#else
+void datum_serve_signals(void) {}
+#endif
+static void start_conn(server *s, net_fd cfd) {    /* s->live already counts it */
     conn *k = (conn *)calloc(1, sizeof *k);
-    if (!k) { close(cfd); pthread_mutex_lock(&s->mu); s->live--; pthread_mutex_unlock(&s->mu); return; }
+    if (!k) { net_close(cfd); pthread_mutex_lock(&s->mu); s->live--; pthread_mutex_unlock(&s->mu); return; }
     k->s = s; k->fd = cfd;
     pthread_t th;
     pthread_attr_t at;
     pthread_attr_init(&at);
     pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
     pthread_attr_setstacksize(&at, 1 << 20);
-    if (pthread_create(&th, &at, serve_conn, k)) { close(cfd); free(k); pthread_mutex_lock(&s->mu); s->live--; pthread_mutex_unlock(&s->mu); }
+    if (pthread_create(&th, &at, serve_conn, k)) { net_close(cfd); free(k); pthread_mutex_lock(&s->mu); s->live--; pthread_mutex_unlock(&s->mu); }
     pthread_attr_destroy(&at);
 }
 
 int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
+#ifndef _WIN32
     signal(SIGPIPE, SIG_IGN);
+#else
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2,2), &wsa)) { fprintf(stderr, "refused: cannot start Winsock\n"); return 3; }
+#endif
     static server s;                           /* the connection threads may outlive a return */
     memset(&s, 0, sizeof s);
     s.r = r; s.c = c; s.cfg = cfg; s.front = !r; s.pass = -1;
@@ -1073,6 +1117,7 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
     s.last = now_s();
     s.loopback = !strcmp(cfg->host, "127.0.0.1") || !strcmp(cfg->host, "localhost") || !strcmp(cfg->host, "::1");
     pthread_mutex_init(&s.mu, NULL); pthread_mutex_init(&s.hand, NULL); pthread_cond_init(&s.cv, NULL);
+#ifndef _WIN32
     if (cfg->receipts) mkdir(cfg->receipts, 0755);
     if (r && cfg->store) {                           /* the parker (datum_serve_signals) may keep the start from here on */
         int n; size_t b;
@@ -1091,28 +1136,37 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
             int going = s.leaving;
             if (!going) { s.live++; s.last = now_s(); }
             pthread_mutex_unlock(&s.mu);
-            if (going) { close(cfd); leave(&s, 0); }    /* no byte back: the front starts a new worker for it */
+            if (going) { net_close(cfd); leave(&s, 0); }    /* no byte back: the front starts a new worker for it */
             char a = 'k';
             if (write(cfg->worker, &a, 1) != 1) leave(&s, 0);
             start_conn(&s, cfd);
         }
     }
+#else
+    if (cfg->receipts) _mkdir(cfg->receipts);
+#endif
     struct addrinfo hints, *ai = NULL;
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM; hints.ai_flags = AI_PASSIVE;
     char port[16];
     snprintf(port, sizeof port, "%d", cfg->port);
     if (getaddrinfo(cfg->host, port, &hints, &ai) || !ai) { fprintf(stderr, "refused: cannot resolve %s\n", cfg->host); return 3; }
-    int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol), one = 1;
-    if (fd < 0) { perror("socket"); freeaddrinfo(ai); return 3; }
+    net_fd fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+    int one = 1;
+    if (fd == NET_INVALID) { perror("socket"); freeaddrinfo(ai); return 3; }
+#ifndef _WIN32
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+#else
+    setsockopt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&one, sizeof one);
+#endif
     if (bind(fd, ai->ai_addr, ai->ai_addrlen) || listen(fd, 64)) {
         fprintf(stderr, "refused: cannot listen on %s:%d (%s)%s\n", cfg->host, cfg->port, strerror(errno),
                 errno == EADDRINUSE && cfg->port == 11434 ? "; Ollama may be running: stop it, or pass --port 8080" : "");
-        freeaddrinfo(ai); close(fd); return 3;
+        freeaddrinfo(ai); net_close(fd); return 3;
     }
     freeaddrinfo(ai);
+#ifndef _WIN32
     if (s.front) {
         find_exe(cfg->argv[0]);
         sigset_t set;                           /* blocked here, before the other threads, and taken by one */
@@ -1121,17 +1175,32 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
         if (!pthread_create(&th, NULL, reaper, &s)) pthread_detach(th);
         fprintf(stderr, "Datum %s serving %s, %d positions: the model loads at the first request and leaves memory after %d s with none (--keep-alive; 0 keeps it)\n",
                 DATUM_VERSION, cfg->name, s.ctx, cfg->keep_alive);
-    } else fprintf(stderr, "Datum %s serving %s on %s, %d positions\n", DATUM_VERSION, cfg->name, s.device, s.ctx);
+    } else
+#endif
+    fprintf(stderr, "Datum %s serving %s on %s, %d positions\n", DATUM_VERSION, cfg->name, s.device, s.ctx);
     fprintf(stderr, "  OpenAI API  http://%s:%d/v1   (model \"%s\")\n  Ollama API  http://%s:%d\n", cfg->host, cfg->port, cfg->name, cfg->host, cfg->port);
     for (;;) {
         struct sockaddr_storage a;
         socklen_t al = sizeof a;
 #if defined(__linux__)
-        int cfd = accept4(fd, (struct sockaddr *)&a, &al, SOCK_CLOEXEC);     /* no connection leaks into a worker */
+        net_fd cfd = accept4(fd, (struct sockaddr *)&a, &al, SOCK_CLOEXEC);     /* no connection leaks into a worker */
+#elif defined(_WIN32)
+        net_fd cfd = accept(fd, (struct sockaddr *)&a, &al);
 #else
-        int cfd = accept(fd, (struct sockaddr *)&a, &al);
+        net_fd cfd = accept(fd, (struct sockaddr *)&a, &al);
         if (cfd >= 0) fcntl(cfd, F_SETFD, FD_CLOEXEC);
 #endif
+#ifdef _WIN32
+        if (cfd == INVALID_SOCKET) {
+            int err = WSAGetLastError();
+            if (err == WSAEINTR || err == WSAECONNRESET) continue;
+            fprintf(stderr, "accept failed (%d)\n", err); break;
+        }
+        DWORD idle = IDLE_S * 1000, stall = STALL_S * 1000;
+        setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
+        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&idle, sizeof idle);
+        setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, (const char *)&stall, sizeof stall);
+#else
         if (cfd < 0) {
             if (errno == EMFILE || errno == ENFILE) { struct timespec w = {0, 100000000}; nanosleep(&w, NULL); continue; }     /* out of files: wait */
             if (errno == EINTR || errno == ECONNABORTED) continue;
@@ -1141,6 +1210,7 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
         struct timeval idle = {IDLE_S, 0}, stall = {STALL_S, 0};
         setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &idle, sizeof idle);
         setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &stall, sizeof stall);
+#endif
 #ifdef SO_NOSIGPIPE
         setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
 #endif
@@ -1150,11 +1220,15 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
         pthread_mutex_unlock(&s.mu);
         if (full) {
             static const char busy[] = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: 22\r\nConnection: close\r\n\r\ntoo many connections\r\n";
-            send_all(cfd, busy, sizeof busy - 1); close(cfd); continue;
+            send_all(cfd, busy, sizeof busy - 1); net_close(cfd); continue;
         }
         start_conn(&s, cfd);
     }
-    close(fd);
+    net_close(fd);
+#ifndef _WIN32
     if (s.front) { pthread_mutex_lock(&s.hand); reap(&s, 1); pthread_mutex_unlock(&s.hand); }
+#else
+    WSACleanup();
+#endif
     return 0;
 }

@@ -1,0 +1,42 @@
+#!/bin/sh
+set -eu
+umask 077
+die() { echo "Datum installation stopped. $*" >&2; exit 1; }
+case "$(uname -sm)" in
+    "Darwin arm64") platform=macos-arm64; pin=@MAC@ ;;
+    "Linux x86_64") platform=linux-x64; pin=@LINUX@ ;;
+    *) die 'Use x86-64 Linux or arm64 macOS.' ;;
+esac
+version=gt1-rc1
+asset=datum-$version-$platform.tar.gz
+prefix=${DATUM_HOME:-"$HOME/.local/share/datum"}
+bin=${DATUM_BIN:-"$HOME/.local/bin"}
+dir=$prefix/$version
+[ "${1:-}" = --install-only ] || [ $# -eq 0 ] || die 'Expected --install-only or no arguments.'
+if [ -e "$bin/datum" ] && [ "$(readlink "$bin/datum" 2>/dev/null || :)" != "$dir/datum" ]; then
+    die "Keeping existing $bin/datum. Choose another DATUM_BIN."
+fi
+mkdir -p "$prefix" "$bin"
+work=$(mktemp -d "$prefix/.stage.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+file=${DATUM_ARCHIVE_DIR:-$(dirname "$0")}/$asset
+if [ ! -f "$file" ]; then
+    file=$work/$asset
+    curl -q -fLsS --proto '=https' --proto-redir '=https' --retry 2 -o "$file" \
+        "https://github.com/pennyleans/datum-qwen4-35b-a3b/releases/download/$version/$asset"
+fi
+if command -v sha256sum >/dev/null; then hash=$(sha256sum < "$file"); else hash=$(shasum -a 256 < "$file"); fi
+[ "${hash%% *}" = "$pin" ] || die "SHA-256 mismatch for $asset"
+if [ -e "$dir" ]; then
+    [ -f "$dir/.installed" ] && [ "$(cat "$dir/.installed")" = "$pin" ] || die "Keeping existing $dir."
+else
+    mkdir "$work/pkg"
+    tar xzf "$file" -C "$work/pkg"
+    "$work/pkg/datum" --version
+    "$work/pkg/libexec/m2" 2>&1 | grep -qi usage || die 'Check platform and OpenMP runtime requirements.'
+    printf '%s\n' "$pin" > "$work/pkg/.installed"
+    mv "$work/pkg" "$dir"
+fi
+if [ ! -L "$bin/datum" ]; then ln -s "$dir/datum" "$bin/datum"; fi
+echo "Installed $bin/datum. Run $bin/datum chat to start."
+if [ $# -eq 0 ]; then "$bin/datum" chat -hf i64systems/Qwen4-35B-A3B-GT1; fi

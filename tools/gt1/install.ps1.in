@@ -1,0 +1,45 @@
+param([switch]$InstallOnly)
+$ErrorActionPreference = 'Stop'
+function Get-DatumHash([string]$file) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead((Get-Item -LiteralPath $file).FullName)
+    try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+    finally { $stream.Dispose(); $sha.Dispose() }
+}
+if (![Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Use x64 Windows.' }
+$pin = '@WINDOWS@'
+$asset = 'datum-gt1-rc1-windows-x64.zip'
+$root = if ($env:DATUM_HOME) { $env:DATUM_HOME } else { Join-Path $env:LOCALAPPDATA 'Programs/Datum' }
+$dir = Join-Path $root 'gt1-rc1'
+$source = if ($env:DATUM_ARCHIVE_DIR) { $env:DATUM_ARCHIVE_DIR } elseif ($PSScriptRoot) { $PSScriptRoot } else { $PWD }
+$archive = Join-Path $source $asset
+$work = Join-Path $root ([Guid]::NewGuid().ToString())
+$null = New-Item -Path $work -ItemType Directory -Force
+try {
+    if (!(Test-Path -LiteralPath $archive)) {
+        $archive = Join-Path $work $asset
+        & "$env:SystemRoot\System32\curl.exe" -q -fLsS --proto '=https' --proto-redir '=https' --retry 2 -o $archive "https://github.com/pennyleans/datum-qwen4-35b-a3b/releases/download/gt1-rc1/$asset"
+        if ($LASTEXITCODE) { throw 'Download failed' }
+    }
+    if ((Get-DatumHash $archive) -ne $pin) { throw "SHA-256 mismatch for $asset" }
+    if (Test-Path -LiteralPath $dir) {
+        if (!(Test-Path -LiteralPath "$dir/.installed") -or (Get-Content -LiteralPath "$dir/.installed" -TotalCount 1) -ne $pin) { throw "Keeping existing $dir." }
+    } else {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory((Get-Item -LiteralPath $archive).FullName, "$work/pkg")
+        & "$work/pkg/datum.cmd" --version
+        if ($LASTEXITCODE) { throw 'Failed to launch Datum' }
+        Set-Content -LiteralPath "$work/pkg/.installed" -Value $pin -Encoding Ascii
+        Move-Item -LiteralPath "$work/pkg" -Destination $dir
+    }
+} finally {
+    $resolved = (Resolve-Path -LiteralPath $work).Path
+    $base = (Resolve-Path -LiteralPath $root).Path
+    if ((Split-Path -Path $resolved -Parent) -eq $base) { Remove-Item -LiteralPath $resolved -Force -Recurse }
+}
+$env:Path = "$dir;$env:Path"
+Write-Output "Installed $dir\datum.cmd. Run datum chat in this shell to start."
+if (!$InstallOnly) {
+    & "$dir/datum.cmd" chat -hf i64systems/Qwen4-35B-A3B-GT1
+    if ($LASTEXITCODE) { throw "Datum exited with code $LASTEXITCODE" }
+}

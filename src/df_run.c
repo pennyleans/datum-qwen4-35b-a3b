@@ -375,7 +375,11 @@ static int state_digest(const void *p, size_t n, uint8_t out[32]) {
     size_t nc = (n + STORE_MIB - 1) / STORE_MIB;
     uint8_t *leaves = (uint8_t *)malloc(32 * (nc ? nc : 1));
     if (!leaves) return 1;
+#ifdef _WIN32
+    long cpus = 1;
+#else
     long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
     int nt = cpus < 1 ? 1 : cpus > 16 ? 16 : (int)cpus;
     if ((size_t)nt > nc) nt = nc ? (int)nc : 1;
     pthread_t th[16]; hjob j[16]; int up[16] = {0};
@@ -579,6 +583,11 @@ static void disk_put(df_run *r, int k, const void *host) {
 int df_run_store(df_run *r, const char *dir, size_t bytes, const char **paths, int n_paths) {
     disk_forget(r);
     if (!dir || !bytes) return 0;
+#ifdef _WIN32
+    /* A directory mode alone cannot enforce a private Windows store. */
+    (void)paths; (void)n_paths;
+    return 1;
+#else
     mkdir(dir, 0700);
     struct stat ds;                             /* this user's, and no one else may write it */
     if (stat(dir, &ds) || !S_ISDIR(ds.st_mode) || ds.st_uid != geteuid() || (ds.st_mode & 022)) return 1;
@@ -624,6 +633,7 @@ int df_run_store(df_run *r, const char *dir, size_t bytes, const char **paths, i
     closedir(d);
     disk_room(r, 0);
     return 0;
+#endif
 }
 void df_run_store_stats(const df_run *r, int *n, size_t *bytes) { *n = r->n_dk; *bytes = r->dk_bytes; }
 void df_run_park(df_run *r) {

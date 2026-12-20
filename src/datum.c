@@ -178,7 +178,9 @@ int main(int argc, char **argv) {
     datum_cfg cfg;
     memset(&cfg, 0, sizeof cfg);
     df_sampler s0 = DF_SAMPLER_INIT;
+#ifndef _WIN32
     cfg.keep_alive = 300;       /* serve: the model leaves memory after 5 idle minutes, as Ollama's does */
+#endif
     cfg.worker = -1; cfg.argv = argv;
     cfg.s = s0; cfg.ctx = 16384; cfg.keep = 8; cfg.effort = "high"; cfg.think = 1;
     cfg.think_max = 3000;       /* reasoning ids before </think> is forced (chat, serve); 0: no limit */
@@ -239,6 +241,12 @@ int main(int argc, char **argv) {
         if (!(L > 9 && !strcmp(cfg.paths[k] + L - 9, ".mod.gguf"))) cfg.model = cfg.paths[k];
     }
     if (!cfg.model) { fputs(usage, stderr); return 2; }
+#ifdef _WIN32
+    if (cfg.store || cfg.worker >= 0 || cfg.keep_alive > 0) {
+        fprintf(stderr, "refused: native Windows runs a resident server without --store or idle unload. Use WSL for these options.\n");
+        return 2;
+    }
+#endif
     if (!cfg.name) {
         static char nm[256];
         snprintf(nm, sizeof nm, "%s", base(cfg.model));

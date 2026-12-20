@@ -5,6 +5,7 @@ Starts the server, runs the checks, stops it. Prints PASS or FAIL per check; exi
 Any model works: the checks compare answers with each other (temperature 0 and seeded answers repeat
 byte for byte, whatever was asked before, streamed or not), and JSON answers must parse and follow the
 schema, so a random synthetic model is enough."""
+import tempfile
 import http.client, json, os, socket, subprocess, sys, threading, time
 
 args = [a for a in sys.argv[1:]]
@@ -44,11 +45,16 @@ def sse(path, body):
     c.close()
     return r.status, r.getheader("Content-Type"), events
 
-proc = subprocess.Popen([datum, "serve", "--port", str(port), "--ctx", str(ctx), target] + models, stderr=subprocess.PIPE, text=True)
+# A small undrained stderr pipe can stall the server on Windows.
+server_log = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
+proc = subprocess.Popen([datum, "serve", "--port", str(port), "--ctx", str(ctx), target] + models, stderr=server_log, text=True)
 for _ in range(600):
     try: socket.create_connection(("127.0.0.1", port), 0.2).close(); break
     except OSError:
-        if proc.poll() is not None: print("FAIL the server did not start:", proc.stderr.read()); sys.exit(1)
+        if proc.poll() is not None:
+            server_log.seek(0)
+            print("FAIL the server did not start:", server_log.read())
+            sys.exit(1)
         time.sleep(0.5)
 
 try:
@@ -223,35 +229,39 @@ try:
     except subprocess.TimeoutExpired: proc.kill(); proc.wait()
 
     # --keep-alive: the model leaves memory when idle, and the next request loads it again with the same answer
-    import tempfile
-    lf = tempfile.TemporaryFile("w+")
-    kp = subprocess.Popen([datum, "serve", "--port", str(port + 1), "--ctx", "4096", "--keep-alive", "2", target] + models, stderr=lf, text=True)
-    try:
-        port0, port = port, port + 1
-        for _ in range(600):
-            try: socket.create_connection(("127.0.0.1", port), 0.2).close(); break
-            except OSError: time.sleep(0.5)
-        st, ps0 = call("GET", "/api/ps")
-        st, k1 = call("POST", "/v1/chat/completions", A)
-        st, ps1 = call("GET", "/api/ps")
-        gone_at = None
-        for _ in range(40):
-            time.sleep(0.5)
-            if call("GET", "/api/ps")[1]["models"] == []: gone_at = True; break
-        st2, k2 = call("POST", "/v1/chat/completions", A)
-        st, ps2 = call("GET", "/api/ps")
-        lf.seek(0); log = lf.read()
-        note(ps0["models"] == [] and len(ps1["models"]) == 1 and ps1["models"][0]["expires_at"] != "2999-01-01T00:00:00Z" and gone_at and st2 == 200
-             and sha(k1) == sha(k2) == sha(a1) and len(ps2["models"]) == 1 and log.count("left memory") == 1 and log.count("loading the model") == 2,
-             "--keep-alive: nothing in memory before the first request; the worker leaves when idle, /api/ps says so, and the next request loads it again with the same answer")
-    finally:
-        port = port0
-        kp.terminate()
-        try: kp.wait(10)
-        except subprocess.TimeoutExpired: kp.kill()
+    if os.name == "nt":
+        print("SKIP idle reload (resident Windows server)")
+    else:
+        import tempfile
+        lf = tempfile.TemporaryFile("w+")
+        kp = subprocess.Popen([datum, "serve", "--port", str(port + 1), "--ctx", "4096", "--keep-alive", "2", target] + models, stderr=lf, text=True)
+        try:
+            port0, port = port, port + 1
+            for _ in range(600):
+                try: socket.create_connection(("127.0.0.1", port), 0.2).close(); break
+                except OSError: time.sleep(0.5)
+            st, ps0 = call("GET", "/api/ps")
+            st, k1 = call("POST", "/v1/chat/completions", A)
+            st, ps1 = call("GET", "/api/ps")
+            gone_at = None
+            for _ in range(40):
+                time.sleep(0.5)
+                if call("GET", "/api/ps")[1]["models"] == []: gone_at = True; break
+            st2, k2 = call("POST", "/v1/chat/completions", A)
+            st, ps2 = call("GET", "/api/ps")
+            lf.seek(0); log = lf.read()
+            note(ps0["models"] == [] and len(ps1["models"]) == 1 and ps1["models"][0]["expires_at"] != "2999-01-01T00:00:00Z" and gone_at and st2 == 200
+                 and sha(k1) == sha(k2) == sha(a1) and len(ps2["models"]) == 1 and log.count("left memory") == 1 and log.count("loading the model") == 2,
+                 "--keep-alive: nothing in memory before the first request; the worker leaves when idle, /api/ps says so, and the next request loads it again with the same answer")
+        finally:
+            port = port0
+            kp.terminate()
+            try: kp.wait(10)
+            except subprocess.TimeoutExpired: kp.kill()
 finally:
     proc.terminate()
     try: proc.wait(10)
     except subprocess.TimeoutExpired: proc.kill()
+    server_log.close()
 print("FAIL" if fails else "PASS", f"datum serve: {fails} checks failed" if fails else "datum serve: every check passed")
 sys.exit(1 if fails else 0)
