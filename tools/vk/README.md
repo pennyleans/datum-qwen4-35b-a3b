@@ -14,6 +14,10 @@ checks NoContraction on separate operations and sets the float controls.
 We validate the resulting SPIR-V before running it. For finite inputs,
 the guarded shader recomputes operations at the subnormal boundary in
 integers on the device. It does not request DenormPreserve.
+If an input is infinite or NaN, the repair handles it before unpacking
+finite significands. The exceptional test checks all 1,728 combinations
+of twelve edge values. It compares NaN class, since the graph refuses
+NaN results, and checks every other output bit for bit.
 
 The test compares words against scalar C, including signed zeros, tie
 cases, cancellation, the 32-stripe dot and the packed GT1 and GT2 products
