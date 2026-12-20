@@ -212,6 +212,7 @@ struct df_card {
     /* The recurrent state of every layer (GDN st and cs, the n-gram history ph) in one region, so a
        snapshot of it is one block and goes back in one copy. */
     cu_ptr rec, rec_n;          /* the region; its bytes */
+    uint8_t *ck_host;          /* a tight memory budget keeps completed checkpoints in host RAM */
     cu_ptr ck; size_t ck_stride; int *ck_pos, n_ck;    /* checkpoints (df_card_keep): the region and each one's position (-1: none) */
     size_t pc_row[4];           /* bytes of a row of kc, vc, ir and ip (clayer pc) */
     /* MTP (GRAPH.md "MTP block"; m->mtp): the block is layer n_layer of L */
@@ -649,7 +650,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     c->logits = (float *)host_alloc(sizeof(float) * (size_t)m->n_vocab);
 
     df_dev *g = &c->g;
-    /* Each launch sees one slot. The layer schedule completes the n-gram block, then
+    /* Within each slot, the layer schedule completes the n-gram block, then
        either linear or sparse attention, then the FFN. Only the largest of these
        temporary layouts needs space. Keep all inputs, mixer state and codes separate. */
 #define SLOT_COMMON(X) \
@@ -671,7 +672,20 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
                  + (size_t)U * F + Fs + (draft ? 2 * (size_t)hcd : 0);
     size_t qa_floats = (elems * 5 + 15) / 16 + 64 * (8 + (size_t)U + (draft ? (size_t)hc : 0));
     n_qreg = 0; qa_used = 0; qa_cap = 4 * qa_floats;
-    c->n_slot = opt_slots; c->job_cap = (m->n_layer + draft) * 48 + 8 + (draft ? hc + 2 : 0);
+    c->n_slot = opt_slots;
+#ifdef DF_INFERENCE
+    /* Only the default chat and generation batch is elastic. Keep diagnostic
+       batch requests exact. A full cache competes with the prompt workspace. */
+    if (m->gt && c->last_only) {
+        size_t available, total;
+        dev_mem(&available, &total);
+        if (total && (available >> 20) < 17 * 1024) {
+            int limit = n_ctx <= 8192 ? 512 : 128;
+            if (c->n_slot > limit) c->n_slot = limit;
+        }
+    }
+#endif
+    c->job_cap = (m->n_layer + draft) * 48 + 8 + (draft ? hc + 2 : 0);
     c->host_all = (float *)host_alloc(sizeof(float) * ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot);
     c->stage = floats(c, ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot);
     c->head = HEAD_G + sizeof(df_job) * (size_t)c->job_cap;
@@ -940,6 +954,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 void df_card_free(df_card *c) {     /* card memory goes with the process */
     if (!c) return;
     DIAG(free(c->trace_buf));
+    free(c->ck_host); free(c->ck_pos);
     free(c->tok); free(c->img); free(c);
     n_seen = n_q8 = n_qreg = 0;
 }
@@ -1816,11 +1831,29 @@ int df_card_keep(df_card *c, int n) {
     c->ck_stride = ((size_t)c->rec_n + (c->mh ? 4 * (size_t)c->g.hc * (size_t)c->g.E : 0) + 255) & ~(size_t)255;
     c->ck_pos = (int *)xalloc((size_t)n, sizeof(int));
     for (int i = 0; i < n; i++) c->ck_pos[i] = -1;
-    c->ck = room(c, (size_t)n * c->ck_stride);
+    /* Save the state between turns. Leave room for graphs and the driver's
+       working set. No weight, attention cache or live state moves off device. */
+    size_t available, total, bytes = (size_t)n * c->ck_stride;
+    dev_mem(&available, &total);
+    if (total && c->m->gt && c->last_only && (bytes > available || available - bytes < ((size_t)256 << 20)))
+        c->ck_host = (uint8_t *)xalloc((size_t)n, c->ck_stride);
+    else c->ck = room(c, bytes);
     c->n_ck = n;
     return 0;
 }
 static void ck_copy(df_card *c, int slot, int out) {
+    if (c->ck_host) {
+        uint8_t *p = c->ck_host + (size_t)slot * c->ck_stride;
+        size_t h = c->mh ? 4 * (size_t)c->g.hc * (size_t)c->g.E : 0;
+        if (out) {
+            if (c->rec_n) dtoh(p, c->rec, (size_t)c->rec_n);
+            if (h) dtoh(p + c->rec_n, c->mh, h);
+        } else {
+            if (c->rec_n) htod(c->rec, p, (size_t)c->rec_n);
+            if (h) htod(c->mh, p + c->rec_n, h);
+        }
+        return;
+    }
     cu_ptr q = c->ck + (cu_ptr)slot * c->ck_stride;
     if (c->rec_n) { if (out) copy(c, q, c->rec, (size_t)c->rec_n / 4); else copy(c, c->rec, q, (size_t)c->rec_n / 4); }
     if (c->mh) { if (out) copy(c, q + c->rec_n, c->mh, (size_t)c->g.hc * (size_t)c->g.E); else copy(c, c->mh, q + c->rec_n, (size_t)c->g.hc * (size_t)c->g.E); }
@@ -1866,7 +1899,8 @@ static void stash_caches(df_card *c, uint8_t *h, int from, int pos, int out) {
 int df_card_stash_out(df_card *c, int slot, void *host) {
     if (slot < 0 || slot >= c->n_ck || c->ck_pos[slot] < 0) return 1;
     wait_all();
-    dtoh(host, c->ck + (cu_ptr)slot * c->ck_stride, c->ck_stride);
+    if (c->ck_host) memcpy(host, c->ck_host + (size_t)slot * c->ck_stride, c->ck_stride);
+    else dtoh(host, c->ck + (cu_ptr)slot * c->ck_stride, c->ck_stride);
     stash_caches(c, (uint8_t *)host + c->ck_stride, 0, c->ck_pos[slot], 1);
     return 0;
 }

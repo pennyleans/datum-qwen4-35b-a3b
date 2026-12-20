@@ -119,7 +119,7 @@ void df_card_draft(df_card *c, df_draft_fn fn, void *user);    /* a test: fn may
    later position reads before writing it). */
 void df_card_reset(df_card *c);
 /* Checkpoints, as df_ctx_keep, df_ctx_save and df_ctx_back (df_model.h): the recurrent region and the
-   trunk's last residual streams, copied on the card. */
+   trunk's last residual streams. CUDA can keep completed checkpoints in host memory. */
 int df_card_keep(df_card *c, int n);
 int df_card_save(df_card *c, int slot);
 int df_card_back(df_card *c, int slot);
