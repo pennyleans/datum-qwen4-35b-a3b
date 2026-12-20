@@ -1,0 +1,61 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+ulimit -c 0
+cd /work
+export LD_LIBRARY_PATH=/work:${LD_LIBRARY_PATH:-}
+card=$1
+case "$card" in
+  5060|5070) ;;
+  *) exit 3 ;;
+esac
+sha256sum -c --quiet verify.sha
+nvidia-smi --query-gpu=name,driver_version,memory.total,memory.free --format=csv |tee device.csv
+test "$(wc -l <device.csv)" = 2
+grep -q "^NVIDIA GeForce RTX $card Ti, .* 16[0-9][0-9][0-9] MiB," device.csv
+ldd cp4 | tee linked.log
+! grep -q 'not found' linked.log || exit 5
+date -u
+bash fetch.sh base.dpf table.dpf
+test -f base.dpf.ok && test -f table.dpf.ok
+test -f base.dpf.ok && test -f table.dpf.ok || exit 1
+(
+ mkdir paired
+ cd paired
+ ln -s ../{execute,base,cp4,manifest,ptx,ptx8,reference.jsonl,table.dpf,base.dpf,w65536.ids} .
+ source ./execute 64
+ cat ../base.sha ../table.sha >results/weights.log
+ cp ../device.csv results/
+ nvidia-smi --query-gpu=uuid --format=csv,noheader|tr -d '[:space:]'|tr A-Z a-z|sha256sum|cut -d' ' -f1 >results/gpu.log
+ echo cp4 > results/choice.log
+ for i in 0 1 2 3;do
+   order="base tier"
+   if ((i%2));then order="tier base";fi
+   for arm in $order; do
+      bin=base
+      if [ "$arm" = tier ];then bin=cp4;fi
+      tag="$arm$i"
+      trial "$tag" "$bin" 65536 64 w65536.ids
+      cmp <(sed -E 's/,"prefill_s":[^,]+,"decode_s":[^,]+//' "results/$tag.jsonl") <(sed -E 's/,"prefill_s":[^,]+,"decode_s":[^,]+//' reference.jsonl)
+      echo "match $tag reference"
+   done
+   same "base$i" "tier$i"
+ done
+) 2>&1 |tee pairs.log
+echo "pairs completed"
+(
+ mkdir capacity
+ cd capacity
+ ln -s ../{execute,base,manifest,ptx,ptx8,table.dpf,base.dpf,w98304.ids,w131072.ids,edit0.ids,edit1.ids,edit2.ids} .
+ ln -s ../cp4 tier
+ source ./execute 64
+ echo cp4 >results/candidate.log
+ sha256sum tier >> results/candidate.log
+ cp ../device.csv results/
+ trial big96 tier 98304 256 w98304.ids
+ trial big128 tier 131072 256 w131072.ids
+ read_edit 0
+ read_edit 1
+ read_edit 2
+)
+echo "capacity completed"
