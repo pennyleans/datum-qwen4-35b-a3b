@@ -1,0 +1,12 @@
+{
+  "samples": 480,
+  "differences": 0,
+  "earliest_position": null,
+  "lowest_layer": null,
+  "prompt": "9a61e9c48019f38ce3e5fe11eb92e407edf15bfdc210edfd969100019f21309e",
+  "start": 13,
+  "stop": 73,
+  "layers": 8,
+  "compared_outputs": 3,
+  "outputs_match": true
+}

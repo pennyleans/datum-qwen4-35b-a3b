@@ -611,3 +611,31 @@ The [first development launcher](receipts/live/development-initial.manifest) tri
 The [5070 Ti replay](receipts/live/5070-development/report.json) matched the [3090 reference](receipts/activation/scores.json) on all 88 prompt-end score digests and 1,525 generated choices, including the repeated request that checks state reset. Both scored 45/87. That includes all 15 long edits, three problems repeated at five lengths. They passed the same 30 short prompts and failed the same 42. The requested JSON format matters here. The expected sequence appeared in all 12 answers and none satisfied the strict array check. No grades were revised.
 
 Both runs scored 0.9640490562 nats per token over 49,128 G0 predictions. All 24 documents matched individually on loss sums, hit counts and final prompt scores. These are development documents. The 255 confirmation tasks and 19 held-out passages remain sealed. This sample cannot establish exactness on other backends or explain the Arizona failures.
+
+### Can we see inside a mismatching batch?
+
+The [row probe](trace_rows.sh) copies the source to a diagnostic directory and inserts a readback after every trunk layer, only during prefill and only within a chosen window. The start is inclusive and the end is exclusive. It builds probes for the ordinary and tiered layouts. Use exactly one prompt per process and always keep an uninstrumented control. The extra synchronization can change scheduling. An agreement under observation cannot clear an intermittent failure.
+
+On the RTX 3090 Ti the [tiny model](receipts/live/spots/report.json) matched across batches 32 and 64 on all 480 residuals (positions 13 through 72, eight layers). Both uninstrumented controls returned the same final scores and 16 token choices. The tiered binary compiled but needs the 40-layer model. Neither small test replays the Arizona failure.
+
+```sh
+t=tools/successor
+f="$work/spots"
+bash "$t/trace_rows.sh" "$f" "$dest/s8" 13 73
+export OMP_NUM_THREADS=2 OMP_WAIT_POLICY=PASSIVE
+for n in 32 64; do
+  for k in "$live/base" "$f/rows-base"; do
+    tag=$(basename "$k")$n
+    "$k" "$live/ptx8/df_fwd.ptx" 8 128 "$n" 248046 248044 0 \
+      fixtures/tiny_gt.gguf fixtures/tiny.gguf <"$t/receipts/live/spots/short.ids" \
+      >"$f/$tag.jsonl" 2>"$f/$tag.log"
+  done
+done
+for n in 32 64; do
+  python3 "$t/spot.py" "$t/receipts/live/spots/short.ids" 13 73 8 \
+    "$f/rows-base32.log" "$f/rows-base64.log" --control "$f/base$n.jsonl" \
+    | cmp - "$t/receipts/live/spots/report.json"
+done
+```
+
+For the next independent reproduction, use the original 128K input and 256-wide batches. Start with positions [29696, 29952) and 40 layers on consecutive executions of the same binary. If the first layer already differs, move earlier. The tool lists the earliest changed position and its layer, plus the lowest layer with any difference. These observations alone do not identify the cause. A follow-up control on the original 64K workload can use rows-base on 16 GB. Keep the 128K resident control on a larger card.
