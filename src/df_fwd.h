@@ -85,6 +85,7 @@ typedef struct {
     dptr q_norm, k_norm, idx_q_norm, idx_k_norm, kc, vc, ir, ip;
     dptr ssm_conv, ssm_norm, cs, st;
     dptr ple_norm_key, ple_norm_query, ple_norm_conv, ple_conv, ph;
+    dptr ks, vs;                /* DF_KV 8 and 3: the scales of the K and V codes, one per run of 32 (0 otherwise) */
 } df_dlayer;
 
 #endif

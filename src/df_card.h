@@ -142,6 +142,8 @@ void df_card_ffn_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *us
 #endif
 
 #ifndef DF_INFERENCE
+int df_card_kv(int fmt);    /* an experiment, not the law: the attention cache as binary16 (16), byte codes a scale a run of 32 (8),
+                              or ternary codes (3), 0 binary32; before df_card_new. A card refuses kernels built with another DF_KV. */
 int df_card_regs(int n);    /* a measurement: the most registers a thread of the tensor-core module may take (0: the driver's choice) */
 /* Whether the tensor-core kernels are loaded; then sha is the SHA-256 of their PTX. */
 int df_card_tensor_on(const df_card *c, uint8_t sha[32]);

@@ -610,6 +610,7 @@ static unsigned BXW = 256;
 static unsigned BXD = 256;
 enum { BXP = 256 };
 static int opt_f32_down;
+static int opt_kv;      /* the attention cache's cell format (df_card_kv): "#define DF_KV n" goes in front of the source */
 static int opt_par;
 static int opt_place = 0; /* Default 0 on Metal: 100% zero-copy mmap of IQ4_XS blocks! */
 #ifndef DF_INFERENCE
@@ -962,6 +963,11 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         size_t sn = 0;
         char *src = read_metal_source(ptx_path, &sn);
         (void)sn; (void)ptx_sha;
+        if (opt_kv) {
+            char *kv = (char *)xalloc(sn + 32, 1);
+            snprintf(kv, sn + 32, "#define DF_KV %d\n%s", opt_kv, src);
+            free(src); src = kv; sn = strlen(src);
+        }
         DIAG(if (ptx_sha) df_sha256(src, sn, ptx_sha));
         open_driver(name, cap);
         fwd_mod = load_metal_library(src);
@@ -987,7 +993,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         df_dev *g = &c->g;
 #define SLOT_BUFS(X) \
     X(res, (size_t)hcd + (size_t)E + 128 + DF_ST_N) X(xn, hcd) X(lo, lr) X(inj, hc) X(cur, E) X(a, na) X(b, vd > E ? vd : E) X(c, cd) \
-    X(g, (size_t)U * F + Fs) X(pick, U) X(pw, U) X(sg, 1) X(qf, (size_t)2 * hd * nh) X(kv, (size_t)hd * nkv) X(qh, (size_t)hd * nh) \
+    X(g, (size_t)U * F + Fs) X(pick, U) X(pw, U) X(sg, 1) X(qf, (size_t)2 * hd * nh) X(kv, (size_t)hd * nkv * (opt_kv ? 2 : 1)) X(qh, (size_t)hd * nh) \
     X(qi, (size_t)ih * id) X(att, (size_t)hd * nh) X(cells, max_sel) X(lg, (size_t)nh * max_sel) X(aw, 0) \
     X(sd, (size_t)ih * n_pool) X(score, n_pool) X(beta, m->ssm_v_heads) X(eg, m->ssm_v_heads) X(gated, hcd) X(nrm, hcd) \
     X(logits, c->last_only ? 0 : m->n_vocab) X(injw, hc) X(sel, n_pool) X(qa, qa_floats) X(dn, dn_alias ? 0 : opt_slots > 1 ? (size_t)(U + 1) * E : 1)
@@ -1134,14 +1140,20 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             if (!m->recr[il]) {
                 d.q_norm = fvec(c, y->q_norm, (size_t)hd); d.k_norm = fvec(c, y->k_norm, (size_t)hd);
                 d.idx_q_norm = fvec(c, y->idx_q_norm, (size_t)id); d.idx_k_norm = fvec(c, y->idx_k_norm, (size_t)id);
-                d.kc = floats(c, (size_t)n_ctx * (size_t)(nkv * hd)); d.vc = floats(c, (size_t)n_ctx * (size_t)(nkv * hd));
+                const size_t ncv = (size_t)n_ctx * (size_t)(nkv * hd);    /* values of the K cache, and of the V cache */
+                if (!opt_kv) { d.kc = floats(c, ncv); d.vc = floats(c, ncv); }
+                else {      /* --kv: binary16, or a byte a value and a binary32 scale a run of 32 */
+                    d.kc = room(c, (opt_kv == 16 ? 2 : 1) * ncv); d.vc = room(c, (opt_kv == 16 ? 2 : 1) * ncv);
+                    if (opt_kv != 16) { d.ks = floats(c, ncv / 32); d.vs = floats(c, ncv / 32); }
+                }
                 d.ir = floats(c, (size_t)n_ctx * (size_t)id); d.ip = floats(c, (size_t)n_pool * (size_t)id);
                 L->pc[0] = d.kc; L->pc[1] = d.vc; L->pc[2] = d.ir; L->pc[3] = d.ip;
                 c->pc_row[0] = c->pc_row[1] = 4 * (size_t)(nkv * hd); c->pc_row[2] = c->pc_row[3] = 4 * (size_t)id;
                 decode_next = 1; j = job(c, y->idx_k, 0, E, id, g->cur, d.ir, DF_POST_NONE); j->y_step = id;
                 job(c, y->wq, 0, E, 2 * hd * nh, g->cur, g->qf, DF_POST_NONE);
                 job(c, y->wk, 0, E, hd * nkv, g->cur, g->kv, DF_POST_NONE);
-                j = job(c, y->wv, 0, E, hd * nkv, g->cur, d.vc, DF_POST_NONE); j->y_step = nkv * hd;
+                if (opt_kv) job(c, y->wv, 0, E, hd * nkv, g->cur, g->kv + 4 * (cu_ptr)(hd * nkv), DF_POST_NONE);    /* k_qsa_norm stores it */
+                else { j = job(c, y->wv, 0, E, hd * nkv, g->cur, d.vc, DF_POST_NONE); j->y_step = nkv * hd; }
                 decode_next = 1; job(c, y->idx_q, 0, E, ih * id, g->cur, g->qi, DF_POST_NONE);
                 L->attn_in = stages(c, "attn_in");
                 job(c, y->wo, 0, hd * nh, E, g->att, c->pr, DF_POST_NONE);     /* y: a pass's tiled product (k_out_res writes none) */
@@ -1341,6 +1353,7 @@ void df_card_trace(df_card *c, df_layer_fn fn, void *user) {
 }
 void df_card_profile(df_card *c, int on) { c->profile = on; }
 int df_card_regs(int n) { opt_regs = n; return n < 0 || n > 255; }
+int df_card_kv(int fmt) { opt_kv = fmt; return fmt != 0 && fmt != 16 && fmt != 8 && fmt != 3; }
 int df_card_tensor_on(const df_card *c, uint8_t sha[32]) { (void)c; (void)sha; return 0; }
 void df_card_kernel_times(df_card *c, int on) { c->kprof = on; }
 int df_card_dry(df_card *c, const char *probe_ptx) {
@@ -2206,6 +2219,7 @@ static void stash_caches(df_card *c, uint8_t *h, int from, int pos, int out) {
     }
 }
 int df_card_stash_out(df_card *c, int slot, void *host) {
+    if (opt_kv) return 1;   /* the stash moves binary32 cells */
     if (slot < 0 || slot >= c->n_ck || c->ck_pos[slot] < 0) return 1;
     wait_all();
     dtoh(host, c->ck + (cu_ptr)slot * c->ck_stride, c->ck_stride);
@@ -2216,6 +2230,7 @@ void df_card_bind(df_card *c) { (void)c; }
 int df_card_stash_in(df_card *c, const void *host, const int32_t *ids, int from, int pos) {
     pre_drop();
     const uint8_t *h = (const uint8_t *)host;
+    if (opt_kv) return 1;
     if (pos < 1 || pos > c->n_ctx || from < 0 || from > pos || !c->ck_pos) return 1;
     wait_all();
     memcpy(c->tok + from, ids + from, sizeof(int32_t) * (size_t)(pos - from));    /* the n-gram rows read them */

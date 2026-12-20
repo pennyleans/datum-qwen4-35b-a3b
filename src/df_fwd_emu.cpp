@@ -167,6 +167,16 @@ template <class... A> static void **snap(void (*f)(A...), void **p) { return sna
 #define NORM(X) X(k_gdn_norm)
 #define ROUTE(X) X(k_route)
 #endif
+/* The cache format's entry of a kv module (DF_KV, the experiment --kv). */
+#if DF_KV == 16
+#define KVE(X) X(k_kv16)
+#elif DF_KV == 8
+#define KVE(X) X(k_kv8)
+#elif DF_KV == 3
+#define KVE(X) X(k_kv3)
+#else
+#define KVE(X)
+#endif
 #define TWINNED(X) X(k_mv) X(k_mv_q8) X(k_mv_qk) X(k_mv_q6) X(k_mv_iq4) X(k_mv_deep) X(k_mv_q8_deep) X(k_rms) X(k_out_res) X(k_out_res_q8) X(k_up_mix) X(k_up_mix_q6) X(k_ffn_out_qk8) X(k_finite) X(k_gdn_conv) X(k_gdn_ab) NORM(X) \
     X(k_softmax) ROUTE(X) X(k_ffn_out) X(k_qsa_norm) X(k_qsa_pool) X(k_qsa_dot) X(k_qsa_score) X(k_qsa_rank) X(k_qsa_top) X(k_qsa_cells) \
     X(k_qsa_logit) QSA_VALUE(X) X(k_ple_gate) X(k_ple_conv) X(k_act32) X(k_fwht64) X(k_act64r) X(k_mv_gt) X(k_ffn_out_gt8)
@@ -186,12 +196,12 @@ template <class... A> static void **snap(void (*f)(A...), void **p) { return sna
 /* The short-pass kernels (name_t, name_t4). */
 #define SHORT(X) X(k_mv) X(k_mv_q8) X(k_mv_qk) X(k_mv_q6) X(k_mv_iq4) X(k_out_res) X(k_out_res_q8)
 #define TT(name) T(name##_t) T(name##_t4)
-TWINNED(T2) TENSOR(TM) SHORT(TT) T(k_gdn_ab_w) T(k_qsa_valc) T(k_softmax1) T(k_qsa_logit_s) T(k_gdn_hist_b) T(k_ple_hist_b) T(k_mvf_b) T(k_in_b) T(k_copy) T(k_mtp_pair_b) T(k_am_part) T(k_am_pick)
+TWINNED(T2) TENSOR(TM) SHORT(TT) T(k_gdn_ab_w) T(k_qsa_valc) T(k_softmax1) T(k_qsa_logit_s) T(k_gdn_hist_b) T(k_ple_hist_b) T(k_mvf_b) T(k_in_b) T(k_copy) T(k_mtp_pair_b) T(k_am_part) T(k_am_pick) KVE(T)
 #define E(name) {#name, t_##name, s_##name},
 #define E2(name) E(name) E(name##_b)
 #define EM(name) E(name##_m)
 #define ET(name) E(name##_t) E(name##_t4)
-static const struct { const char *name; void (*fn)(void **); void **(*snap)(void **); } table[] = {TWINNED(E2) TENSOR(EM) SHORT(ET) E(k_gdn_ab_w) E(k_qsa_valc) E(k_softmax1) E(k_qsa_logit_s) E(k_gdn_hist_b) E(k_ple_hist_b) E(k_mvf_b) E(k_in_b) E(k_copy) E(k_mtp_pair_b) E(k_am_part) E(k_am_pick)};
+static const struct { const char *name; void (*fn)(void **); void **(*snap)(void **); } table[] = {TWINNED(E2) TENSOR(EM) SHORT(ET) E(k_gdn_ab_w) E(k_qsa_valc) E(k_softmax1) E(k_qsa_logit_s) E(k_gdn_hist_b) E(k_ple_hist_b) E(k_mvf_b) E(k_in_b) E(k_copy) E(k_mtp_pair_b) E(k_am_part) E(k_am_pick) KVE(E)};
 
 extern "C" void *df_fwd_emu_lookup(const char *name) {
     for (unsigned i = 0; i < sizeof table / sizeof table[0]; i++)

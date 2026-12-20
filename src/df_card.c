@@ -37,6 +37,7 @@ static int opt_last;
 static int opt_slots = 1;   /* positions a prefill pass can hold */
 static int opt_tensor = 1;  /* a prefill pass runs its coded products on the integer tensor cores (_m kernels) where the card has them */
 static int opt_mma_min = DF_CARD_MMA_MIN; /* ... when it holds at least this many positions (fewer: each position's step bodies, the _b twins) */
+static int opt_kv;          /* the attention cache's cell format (df_card_kv; the module must be built with the same DF_KV) */
 static int opt_short = DF_CARD_SHORT;     /* a pass of at most this many positions reads each row with no pick once for all of them (the _t kernels; 0: never) */
 static int opt_short_kinds = DF_CARD_SHORT_KINDS;     /* which of the _t forms (bits in KT order) such a pass takes */
 static int opt_attn = 3;    /* a step's attention: 1 the softmax a block a head (else a warp), 2 the value sums a block per (two heads, 32 elements)
@@ -45,6 +46,7 @@ static int opt_attn = 3;    /* a step's attention: 1 the softmax a block a head 
 void *df_fwd_emu_lookup(const char *name);
 void df_fwd_emu_launch(void *fn, unsigned threads, unsigned bx, void **params);
 static void *kfn(const char *n) { void *f = df_fwd_emu_lookup(n); if (!f) refuse(n, 0); return f; }
+static void *kfind(const char *n) { return df_fwd_emu_lookup(n); }
 static void *kfn_m(const char *n) { return opt_tensor ? kfn(n) : NULL; }
 static void go(void *fn, size_t threads, unsigned bx, void **p) { df_fwd_emu_launch(fn, (unsigned)((threads + bx - 1) / bx * bx), bx, p); }
 static void wait_all(void) {}
@@ -91,6 +93,7 @@ static inline int dev_sm_count(void) { return 0; }
 #else
 static void *fwd_mod, *fwd80_mod;     /* fwd80_mod: the tensor-core kernels (ptx/df_fwd80.ptx), on a card from sm_80 on */
 static void *kfn(const char *n) { return function_in(fwd_mod, n); }
+static void *kfind(const char *n) { void *f; return cu.module_function(&f, fwd_mod, n) ? NULL : f; }
 static void *kfn_m(const char *n) { return fwd80_mod ? function_in(fwd80_mod, n) : NULL; }
 static void go(void *fn, size_t threads, unsigned bx, void **p) { launch_q(fn, (unsigned)((threads + bx - 1) / bx), bx, p); }
 static void wait_all(void) { cu_wait(); }
@@ -624,6 +627,10 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     open_driver(ptx, n, name, cap);
     c->mma = opt_tensor;
 #endif
+    {   /* the cache format of the module (its k_kv<N> entry) and of the host agree */
+        int mk = kfind("k_kv16") ? 16 : kfind("k_kv8") ? 8 : kfind("k_kv3") ? 3 : 0;
+        if (mk != opt_kv) refuse("the kernels' cache format (DF_KV) differs from --kv", 0);
+    }
     /* the kernels fix two shapes: RoPE pairs (s, s + 32), and vectors of at least 64 under it */
     if (m->n_rot != 64 || m->head_dim < 64 || m->head_dim % 32 || m->head_dim > 256 || m->n_head > 8 * m->n_head_kv || m->idx_dim < 64 || m->n_used > 32 || m->n_expert > 256 || m->ssm_state > 32 * DF_GQ || m->ssm_conv_k > 4 || m->kpool > 32 ||
         m->n_head_kv < 1 || m->n_head % m->n_head_kv || m->n_head / m->n_head_kv > DF_QR) refuse("model shape outside the card kernels", 0);
@@ -650,7 +657,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     /* the buffers of a slot: sizes in binary32 (or int), each rounded up to 256 bytes */
 #define SLOT_BUFS(X) \
     X(res, (size_t)hcd + (size_t)E + 128 + DF_ST_N) X(xn, hcd) X(lo, lr) X(inj, hc) X(cur, E) X(a, na) X(b, vd > E ? vd : E) X(c, cd) \
-    X(g, (size_t)U * F + Fs) X(pick, U) X(pw, U) X(sg, 1) X(qf, (size_t)2 * hd * nh) X(kv, (size_t)hd * nkv) X(qh, (size_t)hd * nh) \
+    X(g, (size_t)U * F + Fs) X(pick, U) X(pw, U) X(sg, 1) X(qf, (size_t)2 * hd * nh) X(kv, (size_t)hd * nkv * (opt_kv ? 2 : 1)) X(qh, (size_t)hd * nh) \
     X(qi, (size_t)ih * id) X(att, (size_t)hd * nh) X(cells, max_sel) X(lg, (size_t)nh * max_sel) X(aw, (size_t)nh * max_sel) \
     X(sd, (size_t)ih * n_pool) X(score, n_pool) X(beta, m->ssm_v_heads) X(eg, m->ssm_v_heads) X(gated, hcd) X(nrm, hcd) \
     X(logits, c->last_only ? 0 : m->n_vocab) X(injw, hc) X(sel, n_pool) X(qa, qa_floats) X(dn, opt_slots > 1 ? (size_t)U * E : 1)
@@ -727,7 +734,12 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
         if (!m->recr[il]) {
             d.q_norm = fvec(c, y->q_norm, (size_t)hd); d.k_norm = fvec(c, y->k_norm, (size_t)hd);
             d.idx_q_norm = fvec(c, y->idx_q_norm, (size_t)id); d.idx_k_norm = fvec(c, y->idx_k_norm, (size_t)id);
-            d.kc = floats(c, (size_t)n_ctx * (size_t)(nkv * hd)); d.vc = floats(c, (size_t)n_ctx * (size_t)(nkv * hd));
+            const size_t ncv = (size_t)n_ctx * (size_t)(nkv * hd);    /* values of the K cache, and of the V cache */
+            if (!opt_kv) { d.kc = floats(c, ncv); d.vc = floats(c, ncv); }
+            else {      /* --kv: binary16, or a byte a value and a binary32 scale a run of 32 */
+                d.kc = room(c, (opt_kv == 16 ? 2 : 1) * ncv); d.vc = room(c, (opt_kv == 16 ? 2 : 1) * ncv);
+                if (opt_kv != 16) { d.ks = floats(c, ncv / 32); d.vs = floats(c, ncv / 32); }
+            }
             d.ir = floats(c, (size_t)n_ctx * (size_t)id); d.ip = floats(c, (size_t)n_pool * (size_t)id);
             L->pc[0] = d.kc; L->pc[1] = d.vc; L->pc[2] = d.ir; L->pc[3] = d.ip;
             c->pc_row[0] = c->pc_row[1] = 4 * (size_t)(nkv * hd); c->pc_row[2] = c->pc_row[3] = 4 * (size_t)id;
@@ -736,7 +748,8 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             decode_next = 1; j = job(c, y->idx_k, 0, E, id, g->cur, d.ir, DF_POST_NONE); j->y_step = id;
             job(c, y->wq, 0, E, 2 * hd * nh, g->cur, g->qf, DF_POST_NONE);
             job(c, y->wk, 0, E, hd * nkv, g->cur, g->kv, DF_POST_NONE);
-            j = job(c, y->wv, 0, E, hd * nkv, g->cur, d.vc, DF_POST_NONE); j->y_step = nkv * hd;
+            if (opt_kv) job(c, y->wv, 0, E, hd * nkv, g->cur, g->kv + 4 * (cu_ptr)(hd * nkv), DF_POST_NONE);    /* k_qsa_norm stores it */
+            else { j = job(c, y->wv, 0, E, hd * nkv, g->cur, d.vc, DF_POST_NONE); j->y_step = nkv * hd; }
             decode_next = 1; job(c, y->idx_q, 0, E, ih * id, g->cur, g->qi, DF_POST_NONE);
             L->attn_in = stages(c, "attn_in");
             job(c, y->wo, 0, hd * nh, E, g->att, g->cur, DF_POST_NONE);
@@ -926,6 +939,7 @@ int df_card_host_release(int on) { opt_host_release = on != 0; return on != 0 &&
 size_t df_card_host_released(void) { return host_released; }
 #ifndef DF_INFERENCE
 int df_card_regs(int n) { opt_regs = n; return n < 0 || n > 255; }
+int df_card_kv(int fmt) { opt_kv = fmt; return fmt != 0 && fmt != 16 && fmt != 8 && fmt != 3; }
 #endif
 int df_card_tensor(int on) {
     if (on != 0 && on != 1) return 1;
@@ -1818,6 +1832,7 @@ static void stash_caches(df_card *c, uint8_t *h, int from, int pos, int out) {
     }
 }
 int df_card_stash_out(df_card *c, int slot, void *host) {
+    if (opt_kv) return 1;   /* the stash moves binary32 cells */
     if (slot < 0 || slot >= c->n_ck || c->ck_pos[slot] < 0) return 1;
     wait_all();
     dtoh(host, c->ck + (cu_ptr)slot * c->ck_stride, c->ck_stride);
@@ -1827,6 +1842,7 @@ int df_card_stash_out(df_card *c, int slot, void *host) {
 void df_card_bind(df_card *c) { (void)c; cu_bind(); }
 int df_card_stash_in(df_card *c, const void *host, const int32_t *ids, int from, int pos) {
     const uint8_t *h = (const uint8_t *)host;
+    if (opt_kv) return 1;
     if (pos < 1 || pos > c->n_ctx || from < 0 || from > pos || !c->ck_pos) return 1;
     wait_all();
     memcpy(c->tok + from, ids + from, sizeof(int32_t) * (size_t)(pos - from));    /* the n-gram rows read them */
