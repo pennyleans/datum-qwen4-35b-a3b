@@ -1,6 +1,6 @@
 # Datum · Glimmer text prototype
 
-Run one question at a time using the [Muse Glimmer 1.5 30B INT4 checkpoint](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4/tree/a40eef960bfbb0afd41ced4ba1fc168f46d968bf). Private research build. Every question starts with empty history. The weights stay loaded until the process exits. No image encoder, tool use, server or speculative draft.
+Run one question at a time using the [Muse Glimmer 1.5 30B INT4 checkpoint](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4/tree/a40eef960bfbb0afd41ced4ba1fc168f46d968bf). Private research build. Every question starts with empty history. The weights stay loaded until the process exits. No image encoder, tool use or server. For opt-in speculative decoding on a 24 GB card, see [the DFlash-2 experiment](DRAFT.md).
 
 ## Try it
 

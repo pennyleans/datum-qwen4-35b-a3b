@@ -1,0 +1,30 @@
+{
+  "repo": "meta-models/Muse-Glimmer-1.5-30B-INT4-assistant",
+  "rev": "1966a87abdb368b106ae19d1382667ecf6d0b928",
+  "files": {
+    "LICENSE": {
+      "bytes": 11358,
+      "digest": "d645695673349e3947e8e5ae42332d0ac3164cd7"
+    },
+    "README.md": {
+      "bytes": 17585,
+      "digest": "22fb4a5af934bb8d33b212e29cd364edaa089de9"
+    },
+    "USAGE_POLICY.md": {
+      "bytes": 5238,
+      "digest": "10bbe6ff834157c48f0edfefa68ce29a50a95e88"
+    },
+    "config.json": {
+      "bytes": 1356,
+      "digest": "2138641eac2082a5c7c18bb4a49d4df313ef273f"
+    },
+    "model.safetensors": {
+      "bytes": 1750416504,
+      "digest": "65247c973f2469b9766c89d3792a57f58977aef0231b0509dab86810ba5d962e"
+    },
+    "packed_quant_config.json": {
+      "bytes": 1503,
+      "digest": "8fdd2621c52c1477578177edc10650b0e9c94a4b"
+    }
+  }
+}

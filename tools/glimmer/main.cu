@@ -45,6 +45,10 @@ struct Layer {
     Cache kv;
 };
 struct Net {
+#ifdef GLIMMER_DRAFT
+    float *features=nullptr;
+    int first_feature=0,feature_start=0,layer_shift=0;
+#endif
     Options opt;
     Pool data;
     Matrix embed,head;
@@ -180,6 +184,16 @@ struct Net {
             gate<<<(b*F+255)/256,256>>>(up,g,b*F,true);save("swiglu",up,F);
             a8<<<b,256>>>(up,act,F,err);mat(l.down,o,b);save("down",o,E);
             norm<<<b,256>>>(o,x,l.postff,1e-8f,true,true,err);save("out",x,E);
+#ifdef GLIMMER_DRAFT
+            // Only the final sliding window feeds the assistant. Later target
+            // blocks overwrite any rejected rows at the same logical position.
+            int layer=i-layer_shift;
+            if(features && start+b>first_feature && layer>=1 && (layer-1)%12==0){
+                int skip=max(0,first_feature-start);
+                CU(cudaMemcpy2DAsync(features+((start+skip-feature_start)*5+layer/12)*E,
+                    5*E*sizeof(float),x+skip*E,E*sizeof(float),E*sizeof(float),b-skip,cudaMemcpyDeviceToDevice));
+            }
+#endif
             CU(cudaPeekAtLastError());
         }
         if(!last&&!opt.all)return;

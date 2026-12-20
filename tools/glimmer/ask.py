@@ -37,6 +37,7 @@ def prompts(question):
 def main():
     p=ArgumentParser(description=__doc__, allow_abbrev=False)
     p.add_argument('--runtime',type=Path,default=Path(__file__).parent/'build/glimmer')
+    p.add_argument('--assistant',type=Path,help='pinned DFlash-2 weights, with --runtime build/draft')
     p.add_argument('--model',type=Path,required=True)
     p.add_argument('--ctx',type=int,default=8192)
     p.add_argument('--tokens',type=int,default=1024)
@@ -52,6 +53,10 @@ def main():
     if not 1<=args.tokens<=args.ctx<=1048576 or not 1<=args.batch<=128:p.error('check context, token limit or batch size')
     cmd=[str(args.runtime.resolve()),'--model',str(args.model),'--ctx',str(args.ctx),'--tokens',str(args.tokens),
          '--batch',str(args.batch),'--arithmetic',args.arithmetic]
+    if args.assistant:
+        if args.batch<16 or args.ctx>131072 or args.arithmetic!='a8':
+            p.error('the DFlash-2 assistant requires A8, --batch >=16 and --ctx <=131072')
+        cmd.insert(1,str(args.assistant.resolve()))
     with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE) as runner:
         ok=True
         try:

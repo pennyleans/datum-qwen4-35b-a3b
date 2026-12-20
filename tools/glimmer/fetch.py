@@ -26,6 +26,10 @@ def fetch(name):
     os.replace(tmp,dest)
     print('Verified',name,flush=True)
 if __name__=='__main__':
-    root=Path(sys.argv[1])
+    if len(sys.argv)==3 and sys.argv[1]=='--assistant':
+        PINS=json.loads(Path(__file__).with_name('draft_pins.json').read_text())
+    elif len(sys.argv)!=2 or sys.argv[1]=='--assistant':
+        sys.exit('usage: python fetch.py [--assistant] DESTINATION')
+    root=Path(sys.argv[-1])
     root.mkdir(parents=True,exist_ok=True)
     with ThreadPoolExecutor(4) as p:list(p.map(fetch, sorted(PINS['files'],key=lambda n:PINS['files'][n]['bytes'])))
