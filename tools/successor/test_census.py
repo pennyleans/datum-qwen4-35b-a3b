@@ -68,3 +68,29 @@ class TestTier(unittest.TestCase):
             bad=Path(tmp)/'truncated.csv'
             bad.write_bytes((d/'warm.csv').read_bytes().splitlines(keepends=True)[0])
             self.assertRaises(ValueError,summarize,d/'warm.json',bad)
+
+
+class TestAllocation(unittest.TestCase):
+    def test_exact_count(self):
+        from allocation import allot,arena,WARM
+        self.assertEqual(arena(WARM.read_bytes()),10738532352)
+        # Admission costs can be nonconvex. The globally best split keeps one
+        # cut in layer 0 despite its low second choice.
+        self.assertEqual(allot([[0,5,10],[0,6,7]],4),[1,3])
+        self.assertRaises(ValueError,allot,[[1],[1]],1)
+        self.assertRaises(ValueError,allot,[[1],[1]],3)
+        self.assertRaises(ValueError,allot,[[1,np.nan]],2)
+
+    def test_matches_exhaustive_search(self):
+        from allocation import allot
+        import itertools
+        rng=np.random.default_rng(924)
+        for _ in range(10):
+            rows=[rng.integers(1,40,n) for n in (4,6,7)]
+            for target in (3,4,8,11,14,17):
+                got=allot(rows,target)
+                self.assertEqual(sum(got),target)
+                def price(nums):
+                    return sum(row[n-1] for row,n in zip(rows,nums))
+                self.assertEqual(price(got),min(price(ns) for ns in
+                    itertools.product(range(1,5),range(1,7),range(1,8)) if sum(ns)==target))

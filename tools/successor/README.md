@@ -284,3 +284,15 @@ On the 5070 Ti the [stress run](receipts/live/overlap/stress.log) checked 381,51
 The [serial manifest](receipts/live/serial.manifest) uses the original prompts. The [overlap manifest](receipts/live/overlap/manifest) adds three 126,976-token edit prompts. Use `live_panel.py prepare WORK DEST --extra` before that run. The second and third devices use `bash execute 64 1` and `bash execute 64 2`. The first number sets the paired 64K batch and the second selects a 128K edit. Grade with `live_panel.py assess WORK RESULTS --extra --model GT1`. Each device gets one rotation. GT1 must match the same task on the 3090 reference. This is a cross-device check on three problems. It cannot estimate an overall coding success rate.
 
 For an exploratory second schedule on the original 4060 Ti, start in a new directory with the overlap files and use the first run's device.csv, pins.log, control.jsonl and base0.jsonl in results. Run `bash execute 128 follow`. Grade with `live_panel.py assess WORK RESULTS --follow FIRST_RESULTS --model GT1`. It compares against the same control, tests edit 0, then times a single 64K pass. Keep this timing out of the alternating serial pairs.
+
+### Would better slot allocation solve the speed problem?
+
+We tried assigning slots by expected misses instead of frequency alone. The replay resets between documents and includes the first 512 tokens in the state, then excludes them from the average. We fitted the 40 layer capacities on 20 calibration documents only. A dynamic program assigns the same total slots within each contiguous run of equally sized weights. This preserves the physical arenas down to the last byte, including alignment. An unconstrained split across disjoint runs first cost an extra 512 KiB and was rejected.
+
+The [replay](receipts/live/rebalance.json) agrees with the independent Python queue on the original layout at batches 1 and 128. Redistributing slots changed 36 layers. On 12,288 development tokens it reduced traffic from 1.651 to 1.628 MiB per token at batch 1 and 1.476 to 1.452 at batch 128. A 1–2% reduction in transferred bytes offers little relief for the observed speed gap. We kept the original layout in the physical runs.
+
+```sh
+g++ -std=c++17 -O3 "$t/traffic.cpp" -o "$live/traffic"
+python3 "$t/allocation.py" "$live/traffic" "$p/picks.dat" "$p/results" "$live/rebalance.layout" >"$live/rebalance.json"
+cmp "$live/rebalance.json" "$t/receipts/live/rebalance.json"
+```
