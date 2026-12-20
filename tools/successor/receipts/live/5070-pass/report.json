@@ -1,0 +1,27 @@
+{
+  "passes": 512,
+  "outputs": {
+    "fixed": {
+      "vs_reference": {},
+      "vs_parent": {}
+    },
+    "split": {
+      "vs_reference": {},
+      "vs_parent": {}
+    },
+    "again": {
+      "vs_reference": {},
+      "vs_parent": {}
+    }
+  },
+  "fixed_vs_adaptive": {
+    "count": 0,
+    "first_end": null,
+    "last_end": null
+  },
+  "repeat": {
+    "count": 0,
+    "first_end": null,
+    "last_end": null
+  }
+}

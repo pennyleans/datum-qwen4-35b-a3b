@@ -61,7 +61,7 @@ def differences(observed,expected):
                 changed_ids=len(changed),first_changed=changed[0] if changed else None)
 
 
-def inspect(work,model,device,bank=LIVE):
+def inspect(work,model,device,bank=LIVE,*,pieces=None):
     folder=bank/(device+'-narrow')
     if device=='4060-iowa':device='4060'
     index=MACHINES.index(device)
@@ -87,7 +87,7 @@ def inspect(work,model,device,bank=LIVE):
     for key,window in [('base0',65536),('big96',98304),('big128',131072)]:
         task=capacity(work/'dev-2',window)[1]
         record(key)(*(read_rows((p/(key+'.jsonl')).read_bytes(),[task]) for p in (d,ref)))
-    result['edit']=read_edit(work,d,work/'tok',model,compare=record('edit'))
+    result['edit']=read_edit(work,d,work/'tok',model,pieces,compare=record('edit'))
     result['mismatches']=failures
     result['checks']['exact']=not failures
     result['checks']['edit']=result['edit']['correct']

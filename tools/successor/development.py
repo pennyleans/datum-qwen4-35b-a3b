@@ -45,9 +45,9 @@ def verify(work):
     return d
 
 
-def evaluate(work,model):
+def evaluate(work,model,*,pieces=None):
     d=verify(work)
-    pieces=tokenizer(work/'tok',model)
+    if pieces is None:pieces=tokenizer(work/'tok',model)
     pack=work/'dev-2'
     tasks=json.loads((pack/'keys.json').read_text())['tasks']
     actual,control=[(path/'dev.jsonl').read_bytes() for path in (d,EXPECTED)]

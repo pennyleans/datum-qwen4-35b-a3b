@@ -1,0 +1,10 @@
+run.sh: OK
+functions.sh: OK
+prefix: OK
+fixedptx/df_fwd.ptx: OK
+fixedptx/df_fwd80.ptx: OK
+ptx/df_fwd.ptx: OK
+ptx/df_fwd80.ptx: OK
+w131072.ids: OK
+base.sha: OK
+table.sha: OK

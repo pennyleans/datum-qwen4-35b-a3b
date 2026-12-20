@@ -123,3 +123,18 @@ class DevelopmentTests(unittest.TestCase):
             self.assertRaises(ValueError,compare_set,a,b)
         self.assertEqual(compare_set([row,row],[row,row]),{})
         self.assertEqual(set(compare_set([row,dict(row,last='d')],[row,row])),{'1'})
+
+
+class ReviewTests(unittest.TestCase):
+    def test_repeat_cannot_replace_interruption(self):
+        from review_live import DEVICES,CHECKS,verdict
+        all_ok={k:dict(checks={c:True for c in CHECKS}) for k in DEVICES}
+        dev=dict(exact=True)
+        for bad in ({},{'qualified':True},{'qualified':False,'mismatches':{}}):
+            self.assertRaises(ValueError,verdict,all_ok,bad,dev)
+        az=dict(qualified=False,mismatches={'base2':1})
+        self.assertEqual(verdict(all_ok,az,dev)['unresolved_replays'],{'4060-arizona':['base2']})
+        all_ok['5060']['checks']['decode']=False
+        self.assertEqual(verdict(all_ok,az,dev)['failed'],{'decode':['5060']})
+        del all_ok['5070']['checks']['exact']
+        self.assertRaises(ValueError,verdict,all_ok,az,dev)

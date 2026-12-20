@@ -12,7 +12,7 @@ from qualify import development_keys,full_window
 from suite import digest
 
 
-def inspect(work,model):
+def inspect(work,model,*,pieces=None):
     folder=LIVE/'4060-narrow'
     d=source(folder,'4060','narrow')
     pins={k:h for h,k in (x.split() for x in (d/'pins.sha').read_text().splitlines())}
@@ -46,7 +46,7 @@ def inspect(work,model):
     def edit_check(rows,ref):
         diff=differences(rows,ref)
         if diff:failures['edit0']=diff
-    edit=read_edit(work,d,work/'tok',model,compare=edit_check)
+    edit=read_edit(work,d,work/'tok',model,pieces,compare=edit_check)
     if set(failures)!={'base2','big128','edit0'}:
         raise ValueError('unexpected mismatch set')
     return dict(qualified=False,completed_pairs=2,reason='Pair 2 stopped on the control drift.',
