@@ -5,8 +5,9 @@ import json
 from pathlib import Path
 import re
 from statistics import median
+import subprocess
 
-from grade import read_rows, unique
+from grade import read_rows, unique, check, STOPS
 from panel import capacity
 from qualify import development_keys, full_window
 from run import HERE, PINS, TARGETS, sha
@@ -29,9 +30,20 @@ def questions(root):
     return files
 
 
-def prepare(root,dest):
+def edits(root):
+    path=root/'dev-2/questions.ids'
+    if sha(path)!=PINS['dev-2/questions.ids']:
+        raise ValueError('changed development questions')
+    lines=path.read_bytes().splitlines(keepends=True)
+    return {f'edit{i}.ids':lines[76+5*i] for i in range(3)}
+
+
+def prepare(root,dest,extra=False):
     dest.mkdir(exist_ok=True)
-    for name,data in questions(root).items():
+    source=questions(root)
+    if extra:
+        source.update(edits(root))
+    for name,data in source.items():
         with (dest/name).open('xb') as out:
             out.write(data)
 
@@ -79,6 +91,60 @@ def repeated(runs):
     return dict(ratios=rel,median=avg,peak_mib=peaks,saved_mib=peaks[0]-peaks[1])
 
 
+def read_edit(root,d,tok,model):
+    """Only grade the one rotation assigned to this physical card."""
+    if sha(root/'dev-2/keys.json')!=PINS['dev-2/keys.json']:
+        raise ValueError('changed grading file')
+    tasks=json.loads((root/'dev-2/keys.json').read_bytes())['tasks']
+    gpu=list(csv.reader((d/'device.csv').read_text().splitlines(),skipinitialspace=True))
+    names=[TARGETS['primary'],*TARGETS['replicate']]
+    rot=next(i for i,n in enumerate(names) if gpu[1][0].endswith(n))
+    edit='edit'+str(rot)
+    pins={name:h for h,name in (s.split() for s in (d/'pins.sha').read_text().splitlines())}
+    if any(pins.get(k)!=digest(v) for k,v in edits(root).items()):
+        raise ValueError('different edit inputs')
+    idx=76+5*rot
+    t=tasks[idx]
+    if (t['group'],t['rotation'],t['n'])!=('edit-128K',rot,126976):
+        raise ValueError('wrong task')
+    baseline=read_rows((EXPECTED/'dev.jsonl').read_bytes(),tasks)[idx]
+    rows=read_rows((d/(edit+'.jsonl')).read_bytes(),[t])
+    check_pairs(rows,[baseline])
+    if sha(model)!=TARGETS['weights']:
+        raise ValueError('wrong tokenizer weights')
+    pieces=[bytes.fromhex(s) for s in subprocess.check_output(
+            [tok.resolve(),model,'pieces','1']).decode().splitlines()]
+    r=rows[0]
+    text=b''.join(pieces[v] for v in r['ids'] if v not in STOPS).decode(errors='replace')
+    return dict(task=t['task'],rotation=rot,prompt=r['n'],output=len(r['ids']),
+                correct=check(t,text)['correct'],text=text,**meters(d,edit,True,256,rows))
+
+
+def follow(root,d,parent,tok,model):
+    """A second schedule on the same 4060 Ti allocation. One exploratory timing."""
+    verify_files(d)
+    verify_files(parent)
+    for name in ('device.csv','pins.log','control.jsonl','base0.jsonl'):
+        if sha(d/name)!=sha(parent/name):
+            raise ValueError('changed control '+name)
+    old={name:h for h,name in (s.split() for s in (parent/'pins.sha').read_text().splitlines())}
+    pins={name:h for h,name in (s.split() for s in (d/'pins.sha').read_text().splitlines())}
+    for k in old:
+        if (old[k]!=pins[k])!=(k=='tier' or k.startswith('ptx/')):
+            raise ValueError('wrong comparison inputs '+k)
+    keys=json.loads((root/'dev-2/keys.json').read_bytes())['tasks']
+    tasks=[keys[i] for i in ROWS]
+    rows=read_rows((d/'live.jsonl').read_bytes(),tasks)
+    check_pairs(rows,read_rows((parent/'control.jsonl').read_bytes(),tasks))
+    edit=read_edit(root,d,tok,model)
+    result=dict(matches=len(rows),edit=edit,smoke=meters(d,'live',True,128,rows))
+    task=capacity(root/'dev-2',65536)[1]
+    single=read_rows((d/'pipe0.jsonl').read_bytes(),[task])
+    check_pairs(single,read_rows((parent/'base0.jsonl').read_bytes(),[task]))
+    result['single']=dict(**full_window(single[0],task,64),**meters(d,'pipe0',True,128,single))
+    return result
+
+
 def assess(root,d):
     verify_files(d)
     pins={name:h for h,name in (s.split() for s in (d/'pins.sha').read_text().splitlines())}
@@ -116,14 +182,18 @@ def assess(root,d):
         return dict(**full_window(rows[0],task,w//1024),last=rows[0]['last'],
                     **meters(d,key,not key.startswith('base'),batch,rows))
     full={str(w):run('big'+str(w//1024),w,256) for w in WINDOWS[1:]}
-    runs=[[run(k+str(i),65536,128) for k in ('base','tier')] for i in range(4)]
+    # First physical run predates the explicit batch file and used 128.
+    batch=int((d/'paired.log').read_text()) if (d/'paired.log').exists() else 128
+    if batch not in (64,128):
+        raise ValueError('unknown paired batch')
+    runs=[[run(k+str(i),65536,batch) for k in ('base','tier')] for i in range(4)]
     stats=repeated(runs)
     checks=dict(memory=stats['saved_mib']>=TARGETS['matched_saving_mib'],
                 headroom=full['98304']['free_mib']>=TARGETS['free_mib_at_98304'],
                 capacity=full['131072']['steps']==255,
                 prefill=stats['ratios']['prefill']>=TARGETS['min_prefill_ratio'],
                 decode=stats['ratios']['decode']>=TARGETS['min_decode_ratio'])
-    return dict(device=gpu[1],matches=len(pack),g0_predictions=sum(r['n']-1 for r in rows),
+    return dict(device=gpu[1],paired_batch=batch,matches=len(pack),g0_predictions=sum(r['n']-1 for r in rows),
                 sanity=diag,full=full,runs=runs,stats=stats,checks=checks)
 
 
@@ -132,11 +202,22 @@ if __name__=='__main__':
     p.add_argument('mode',choices=['prepare','assess'])
     p.add_argument('work',type=Path)
     p.add_argument('folder',type=Path)
+    p.add_argument('--extra',action='store_true',help='include the rotating 128K edits')
+    p.add_argument('--model',type=Path,help='reference GGUF for the local edit grader')
+    p.add_argument('--follow',type=Path,help='path to the first panel on the same 4060 Ti')
     args=p.parse_args()
     if args.mode=='prepare':
-        prepare(args.work,args.folder)
+        prepare(args.work,args.folder,args.extra)
+    elif args.follow:
+        result=follow(args.work,args.folder,args.follow,args.work/'tok',args.model)
+        print(json.dumps(result,indent=2,allow_nan=False))
+        if not result['edit']['correct']:
+            raise SystemExit(1)
     else:
         result=assess(args.work,args.folder)
+        if args.extra or list(args.folder.glob('edit*.jsonl')):
+            result['edit']=read_edit(args.work,args.folder,args.work/'tok',args.model)
+            result['checks']['edit']=result['edit']['correct']
         print(json.dumps(result,indent=2,allow_nan=False))
         if not all(result['checks'].values()):
             raise SystemExit(1)

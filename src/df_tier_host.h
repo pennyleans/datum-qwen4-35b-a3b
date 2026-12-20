@@ -9,7 +9,25 @@ static void tier_open(df_card *c) {
         m->n_embd!=2048 || m->n_ff_exp!=512) refuse("GT1 placement needs the 40-layer GT1 trunk",0);
     c->tier_plan=kfn("k_tier_plan");
     c->tier_fill=kfn("k_tier_fill");
+#ifdef DF_TIER_PIPE
+    if (c->mma) {
+        int (CU_API *stream)(void **,unsigned)=lib_sym(cu_lib,"cuStreamCreate");
+        int (CU_API *event)(void **,unsigned)=lib_sym(cu_lib,"cuEventCreate");
+        c->tier_record=lib_sym(cu_lib,"cuEventRecord");
+        c->tier_wait=lib_sym(cu_lib,"cuStreamWaitEvent");
+        c->tier_drop_stream=lib_sym(cu_lib,"cuStreamDestroy_v2");
+        c->tier_drop_event=lib_sym(cu_lib,"cuEventDestroy_v2");
+        if (!stream || !event || !c->tier_record || !c->tier_wait || !c->tier_drop_stream ||
+            !c->tier_drop_event || stream(&c->tier_stream,1)) refuse("GT1 transfer stream",0);
+        for (int i=0;i<3;i++) if (event(&c->tier_ready[i],2)) refuse("GT1 transfer event",i);
+        c->tier_pair=kfn("k_tier_pair");
+        c->tier_down=kfn("k_tier_down");
+        c->tier_hot=kfn_m("k_tier_hot_m");
+        c->tier_late=kfn_m("k_tier_late_m");
+    }
+#else
     if (c->mma) (void)kfn_m("k_tier_v1_m");
+#endif
     int (CU_API *map)(cu_ptr *,void *,unsigned)=
         (int (CU_API *)(cu_ptr *,void *,unsigned))lib_sym(cu_lib,"cuMemHostGetDevicePointer_v2");
     if (!map) refuse("mapped host memory unavailable",0);
@@ -89,3 +107,24 @@ static void tier_open(df_card *c) {
     fprintf(stderr,"GT1 placement original=%zu physical=%zu pinned=%zu metadata=%zu\n",
             original,2*ga+da,backing,sizeof rows);
 }
+
+#ifdef DF_TIER_PIPE
+/* This stream never touches the next layer until the default stream has
+   consumed the previous layer's shared overflow region. */
+static void tier_start(df_card *c,void **args) {
+    void *s=c->tier_stream, **ev=c->tier_ready;
+    int r=c->tier_record(ev[0],NULL);
+    if (!r) r=c->tier_wait(s,ev[0],0);
+    if (!r) r=cu.launch(c->tier_pair,12,1,1,256,1,1,0,s,args,NULL);
+    if (!r) r=c->tier_record(ev[1],s);
+    if (!r) r=cu.launch(c->tier_down,12,1,1,256,1,1,0,s,args,NULL);
+    if (!r) r=c->tier_record(ev[2],s);
+    if (r) refuse("GT1 prefill transfer",r);
+    DIAG(c->launches+=2);
+}
+
+static void tier_join(df_card *c,int i) {
+    int r=c->tier_wait(NULL,c->tier_ready[i],0);
+    if (r) refuse("GT1 transfer wait",r);
+}
+#endif

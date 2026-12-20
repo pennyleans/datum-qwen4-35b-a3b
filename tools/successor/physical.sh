@@ -3,6 +3,9 @@
 set -euo pipefail
 export OMP_NUM_THREADS=5 OMP_WAIT_POLICY=PASSIVE
 mkdir -p results
+paired_batch=${1:-128}
+case "$paired_batch" in 64|128) ;; *) exit 2 ;; esac
+printf '%s\n' "$paired_batch" >results/paired.log
 cp manifest results/pins.sha
 finish() {
   code=$?
@@ -33,17 +36,31 @@ same() {
         <(sed -E 's/,"prefill_s":[^,]+,"decode_s":[^,]+//' "results/$2.jsonl")
     echo "match $1 $2"
 }
+# Read a real edit at 128K with normal stop handling. Separate from forced capacity.
+read_edit() {
+    local id=$1
+    case "$id" in 0|1|2) trial "edit$id" tier 131072 256 "edit$id.ids" ;; *) return 2 ;; esac
+}
+if [[ "${2:-}" == follow ]]; then
+    trial live tier 16384 128 sanity.ids
+    same live control
+    read_edit 0
+    trial pipe0 tier 65536 "$paired_batch" w65536.ids
+    same base0 pipe0
+    exit
+fi
 trial live tier 16384 128 sanity.ids
 trial control base 16384 128 sanity.ids
 same live control
 trial loss tier 2048 128 g0.ids 1
 trial big96 tier 98304 256 w98304.ids
 trial big128 tier 131072 256 w131072.ids
+if [[ -n "${2:-}" ]]; then read_edit "$2"; fi
 for i in 0 1 2 3; do
     order="base tier"
     if ((i%2)); then order="tier base"; fi
     for run in $order; do
-        trial "${run}${i}" "$run" 65536 128 w65536.ids
+        trial "${run}${i}" "$run" 65536 "$paired_batch" w65536.ids
     done
     same "base$i" "tier$i"
 done

@@ -165,6 +165,12 @@ struct df_card {
 #ifdef DF_EXPERT_TIER
     cu_ptr tier_data[40];
     void *tier_host[40], *tier_plan, *tier_fill;
+#ifdef DF_TIER_PIPE
+    void *tier_stream, *tier_ready[3], *tier_pair, *tier_down, *tier_hot, *tier_late;
+    int (CU_API *tier_record)(void *,void *);
+    int (CU_API *tier_wait)(void *,void *,unsigned);
+    int (CU_API *tier_drop_event)(void *), (CU_API *tier_drop_stream)(void *);
+#endif
 #endif
     const df_model *m;
     int n_ctx, pos, bad;
@@ -1123,6 +1129,12 @@ void df_card_free(df_card *c) {     /* card memory goes with the process */
     if (!c) return;
 #ifdef DF_EXPERT_TIER
     wait_all();
+#ifdef DF_TIER_PIPE
+    if (c->tier_stream) {
+        for (int i=0;i<3;i++) c->tier_drop_event(c->tier_ready[i]);
+        c->tier_drop_stream(c->tier_stream);
+    }
+#endif
     for (int i=0;i<40;i++) pin_free(c->tier_host[i]);
 #endif
     DIAG(free(c->trace_buf));
@@ -1607,12 +1619,21 @@ static void ffn(df_card *c, clayer *L) {
     kick(c, c->k_route, (size_t)g->n_expert * 32, r, 3);
 #endif
 #ifdef DF_EXPERT_TIER
+#ifdef DF_TIER_PIPE
+    int pipe=L-c->L<40 && c->tier_stream && !c->gmode && mpass(c) && L->ffn_m &&
+             !TAPPED(c,L) && L->ffn_exp.fam==1001 && L->down_gt;
+    DIAG(if (c->dry || c->kprof) pipe=0);
+#endif
     if (L-c->L<40) {
         cu_ptr meta=c->tier_data[L-c->L],pick=at(c,g->pick);
         int n=c->nb?c->nb:1;
         void *args[]={&meta,&pick,&c->slab,&n};
         fire(c,c->tier_plan,256,256,args);
-        fire(c,c->tier_fill,128*256,256,args);
+#ifdef DF_TIER_PIPE
+        if (pipe) tier_start(c,args);
+        else
+#endif
+            fire(c,c->tier_fill,128*256,256,args);
     }
 #endif
     if (mpass(c) && L->ffn_m && !TAPPED(c, L)) {     /* the pass's (position, pick) pairs expert by expert: a tile's weights serve up to 32 of them */
@@ -1638,7 +1659,15 @@ static void ffn(df_card *c, clayer *L) {
         }
 #endif
         DIAG(c->tag = L->ffn_exp.tag);
-        fire(c, iq4 ? c->f_ffx_iq4 : gx ? c->f_ffx_gt : c->f_ffx, (size_t)perx * (size_t)gmax, BXP, x);
+#ifdef DF_TIER_PIPE
+        if (pipe) {
+            if (!gx || !gd || perx%BXP) refuse("GT1 group shape",perx);
+            fire(c,c->tier_hot,(size_t)perx*gmax,BXP,x);
+            tier_join(c,1);
+            fire(c,c->tier_late,(size_t)perx*gmax,BXP,x);
+        } else
+#endif
+            fire(c, iq4 ? c->f_ffx_iq4 : gx ? c->f_ffx_gt : c->f_ffx, (size_t)perx * (size_t)gmax, BXP, x);
         if (L->rot_mid) fwht(c, at(c, g->g), at(c, g->g), g->g, g->n_used * g->F);
         codes(c, L->ffn_down);
 #ifdef DF_PACKED_EXPERT
@@ -1649,6 +1678,9 @@ static void ffn(df_card *c, clayer *L) {
         }
 #endif
         DIAG(c->tag = L->ffn_down.tag);
+#ifdef DF_TIER_PIPE
+        if (pipe) tier_join(c,2);
+#endif
         fire(c, qk ? c->f_ffd_qk : gd ? c->f_ffd_gt : c->f_ffd, (size_t)perd * (size_t)gmax, BXP, d);
         DIAG(c->tag = "ffn_mix");
         kick_m(c, L->down_qk8 || L->down_gt8 ? c->k_ffn_mix_q8 : c->k_ffn_mix, (g->E + 15) / 16, o, 2);     /* k_ffn_mix_q8: the shared expert in Q8_0 */

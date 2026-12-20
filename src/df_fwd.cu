@@ -13,7 +13,11 @@
 typedef unsigned long long u64;
 #ifdef DF_EXPERT_TIER
 #ifdef DF_SM80
+#ifdef DF_TIER_PIPE
+#include "df_tier.h"
+#else
 KERNEL_M k_tier_v1_m(void) {}
+#endif
 #else
 #include "df_tier.cuh"
 #endif
@@ -4170,6 +4174,26 @@ DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
 K_FFX(k_ffx_m, -1)
 #ifdef DF_PACKED_EXPERT
 KERNEL_M k_ffx_gt_packed_m(const df_job *jobs, const df_dev *g, G_ARGS) { sp_tab_fill(); ffx_m_body(jobs, g, 1001, perm, grp, per, gmax, slab, qa0, pq, qcap); }
+#ifdef DF_TIER_PIPE
+/* Each 512-row gate group owns four full CTAs. Skip whole groups before the
+   shared lookup table barrier. The second launch covers precisely the misses. */
+DEV void tier_gate(const df_job *jobs,const df_dev *g,int late,G_ARGS) {
+    const int i=tid()/per;
+    if (i>=gmax || !grp[3*i+2]) return;
+    const df_tier *m=(const df_tier *)(jobs->aux-__builtin_offsetof(df_tier,gates));
+    const int slot=m->slot[grp[3*i]];
+    const int fresh=slot<0 || (slot<m->slots && m->age[slot]>=m->boundary);
+    if (fresh!=late) return;
+    sp_tab_fill();
+    ffx_m_body(jobs,g,1001,perm,grp,per,gmax,slab,qa0,pq,qcap);
+}
+KERNEL_M k_tier_hot_m(const df_job *jobs,const df_dev *g,G_ARGS) {
+    tier_gate(jobs,g,0,perm,grp,per,gmax,slab,qa0,pq,qcap);
+}
+KERNEL_M k_tier_late_m(const df_job *jobs,const df_dev *g,G_ARGS) {
+    tier_gate(jobs,g,1,perm,grp,per,gmax,slab,qa0,pq,qcap);
+}
+#endif
 K_FFX(k_ffx_iq4_packed_m, 23)
 #else
 K_FFX(k_ffx_iq4_m, 23)

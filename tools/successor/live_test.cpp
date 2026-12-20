@@ -19,6 +19,11 @@ int main(int argc,char **argv) {
     CUfunction plan,fill;
     TRY(cuModuleLoad(&mod,argv[1]));
     TRY(cuModuleGetFunction(&plan,mod,"k_tier_plan")); TRY(cuModuleGetFunction(&fill,mod,"k_tier_fill"));
+#ifdef DF_TIER_PIPE
+    CUfunction pair,down;
+    TRY(cuModuleGetFunction(&pair,mod,"k_tier_pair"));
+    TRY(cuModuleGetFunction(&down,mod,"k_tier_down"));
+#endif
     CUstream stream;
     TRY(cuStreamCreate(&stream,CU_STREAM_NON_BLOCKING));
     unsigned long long slab=128;
@@ -36,6 +41,13 @@ int main(int argc,char **argv) {
     void *param[]={&meta,&picks,&slab,&graph_n};
     auto launch=[&](){
         TRY(cuLaunchKernel(plan,1,1,1,256,1,1,0,stream,param,nullptr));
+#ifdef DF_TIER_PIPE
+        if (graph_n>1) {
+            TRY(cuLaunchKernel(pair,12,1,1,256,1,1,0,stream,param,nullptr));
+            TRY(cuLaunchKernel(down,12,1,1,256,1,1,0,stream,param,nullptr));
+            return;
+        }
+#endif
         TRY(cuLaunchKernel(fill,128,1,1,256,1,1,0,stream,param,nullptr));
     };
     CUgraph graph;
@@ -120,6 +132,11 @@ int main(int argc,char **argv) {
             for (int e=0;e<256;e++) {
                 need(got.slot[e]==slot[e],"wrong resident");
                 if (!seen[e]) continue;
+#ifdef DF_TIER_PIPE
+                bool late=slot[e]<0 || (slot[e]<s.slots && got.age[slot[e]]>=got.boundary);
+                bool fetched=std::find(missing.begin(),missing.end(),e)!=missing.end();
+                need(late==fetched,"prefill wave partition");
+#endif
                 int a=slot[e]<0?spill[e]:s.gbeg+slot[e], b=slot[e]<0?spill[e]:s.dbeg+slot[e];
                 need(a==got.gates[e] && b==got.downs[e],"physical index");
                 for (int k=0;k<3;k++) {

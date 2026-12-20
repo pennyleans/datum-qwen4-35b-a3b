@@ -8,5 +8,8 @@ typedef struct {
     int rank[256],slot[256],owner[256];
     int gates[256],downs[256];            /* expert to physical index in each weight arena */
     int count,request[256];
+#ifdef DF_TIER_PIPE
+    unsigned long long boundary;
+#endif
 } df_tier;
 #endif
