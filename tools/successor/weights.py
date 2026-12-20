@@ -9,7 +9,7 @@ REV = 'c93e56b88723044caa5fb44d752795e41f7a0cc8'
 URL = f'https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/{REV}/'
 
 
-def fetch(out):
+def fetch(out, samples=((12,17),(18,53),(24,91),(30,127))):
     out.mkdir(exist_ok=True)
     def get(file, start, size):
         p = out/f'{file}-{start}-{size}'
@@ -26,7 +26,7 @@ def fetch(out):
     with urllib.request.urlopen(URL+'model.safetensors.index.json', timeout=20) as response:
         index = json.load(response)['weight_map']
     rows = []
-    for layer, expert in [(12,17),(18,53),(24,91),(30,127)]:
+    for layer, expert in samples:
         for proj,shape in [('gate_up_proj',[256,1024,2048]),('down_proj',[256,2048,512])]:
             key=f'model.language_model.layers.{layer}.mlp.experts.{proj}'
             file=index[key]

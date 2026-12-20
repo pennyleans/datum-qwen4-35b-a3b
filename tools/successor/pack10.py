@@ -28,6 +28,29 @@ def unpack(blob):
     return (q[:,:,:4] | (((q[:,:,4:] >> np.arange(0,8,2)) & 3)<<8)).reshape(-1,64)
 
 
+def vector_pack(codes, bits):
+    if bits==10:
+        return pack(codes)
+    if (bits not in (8,9) or not np.issubdtype(codes.dtype, np.integer) or codes.shape[-1]!=64
+            or np.any((codes<0)|(codes>=(1<<bits)))):
+        raise ValueError("invalid vector index")
+    lo=codes.astype(np.uint8)
+    if bits==8:
+        return lo
+    return np.concatenate([lo,np.packbits((codes>>8).astype(np.uint8),axis=-1,bitorder='little')],axis=-1)
+
+
+def vector_unpack(blob,bits):
+    if bits==10:
+        return unpack(blob)
+    if bits not in (8,9) or blob.dtype!=np.uint8 or blob.ndim!=2 or blob.shape[-1]!=bits*8:
+        raise ValueError("invalid payload")
+    if bits==8:
+        return blob.astype(np.uint16)
+    high=np.unpackbits(blob[:,64:],axis=-1,bitorder='little').astype(np.uint16)
+    return (high<<8)|blob[:,:64]
+
+
 def nearest(x, centers):
     # Work in bounded slabs. Resolve equal distances by lower index.
     data=x.reshape(-1,4)
@@ -43,16 +66,16 @@ def normalize(x):
     return np.maximum(np.sqrt((x*x).mean(-1,keepdims=True)),1e-12)
 
 
-def train(x,steps=12):
+def train(x,steps=12,levels=1024):
     samples=(x/normalize(x)).reshape(-1,4)
     rng=np.random.default_rng(412)
-    centers=samples[rng.choice(len(samples),1024,replace=False)].copy()
+    centers=samples[rng.choice(len(samples),levels,replace=False)].copy()
     centers[0]=0
     for _ in range(steps):
         ids=nearest(samples,centers).ravel()
-        weights=np.bincount(ids,minlength=1024)
+        weights=np.bincount(ids,minlength=levels)
         for k in range(4):
-            sums=np.bincount(ids,weights=samples[:,k],minlength=1024)
+            sums=np.bincount(ids,weights=samples[:,k],minlength=levels)
             np.divide(sums,weights,out=centers[:,k],where=weights>0)
         centers[0]=0
     return np.clip(np.rint(centers*32),-127,127).astype(np.int8)
@@ -84,10 +107,11 @@ def trial(x, table):
         best=np.minimum(best,e)
     d,ls,s=scales(chosen)
     codes=nearest(x/np.maximum(s,1e-12),book).reshape(-1,64)
-    blob=pack(codes)
-    if not np.array_equal(unpack(blob),codes) or blob.nbytes+d.nbytes+ls.nbytes+2*len(d)!=92*len(d):
+    bits=(len(book)-1).bit_length()
+    blob=vector_pack(codes,bits)
+    if not np.array_equal(vector_unpack(blob,bits),codes) or blob.nbytes+d.nbytes+ls.nbytes+2*len(d)!=(12+bits*8)*len(d):
         raise RuntimeError("packing")
-    return book[unpack(blob)].reshape(-1,32)*s
+    return book[vector_unpack(blob,bits)].reshape(-1,32)*s
 
 
 def samples(src):

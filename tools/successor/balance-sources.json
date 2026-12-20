@@ -1,0 +1,162 @@
+[
+  {
+    "layer": 2,
+    "expert": 11,
+    "name": "2-11-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "92a0d52c326ff3bfe1f4fa7b02edb02537d25fab8d8bb9223d0254c46a08f1d4"
+  },
+  {
+    "layer": 2,
+    "expert": 11,
+    "name": "2-11-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "03a225ab194fde6e74caae9323557c9932ed8fc7b48142d02cebba3e13c04292"
+  },
+  {
+    "layer": 7,
+    "expert": 47,
+    "name": "7-47-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "1081c28ad199ad930423adcd86779d069ee65ba6278ebef5b749f8fd55c881b8"
+  },
+  {
+    "layer": 7,
+    "expert": 47,
+    "name": "7-47-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "65021129dbce03848976fab02590294f1492d9d4d14a3e24333d1e917ddc697d"
+  },
+  {
+    "layer": 14,
+    "expert": 41,
+    "name": "14-41-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "94ba37df173d9673589f94d7cbe64b6ab453ad6c5f664889310c090b9ab9c801"
+  },
+  {
+    "layer": 14,
+    "expert": 41,
+    "name": "14-41-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "cf1a5ea7111624ca3e2c9ebcd19ee3fcce1ee40809d2c58d3b49250c3e295b3e"
+  },
+  {
+    "layer": 22,
+    "expert": 81,
+    "name": "22-81-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "2e712e84fd949c7f4635187f3751ed297a8c19b6ea482290241fab1c69846839"
+  },
+  {
+    "layer": 22,
+    "expert": 81,
+    "name": "22-81-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "fec622b3705b4f2c87a0a217c09ea5fd9ffc6d4d89d2711d146e737157864096"
+  },
+  {
+    "layer": 27,
+    "expert": 133,
+    "name": "27-133-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "658748ff7ebd45d4d920c945226260e850cb522040988f506964efbf73c19e85"
+  },
+  {
+    "layer": 27,
+    "expert": 133,
+    "name": "27-133-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "ec98ce997016da492f23aa5a1cc88d40137d9b2dd72417ac1e8cfde1d76fc808"
+  },
+  {
+    "layer": 33,
+    "expert": 199,
+    "name": "33-199-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "8f289191c981b05571c9331b666bbc954a03454c320001d3b87c2fbd1acbca38"
+  },
+  {
+    "layer": 33,
+    "expert": 199,
+    "name": "33-199-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "a75f9443792f71793384777f71942284a2ce35a57c4ebaad2dde2c40b68961fe"
+  },
+  {
+    "layer": 36,
+    "expert": 103,
+    "name": "36-103-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "c61fbc09a853d7b4294e55e7b5472be32145cc04d4414fd1006f8c45148ec7af"
+  },
+  {
+    "layer": 36,
+    "expert": 103,
+    "name": "36-103-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "a25e590ca327745e8a5d524bce97f94da1930dffe1fc0016796a2878389082fa"
+  },
+  {
+    "layer": 39,
+    "expert": 151,
+    "name": "39-151-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "d07dd18804813373af0e5c05d132b3988380fcfaaa160b1e28e9a1e08ce0d072"
+  },
+  {
+    "layer": 39,
+    "expert": 151,
+    "name": "39-151-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "e4063583e53d4136b1e5c6a56bb2b2e33a95373f98fb3095e8663c205da71091"
+  }
+]

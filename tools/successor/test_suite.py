@@ -74,7 +74,7 @@ class TestQualification(unittest.TestCase):
 
     def test_10bit(self):
         import numpy as np
-        from pack10 import pack, unpack
+        from pack10 import pack, unpack, vector_pack, vector_unpack
         q = np.arange(1024).reshape(-1,64)
         rng = np.random.default_rng(27)
         for x in [q,rng.permutation(q.ravel()).reshape(q.shape)]:
@@ -83,6 +83,27 @@ class TestQualification(unittest.TestCase):
             self.assertTrue(np.array_equal(unpack(blob), x))
         for x in (q+1,q-1,q.astype(float),q[:,:63]):
             self.assertRaises(ValueError, pack, x)
+
+        for bits in (8,9,10):
+            n=1<<bits
+            ids=rng.permutation(n).reshape(-1,64)
+            raw=vector_pack(ids,bits)
+            self.assertEqual(raw.shape[1],8*bits)
+            self.assertTrue(np.array_equal(vector_unpack(raw,bits),ids))
+            self.assertRaises(ValueError,vector_pack,ids+1,bits)
+
+    def test_swe(self):
+        from swe import graded,by_id
+        task=dict(instance_id="a",base_commit="b")
+        tasks=by_id([task])
+        row=dict(task,model_patch="patch")
+        results=by_id([dict(instance_id="a",model_name_or_path="run",resolved=True)])
+        self.assertEqual(graded(tasks,by_id([row]),results,"run"),{"a":True})
+        self.assertRaises(ValueError,by_id,[row,row])
+        self.assertRaises(ValueError,graded,tasks,by_id([row]),{},"run")
+        self.assertRaises(ValueError,graded,tasks,by_id([row]),results,"wrong")
+        for bad in (dict(row,model_patch=''),dict(row,base_commit='x')):
+            self.assertRaises(ValueError,graded,tasks,by_id([bad]),results,"run")
 
     def test_strict(self):
         score=check(dict(group='math',expected=7),'**7**')

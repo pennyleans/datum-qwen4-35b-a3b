@@ -1,6 +1,6 @@
 # Can a smaller Datum GT keep its answers?
 
-Private experiment, 20 December 2026. Keep the GT1 preview at `aa84eaf` and its original weights intact. The successor has a laboratory projection. A full checkpoint and physical 16 GB runs are still pending.
+Private experiment, 20 December 2026. Keep the GT1 preview at `aa84eaf` and its original weights intact. The successor has separate CUDA prefill and decode prototypes. A full checkpoint and physical 16 GB runs are still pending.
 
 ## What counts
 
@@ -84,3 +84,54 @@ g++ -std=c++17 -O3 -ffp-contract=off -march=native -I/usr/local/cuda/include \
 ```
 
 The [sample](receipts/pack/scores.json) gave 4.40% mean relative squared error, against 7.17% for five levels at the same size and 2.33% for nine levels at 116 bytes. The shared-table CUDA projection matched its CPU calculation for 327,680 rows and ran faster than the nine-level control in all four median comparisons on a shared RTX 3090 Ti. Synthetic weights and one activation vector test the kernel. End-to-end prefill, decode, model quality and memory remain open.
+
+## What happens if every expert shares the same table?
+
+The [second screen](receipts/balance/balance.json) samples one routed expert at each of ten layers. It covers 1,966,080 weights from 30 projections. Mean relative squared errors are weighted by projection type and GT1's precision mix across 40 trunk layers. Layers 12 and 18 train the table and stay out of the comparison. Layers 24 and 30 appeared in the first screen. This is exploratory.
+
+| Layout | Expert blocks in MiB | Weight error |
+| --- | ---: | ---: |
+| Stored GT1 with activation calibration | 12,360 | 7.22% |
+| GT1 precision mix, direct rounding | 12,360 | 6.17% |
+| 8 bits per four weights | 9,120 | 8.86% |
+| 9 bits per four weights | 10,080 | 6.24% |
+| 10 bits per four weights | 11,040 | 4.40% |
+| 10 bits only where GT1 uses nine levels | 10,200 | 8.41% |
+
+The 9-bit choice saves 2,280 MiB in block storage before the 2 KiB table. GT1's 30 three-level projections grow by 20 MiB each and 90 nine-level projections shrink by 32 MiB each. This leaves more precision in the coarsest layers. GT1's calibrated weights minimize output error on activations and can trade higher weight error for better answers. Use the direct rounding row for the closest comparison here. Measure real activations next.
+
+```sh
+p="$work/balance"
+OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 python3 "$t/balance.py" "$GT1" "$work/bf16" "$work/extra-bf16" "$p"
+python3 "$t/tile.py" "$p/table_tile.h"
+clang -x cuda --cuda-device-only -nocudainc -nocudalib --cuda-gpu-arch=sm_86 -Isrc -I"$p" \
+    -O2 -ffp-contract=off -fno-fast-math -S "$t/paired.cu" -o "$p/paired.ptx"
+python3 tools/check_ptx.py "$p/paired.ptx"
+g++ -std=c++17 -O3 -ffp-contract=off -march=native -I/usr/local/cuda/include \
+    "$t/paired.cpp" -L/usr/lib/wsl/lib -lcuda -o "$p/paired"
+for i in 1 2 3 4 5; do
+    "$p/paired" "$p/paired.ptx" "$p/book-9.i8" > "$p/timing$i.csv"
+done
+```
+
+The paired CUDA experiment reuses the trunk's gate and up projection tile. Only the weight reads and block stride change. On a shared RTX 3090 Ti, each format's 32-input integer tensor-core path matched its own single-input path over all 2,097,152 outputs at both thread counts. A separate CPU calculation checked every 256th row on all 32 inputs, or 8,192 values per format. The two controls use the existing three-level and nine-level arithmetic. Their synthetic weights differ from the table's.
+
+| Phase | Threads | Three levels, µs | Nine levels, µs | 9-bit table, µs |
+| --- | ---: | ---: | ---: | ---: |
+| Prefill | 64 | 241.4 | 503.0 | 403.1 |
+| Prefill | 256 | 374.8 | 433.8 | 190.1 |
+| Decode | 64 | 58.0 | 112.2 | 59.7 |
+| Decode | 256 | 54.8 | 118.6 | 54.6 |
+
+Each entry is the median of five run medians, each with 12 timed samples. Each sample times four prefill or sixteen decode launches. Threads refer to the CUDA block. The prefill input is already packed. This excludes routing, activation packing, down projections, KV traffic and all other model operations. Retain the slower 64-thread result. The 0.2 µs decode difference at 256 threads is too small to call a win.
+
+## SWE spot check files
+
+Each arm uses one settings file `settings.json` with `agent`, `judge`, `max_turns`, `token_limit`, `time_limit_s`, `kv`, `table` and `model`. Pin the agent and judge revisions. Record the two weight-file hashes in `model` and `table`. Use one line per issue in `attempts.jsonl` with `instance_id`, `base_commit` and `model_patch`. Keep unanswered issues as empty patches. Convert the independent judge's completed results into `verdicts.jsonl` with `instance_id`, `model_name_or_path` equal to the model hash, and boolean `resolved`. Retry infrastructure failures separately. Never give judge data to the model.
+
+```sh
+python3 "$t/swe.py" "$work/swe.jsonl" "$ARM" > "$ARM/predictions.jsonl"
+python3 "$t/swe.py" "$work/swe.jsonl" "$BASE_ARM" --compare "$TRIAL_ARM"
+```
+
+The adapter requires all six issues and matching budgets. It packages patches and compares judge decisions. Repository repair and judging run separately.
