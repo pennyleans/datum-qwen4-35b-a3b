@@ -140,3 +140,18 @@ panel finished 0'''
         self.assertFalse(summary['status']['confirmation_included'])
         self.assertTrue(summary['unresolved_arizona'])
         self.assertTrue(json.loads((root/'report.json').read_bytes())['screen_only'])
+
+    def test_boundary(self):
+        from boundary import ARMS,N,STEPS,parity
+        row=dict(n=N,ids=[2]*(STEPS+1),budget=-1-STEPS,prompt='a'*64,last='b'*64,hits=0,loss_sum=0)
+        traces={k:[(0,i,'c'*64) for i in range(1,1+STEPS)] for k in ARMS[2:]}
+        answers={k:[row] for k in ARMS}
+        data=parity(answers,traces)
+        self.assertEqual((data['first_pool_count'],data['last_pool_count']),(513,521))
+        self.assertFalse(data['quality_score'])
+        self.assertRaises(ValueError,parity,dict(answers,tier=[dict(row,last='f'*64)]),traces)
+        self.assertRaises(ValueError,parity,answers,{'trace-tier':traces['trace-tier']})
+        partial=traces['trace-cpu'][:-1]
+        self.assertRaises(ValueError,parity,answers,{k:partial for k in traces})
+        traces['trace-cpu'][-1]=(0,STEPS,'e'*64)
+        self.assertRaises(ValueError,parity,answers,traces)

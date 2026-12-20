@@ -847,3 +847,11 @@ The next decision needs a matched run of this exact build on the 4060 Ti and 506
 The candidate is the [same joint executable, CUDA modules, model and inputs](receipts/live/joint.manifest) as the 5070 Ti screen. Preserve that separate screen. Use physical.sh on fresh single GPUs. Repeat the exact trial order and thresholds of the first full selector comparison. Use 64K batch 128 with edit rotation 0 on 4060 Ti and batch 64 with rotations 1 and 2 on 5060 Ti and 5070 Ti. Require all three cards to clear the complete checks independently. A single fast phase, an interrupted series or an earlier build's measurements cannot substitute.
 
 Save the full trials under receipts/live/DEVICE-joint-paired. Use `python3 tools/successor/narrow.py WORK GT1 DEVICE --schedule joint` on each and `python3 tools/successor/placement_audit.py joint` across cards. Before grading, check every file against its original manifest. Keep the earlier failures and the unopened confirmation tests separate.
+
+### What happens at the first sparse attention decision?
+
+The previous CPU replay ends before the model scores a single pool for selection. Take the first 2,052 tokens of the development 64K capacity prompt. The last input completes pool 513. The model must now choose 512. Force 32 more steps to reach 521 completed pools. This test measures arithmetic agreement only.
+
+Build with `bash "$t/build_boundary.sh" "$dest/joint" "$dest/boundary"`. The script rebuilds and verifies the two uninstrumented hosts before we use the diagnostic pair. Create `boundary.ids` with `python3 "$t/boundary.py" "$work" --write-input "$dest/boundary/boundary.ids"`. In the completed joint staging directory, use the original weights and PTX, the two trace programs, boundary.ids, [boundary.sha](receipts/live/boundary.sha) and [boundary.sh](boundary.sh). Run the script only after the paired measurements have finished. The extra passes never count towards speed.
+
+Compare GT1 CUDA, joint CUDA and both traced runs at the last input and on all 33 output IDs. For the instrumented x86-64 and joint CUDA runs also compare the SHA-256 of the full score vector at every subsequent step. Save the log as run.log and the boundary folder as results under receipts/live/5070-boundary. Run `python3 "$t/boundary.py" "$work"`. A match here would still leave full-length backend equivalence open.
