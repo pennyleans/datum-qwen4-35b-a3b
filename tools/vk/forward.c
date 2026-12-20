@@ -2,11 +2,13 @@
  * Vulkan and keep the reference graph, quantization and state on the CPU.
  * This single-context check deliberately makes every transfer visible. */
 #include "probe.h"
+#include "residency.h"
 #include "df_model.h"
 #include <inttypes.h>
 #include <time.h>
 
 static Probe gpu;
+static Cache weights;
 static uint64_t calls, moved, outputs, by_type[1003];
 static int audit;
 static double seconds(void) {
@@ -32,7 +34,8 @@ static void matrix(int type, const void *w, int n, int rows,
         int nr = (size_t)(rows-r) < capacity ? rows-r : (int)capacity;
         size_t size = nr*stride, off = (size+3)/4;
         const uint8_t *base = (const uint8_t *)w + r*stride;
-        memcpy(gpu.input, base, size);
+        /* F32 also carries changing attention and recurrent state. */
+        size_t sent = bind_weights(&weights, &gpu, base, size, type != DF_F32);
         Params p = {type,n,off,0};
         if (a) {
             p.q = off*4;
@@ -56,7 +59,7 @@ static void matrix(int type, const void *w, int n, int rows,
             }
             free(expected);
         }
-        moved += size + extra + 4*nr;
+        moved += sent + extra + 4*nr;
         outputs += nr;
         calls++;
         by_type[type] += nr;
@@ -137,6 +140,10 @@ static void test(const df_model *m, const df_kernels *k, int32_t *ids, int promp
     df_hex(r.digest, 32, hex);
     printf("batch=%d positions=%d logits=%zu digest=%s elapsed=%.3fs\n",
            batch, r.pos, (size_t)r.pos*r.vocab, hex, seconds()-start);
+    printf("weight-limit=%zu allocated=%zu peak-used=%zu hits=%" PRIu64 " misses=%" PRIu64
+           " evicted=%" PRIu64 " uploaded=%" PRIu64 " avoided=%" PRIu64 "\n",
+           weights.limit, weights.allocated, weights.peak, weights.hits, weights.misses,
+           weights.evicted, weights.copied, weights.avoided);
     if (r.pos != total || strcmp(pin, hex)) fail("reference digest");
     df_ctx_free(ctx);
     free(lg);
@@ -180,6 +187,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < prompt; i++) if (fscanf(file, "%" SCNd32, ids+i) != 1) fail("prompt too short");
     fclose(file);
     open_probe(&gpu, argv[1], 0);
+    cache_init(&weights, &gpu);
     printf("Vulkan matrix products. CPU graph, input preparation, non-matrix operations and state. Audit=%d\n", audit);
     const char *paths[3];
     for (int i = 5; i < argc; i++) paths[i-5] = argv[i];
@@ -203,6 +211,7 @@ int main(int argc, char **argv) {
     if (!calls || (m->gt && !by_type[1001] && !by_type[1002])) fail("projection coverage");
     free(all);
     df_model_free(m);
+    cache_close(&weights, &gpu);
     close_probe(&gpu);
     return 0;
 }
