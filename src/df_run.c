@@ -305,7 +305,7 @@ static void restore(df_run *r, const int32_t *ids, int n, int *same) {
     for (int i = 0; i < r->n_dk; i++) {
         const struct disk *e = &r->dk[i];
         cells ec = {e->ids, e->ps, (const uint8_t (*)[32])e->key, e->pos};
-        if (e->pos <= n - 1 && e->pos > got && (d < 0 || e->pos > r->dk[d].pos) && lcp(ec, prompt(r, ids, n)) == e->pos) d = i;
+        if (e->ids && e->pos <= n - 1 && e->pos > got && (d < 0 || e->pos > r->dk[d].pos) && lcp(ec, prompt(r, ids, n)) == e->pos) d = i;
     }
     void *h = d >= 0 ? disk_get(r, d) : NULL;     /* read and checked by its digest, else gone from the index */
     if (h) {
@@ -332,8 +332,9 @@ static void restore(df_run *r, const int32_t *ids, int n, int *same) {
  *   160 the cells: ids [pos] i32, picture starts [pos] i32 (-1: text), picture keys [pos][32] (zero for text)
  *   then the state: the backend's stash bytes for a checkpoint at pos.
  * The state's digest is the Merkle tree hash (RFC 6962) of the SHA-256 of each MiB of the state; a restore
- * reads the state and checks it first. The fingerprint: SHA-256 over each model file (in load order) of its
- * size as u64 and the SHA-256 of its first and of its last MiB, then the layout. */
+ * reads the state and checks it first. The fingerprint names the model's files and the vision tower's (fp_file).
+ * The bound counts every start file in the directory, another model's too; one can pass it while a start is
+ * written. */
 
 #define STORE_MAGIC "DATUMST1"
 #define STORE_HEAD 160
@@ -383,24 +384,45 @@ static int state_digest(const void *p, size_t n, uint8_t out[32]) {
     free(leaves);
     return 0;
 }
-static int fingerprint(const char **paths, int n, uint8_t out[32]) {
-    uint8_t *v = (uint8_t *)calloc((size_t)n * 72 + 16, 1), *buf = (uint8_t *)malloc(STORE_MIB);
-    int bad = !v || !buf;
-    for (int i = 0; i < n && !bad; i++) {
-        FILE *f = fopen(paths[i], "rb");
-        struct stat st;
-        if (!f || fstat(fileno(f), &st)) { if (f) fclose(f); bad = 1; break; }
-        uint64_t size = (uint64_t)st.st_size;
-        size_t m = size < STORE_MIB ? (size_t)size : STORE_MIB;
-        memcpy(v + 72 * (size_t)i, &size, 8);
-        bad = fread(buf, 1, m, f) != m;
-        if (!bad) df_sha256(buf, m, v + 72 * (size_t)i + 8);
-        bad = bad || fseeko(f, (off_t)(size - m), SEEK_SET) || fread(buf, 1, m, f) != m;
-        if (!bad) df_sha256(buf, m, v + 72 * (size_t)i + 40);
-        fclose(f);
+/* One file's part of the fingerprint: SHA-256 of its size and the Merkle root of the SHA-256 of its chunks: every
+   MiB of a file up to 64 MiB; of a larger one its first 16 MiB (a GGUF's header and tensor table), 512 pieces of
+   64 KiB evenly between, and its last MiB. */
+static int fp_file(const char *path, uint8_t out[32]) {
+    FILE *f = fopen(path, "rb");
+    struct stat st;
+    if (!f || fstat(fileno(f), &st)) { if (f) fclose(f); return 1; }
+    uint64_t size = (uint64_t)st.st_size, whole = 64 * (uint64_t)STORE_MIB, head = 16 * (uint64_t)STORE_MIB, piece = 64 << 10;
+    size_t nl = size <= whole ? (size_t)((size + STORE_MIB - 1) / STORE_MIB) : 16 + 512 + 1;
+    uint8_t *leaves = (uint8_t *)malloc(32 * (nl ? nl : 1) + 40), *buf = (uint8_t *)malloc(STORE_MIB);
+    int bad = !leaves || !buf;
+    for (size_t i = 0; i < nl && !bad; i++) {
+        uint64_t at, n;
+        if (size <= whole) { at = i * (uint64_t)STORE_MIB; n = size - at < STORE_MIB ? size - at : STORE_MIB; }
+        else if (i < 16) { at = i * (uint64_t)STORE_MIB; n = STORE_MIB; }
+        else if (i < 16 + 512) { at = head + (uint64_t)(i - 16) * (size - head - STORE_MIB - piece) / 511; n = piece; }
+        else { at = size - STORE_MIB; n = STORE_MIB; }
+        bad = fseeko(f, (off_t)at, SEEK_SET) || fread(buf, 1, (size_t)n, f) != (size_t)n;
+        if (!bad) df_sha256(buf, (size_t)n, leaves + 32 * i);
     }
-    if (!bad) { memcpy(v + (size_t)n * 72, B_LAYOUT, strlen(B_LAYOUT)); df_sha256(v, (size_t)n * 72 + 16, out); }
-    free(v); free(buf);
+    fclose(f);
+    if (!bad) {
+        uint8_t *t = leaves + 32 * (nl ? nl : 1);
+        memcpy(t, &size, 8);
+        df_merkle_root(leaves, nl, t + 8);
+        df_sha256(t, 40, out);
+    }
+    free(leaves); free(buf);
+    return bad;
+}
+/* The fingerprint: SHA-256 of the layout and each file's part, in load order. A change to a large file that keeps
+   its size, its header and every sampled piece is not seen: give such a file a store of its own. */
+static int fingerprint(const char **paths, int n, uint8_t out[32]) {
+    uint8_t *v = (uint8_t *)calloc(16 + (size_t)n * 32, 1);
+    int bad = !v;
+    if (!bad) memcpy(v, B_LAYOUT, strlen(B_LAYOUT));
+    for (int i = 0; i < n && !bad; i++) bad = fp_file(paths[i], v + 16 + 32 * (size_t)i);
+    if (!bad) df_sha256(v, 16 + (size_t)n * 32, out);
+    free(v);
     return bad;
 }
 static void disk_path(const df_run *r, const uint8_t name[32], char *p, size_t cap) {
@@ -450,7 +472,8 @@ static int disk_head(const df_run *r, FILE *f, struct disk *e, uint8_t state[32]
     if (fread(h, 1, STORE_HEAD, f) != STORE_HEAD || memcmp(h, STORE_MAGIC, 8) || u32_at(h, 8) != 1 || u32_at(h, 12) != STORE_HEAD ||
         memcmp(h + 16, lay, 16) || memcmp(h + 32, r->model, 32)) return 1;
     int32_t pos; memcpy(&pos, h + 128, 4);
-    if (pos < 1 || pos > r->n_ctx || u64_at(h, 136) != B_STASH_BYTES(r, pos) || u64_at(h, 144) != cell_bytes(pos)) return 2;
+    if (pos > r->n_ctx) return 1;                                   /* for a larger context: left alone */
+    if (pos < 1 || u64_at(h, 136) != B_STASH_BYTES(r, pos) || u64_at(h, 144) != cell_bytes(pos)) return 2;
     size_t cb = cell_bytes(pos);
     uint8_t *b = (uint8_t *)malloc(cb);
     e->ids = (int32_t *)malloc((size_t)pos * sizeof(int32_t)); e->ps = (int32_t *)malloc((size_t)pos * sizeof(int32_t));
@@ -504,17 +527,14 @@ static void disk_put(df_run *r, int k, const void *host) {
     for (int i = 0; i < r->n_dk; i++) {
         struct disk *e = &r->dk[i];
         cells ec = {e->ids, e->ps, (const uint8_t (*)[32])e->key, e->pos};
-        int l = lcp(ec, lc);
-        if (l == pos) {                                              /* held already, or a longer one */
+        if (e->ids && lcp(ec, lc) == pos) {                          /* held already, or a longer one */
             char p[4200]; disk_path(r, e->name, p, sizeof p);
             utime(p, NULL); e->used = time(NULL);
             return;
         }
-        if (l == e->pos) { disk_drop(r, i, 1); i--; }                /* this one goes further */
     }
     size_t sb = B_STASH_BYTES(r, pos), cb = cell_bytes(pos), fb = STORE_HEAD + cb + sb;
     if (fb > r->dk_cap) return;
-    disk_room(r, fb);
     void *own = NULL;
     uint8_t *b = (uint8_t *)malloc(cb);
     struct disk e = {{0}, (int32_t *)malloc((size_t)pos * sizeof(int32_t)), (int32_t *)malloc((size_t)pos * sizeof(int32_t)),
@@ -541,13 +561,22 @@ static void disk_put(df_run *r, int k, const void *host) {
         if (!ok || rename(tmp, p)) { remove(tmp); ok = 0; fprintf(stderr, "datum: the store could not write %s\n", p); }
     }
     free(b); free(own);
-    if (!ok || disk_add(r, &e)) { free(e.ids); free(e.ps); free(e.key); }
+    if (!ok) { free(e.ids); free(e.ps); free(e.key); return; }
+    for (int i = 0; i < r->n_dk; i++) {                              /* written: the starts this one goes past go */
+        struct disk *d = &r->dk[i];
+        cells dc = {d->ids, d->ps, (const uint8_t (*)[32])d->key, d->pos};
+        if (d->ids && lcp(dc, lc) == d->pos) { disk_drop(r, i, 1); i--; }
+    }
+    if (disk_add(r, &e)) { free(e.ids); free(e.ps); free(e.key); }
+    disk_room(r, 0);
 }
 
 int df_run_store(df_run *r, const char *dir, size_t bytes, const char **paths, int n_paths) {
     disk_forget(r);
     if (!dir || !bytes) return 0;
     mkdir(dir, 0700);
+    struct stat ds;                             /* this user's, and no one else may write it */
+    if (stat(dir, &ds) || !S_ISDIR(ds.st_mode) || ds.st_uid != geteuid() || (ds.st_mode & 022)) return 1;
     DIR *d = opendir(dir);
     if (!d || fingerprint(paths, n_paths, r->model) || !(r->dir = strdup(dir))) { if (d) closedir(d); return 1; }
     r->dk_cap = bytes;
@@ -558,11 +587,14 @@ int df_run_store(df_run *r, const char *dir, size_t bytes, const char **paths, i
         char p[4200];
         snprintf(p, sizeof p, "%s/%s", dir, de->d_name);
         struct stat st;
-        if (l > 5 && !strcmp(de->d_name + l - 5, ".part")) {          /* a write cut short an hour ago or more */
+        int hex = l >= 68;
+        for (int i = 0; i < 64 && hex; i++) hex = (de->d_name[i] >= '0' && de->d_name[i] <= '9') || (de->d_name[i] >= 'a' && de->d_name[i] <= 'f');
+        if (!hex || strncmp(de->d_name + 64, ".dst", 4)) continue;
+        if (l > 74 && de->d_name[68] == '.' && !strcmp(de->d_name + l - 5, ".part")) {   /* a write cut short an hour ago or more */
             if (!stat(p, &st) && now - st.st_mtime > 3600) remove(p);
             continue;
         }
-        if (l != 68 || strcmp(de->d_name + 64, ".dst")) continue;
+        if (l != 68) continue;
         FILE *f = fopen(p, "rb");
         if (!f) continue;
         struct disk e; uint8_t state[32]; size_t sb;
@@ -571,6 +603,15 @@ int df_run_store(df_run *r, const char *dir, size_t bytes, const char **paths, i
         if (!why && (fstat(fileno(f), &fs) || (size_t)fs.st_size != e.bytes)) { free(e.ids); free(e.ps); free(e.key); why = 2; }
         fclose(f);
         if (why == 2) remove(p);
+        if (why == 1 && !stat(p, &st)) {           /* another model's, layout's or context's: counted, never restored */
+            memset(&e, 0, sizeof e);
+            for (int i = 0; i < 32; i++) {
+                int hi = de->d_name[2 * i], lo = de->d_name[2 * i + 1];
+                e.name[i] = (uint8_t)(((hi <= '9' ? hi - '0' : hi - 'a' + 10) << 4) | (lo <= '9' ? lo - '0' : lo - 'a' + 10));
+            }
+            e.bytes = (size_t)st.st_size; e.used = st.st_mtime;
+            disk_add(r, &e);
+        }
         if (why) continue;
         e.used = fs.st_mtime;
         if (disk_add(r, &e)) { free(e.ids); free(e.ps); free(e.key); }

@@ -812,19 +812,20 @@ out:
     return rcode;
 }
 
-/* SIGTERM, SIGINT, SIGHUP: with no answer running, the context's conversation goes to the store first; then the
-   process ends. */
+/* SIGTERM, SIGINT, SIGHUP with a store: taken by the parker from before the model loads. Once the server runs and
+   no answer is running, the context's conversation goes to the store first; then the process ends. */
+static server *volatile parked;
 static void *parker(void *arg) {
-    server *s = (server *)arg;
-    sigset_t set;
-    sigemptyset(&set); sigaddset(&set, SIGTERM); sigaddset(&set, SIGINT); sigaddset(&set, SIGHUP);
+    sigset_t *set = (sigset_t *)arg;
     int sig = 0;
-    sigwait(&set, &sig);
+    sigwait(set, &sig);
+    server *s = parked;
+    if (!s) _exit(128 + sig);                   /* still loading: nothing to keep */
     pthread_mutex_lock(&s->mu);
     int idle = s->serving == s->next_ticket;
     if (idle) s->next_ticket++;                 /* no answer starts after this */
     pthread_mutex_unlock(&s->mu);
-    if (idle && s->cfg->store) {
+    if (idle) {
         df_run_park(s->r);
         int n; size_t b;
         df_run_store_stats(s->r, &n, &b);
@@ -832,6 +833,14 @@ static void *parker(void *arg) {
     }
     fflush(stderr);
     _exit(0);
+}
+void datum_serve_signals(void) {
+    static sigset_t set;
+    sigemptyset(&set); sigaddset(&set, SIGTERM); sigaddset(&set, SIGINT); sigaddset(&set, SIGHUP);
+    pthread_t th;
+    if (pthread_sigmask(SIG_BLOCK, &set, NULL)) return;
+    if (pthread_create(&th, NULL, parker, &set)) { pthread_sigmask(SIG_UNBLOCK, &set, NULL); return; }
+    pthread_detach(th);
 }
 
 int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
@@ -846,14 +855,11 @@ int datum_serve(df_run *r, df_chat *c, datum_cfg *cfg) {
     s.loopback = !strcmp(cfg->host, "127.0.0.1") || !strcmp(cfg->host, "localhost") || !strcmp(cfg->host, "::1");
     pthread_mutex_init(&s.mu, NULL); pthread_cond_init(&s.cv, NULL);
     if (cfg->receipts) mkdir(cfg->receipts, 0755);
-    if (cfg->store) {                           /* blocked from main on (datum.c), before the card's threads: the parker takes them */
-        sigset_t set;
-        sigemptyset(&set); sigaddset(&set, SIGTERM); sigaddset(&set, SIGINT); sigaddset(&set, SIGHUP);
-        pthread_t th;
-        if (!pthread_sigmask(SIG_BLOCK, &set, NULL) && !pthread_create(&th, NULL, parker, &s)) pthread_detach(th);
+    if (cfg->store) {                           /* the parker (datum_serve_signals) may keep the start from here on */
         int n; size_t b;
         df_run_store_stats(r, &n, &b);
         fprintf(stderr, "datum: the store %s holds %d conversation start(s), %zu MiB of %d MiB\n", cfg->store, n, b >> 20, cfg->store_mb);
+        parked = &s;
     }
     struct addrinfo hints, *ai = NULL;
     memset(&hints, 0, sizeof hints);

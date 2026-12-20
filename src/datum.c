@@ -29,7 +29,6 @@
 #define isatty _isatty
 #define fileno _fileno
 #else
-#include <pthread.h>
 #include <unistd.h>
 #endif
 
@@ -144,6 +143,15 @@ static int cmd_feed(df_run *r, const datum_cfg *cfg, int32_t stop1, int32_t stop
     free(ids); free(t);
     if (bad) fprintf(stderr, "refused: forward pass failed\n");
     return bad ? 3 : 0;
+}
+
+/* The store, named by the model's files and the vision tower's (its rows are in the stored states). */
+static int store_open(df_run *run, const datum_cfg *cfg) {
+    const char *p[9];
+    int n = 0;
+    for (; n < cfg->n_paths; n++) p[n] = cfg->paths[n];
+    if (cfg->mmproj) p[n++] = cfg->mmproj;
+    return df_run_store(run, cfg->store, (size_t)cfg->store_mb << 20, p, n);
 }
 
 /* ---- main ---- */
@@ -279,14 +287,7 @@ int main(int argc, char **argv) {
     if (c && !strcmp(cmd, "feed")) { stop1 = df_chat_id(c, DF_IM_END); stop2 = df_chat_id(c, DF_EOT); }
     if (!strcmp(cmd, "feed") && cfg.max == 0) cfg.max = 256;
 
-#ifndef _WIN32
-    if (!strcmp(cmd, "serve") && cfg.store) {  /* before any thread starts (the card's, the loader's): every thread then
-                                                   leaves the stop signals to the server's parker, which stores the start */
-        sigset_t set;
-        sigemptyset(&set); sigaddset(&set, SIGTERM); sigaddset(&set, SIGINT); sigaddset(&set, SIGHUP);
-        pthread_sigmask(SIG_BLOCK, &set, NULL);
-    }
-#endif
+    if (!strcmp(cmd, "serve") && cfg.store) datum_serve_signals();
     df_run *run = df_run_open(cfg.target, cfg.paths, cfg.n_paths, cfg.ctx, cfg.keep, err, sizeof err);
     if (!run) { fprintf(stderr, "refused: %s\n", err); df_chat_close(c); return 3; }
     if (cfg.vis) {
@@ -310,7 +311,7 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(cmd, "feed")) df_run_stash(run, (size_t)cfg.stash_mb << 20);
     if ((!strcmp(cmd, "feed") || !strcmp(cmd, "serve")) && cfg.store &&
-        df_run_store(run, cfg.store, (size_t)cfg.store_mb << 20, cfg.paths, cfg.n_paths)) {
+        store_open(run, &cfg)) {
         fprintf(stderr, "refused: --store %s cannot be used\n", cfg.store); df_run_close(run); df_chat_close(c); return 3;
     }
     int rc;
