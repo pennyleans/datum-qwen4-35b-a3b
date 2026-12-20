@@ -85,6 +85,34 @@ static void scalars(void) {
     free(x);
 }
 
+/* A tiny operand can force an integer repair even when a different
+ * operand is a NaN or infinity. Only the NaN class matters on refusal. */
+static void exceptional(void) {
+    static const uint32_t values[] = {
+        0, 0x80000000, 1, 0x807fffff, 0x3f800000, 0xbf800000,
+        0x7f7fffff, 0xff7fffff, 0x7f800000, 0xff800000, 0x7fc00000, 0xffc00123
+    };
+    enum { E = sizeof values / sizeof *values, N = E*E*E };
+    for (int i = 0; i < N; i++) {
+        card.input[i*3] = values[i % E];
+        card.input[i*3+1] = values[i/E % E];
+        card.input[i*3+2] = values[i/(E*E)];
+    }
+    dispatch(&card, (Params){0,N,0,0}, (N+31)/32, 5*N);
+    size_t before = mismatches;
+    for (int i = 0; i < N; i++) {
+        float a = bits(card.input[3*i]), b = bits(card.input[3*i+1]), c = bits(card.input[3*i+2]);
+        float product = a*b;
+        float want[] = {a+b, product, fmaf(a,b,c), product+c, fmaf(a,b,c)};
+        for (int j = 0; j < 5; j++) {
+            uint32_t got = card.output[5*i+j];
+            if (isnan(want[j]) && isnan(bits(got))) continue;
+            compare("exceptional", 5*i+j, want[j], got);
+        }
+    }
+    printf("exceptional triples=%d mismatches=%zu\n", N, mismatches-before);
+}
+
 static void reductions(void) {
     enum { ROWS = 127, MAX_N = 2049 };
     static const int widths[] = {1, 31, 32, 33, 63, 64, 65, 97, 511, 2048, MAX_N};
@@ -115,6 +143,7 @@ int main(int argc, char **argv) {
     open_probe(&card, argv[1], argc == 3);
     uint64_t saved = rng;
     scalars();
+    exceptional();
     reductions();
     rng = saved;
     test_kernels = df_ref;

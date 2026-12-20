@@ -16,10 +16,23 @@ uint significand(uint u, out int e) {
     return m << d;
 }
 
-/* Finite a*b+c, one rounding. The leading bit of each aligned operand
+/* a*b+c, one rounding. The leading bit of each aligned finite operand
  * starts at 60. The 48-bit product is exact until alignment. When bits
  * fall off the right, cancellation can no longer expose them. */
 uint exactFma(uint a, uint b, uint c) {
+    /* A subnormal can trigger this path beside a nonfinite operand.
+     * Resolve the exceptional cases before extracting significands. */
+    const uint inf = 0x7f800000u, nan = 0x7fc00000u;
+    uint ax = a & magnitude, bx = b & magnitude, cx = c & magnitude;
+    if (max(ax, max(bx, cx)) >= inf) {
+        if (ax > inf || bx > inf || cx > inf) return nan;
+        if (ax == inf || bx == inf) {
+            uint product = ((a ^ b) & signBit) | inf;
+            if (ax == 0u || bx == 0u || (cx == inf && c != product)) return nan;
+            return product;
+        }
+        return c;
+    }
     int ea, eb, ec;
     uint ma = significand(a, ea), mb = significand(b, eb), mc = significand(c, ec);
     uint sp = (a ^ b) & signBit, sc = c & signBit;
