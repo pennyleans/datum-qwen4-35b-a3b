@@ -58,7 +58,7 @@ int df_card_options(int block, int block_wide, int block_deep, int f32_down, int
  * takes card memory for its buffers (about 2 MB on the 35B model). Nonzero on a bad count. */
 int df_card_slots(int n);
 /* For a prompt that needs only its last logits, all slots can share the output
- * buffer. Up to 2048 positions. A request for earlier logits then fails. */
+ * buffer. Up to 2048 positions. A request for earlier logits or CUDA drafting then fails. */
 int df_card_last_slots(int n);
 /* Before df_card_new: 1 (the default) lets a prefill pass run its coded products on the integer
  * tensor cores where the card has them (sm_80 on, with ptx/df_fwd80.ptx beside the PTX file); 0
