@@ -120,3 +120,8 @@ panel finished 0'''
         for bad in [text.replace('match live control','match live live'),text[:-2],
                     text.replace('batch 64','batch 128'),text.replace('10:03:00','10:00:00')]:
             self.assertRaises(ValueError,order,bad)
+
+    def test_cpu_coverage_boundary(self):
+        from coverage_live import reaches
+        for n,ids,expected in [(2051,[],False),(2052,[],True),(2051,[9],False),(2051,[9,1],True)]:
+            self.assertEqual(reaches(dict(n=n,ids=ids)),expected)

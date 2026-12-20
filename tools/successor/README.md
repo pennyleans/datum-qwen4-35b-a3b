@@ -1,6 +1,6 @@
 # Can a smaller Datum GT keep its answers?
 
-Private experiment, 20 December 2026. Keep the GT1 preview at `aa84eaf` and its original weights intact. The successor has separate CUDA prefill and decode prototypes. The placement experiments use the original GT1 checkpoint. See the [paired results](#three-complete-panels-and-one-interrupted-panel) and [decision](receipts/live/review.json). All three complete runs met the memory target. Both speed checks failed on each card. A fourth host produced inconsistent results.
+Private experiment, 20 December 2026. Keep the GT1 preview at `aa84eaf` and its original weights intact. The successor has separate CUDA prefill and decode prototypes. The placement experiments use the original GT1 checkpoint. The [four-pass selector](#what-changed-on-the-three-16-gb-cards) improved paired decode on all three GPUs. It met the prefill target on the 5070 Ti. All three saved 2,106 MiB of sampled VRAM at 64K, left more than 1 GiB free at a filled 96K and completed 128K. The cost is 4.13 GiB of pinned host RAM. The [earlier comparisons](#three-complete-panels-and-one-interrupted-panel) include an unexplained replay failure. This is development evidence. The confirmation set stays sealed.
 
 ## What counts
 
@@ -783,3 +783,26 @@ PYTHONPATH="$t" python3 -c 'import selection; print(selection.evaluate_joint())'
 ```
 
 Both builds passed the PTX instruction check. An initial refactor changed the separate host executable's bytes. We restored the original dispatch when the new option is off, then compared the rebuilt host and both PTX modules with the pinned smaller-grid build. All three matched. The opt-in host requires the new entry by name. Its normal PTX matched the tested CUDA module. The tensor-core module stayed identical.
+
+## What changed on the three 16 GB cards?
+
+The same four-pass selector and direct cell output ran on each GPU. We used the pinned GT1 model, table, cache and comparison executable. Each machine ran one warmup pair and three measured pairs with alternating order. The medians of each rate and of the three paired changes are calculated separately. Every pair matched GT1 on the digest of the final prompt scores and all 256 choices. Each row uses 65,281 prompt tokens and 255 decode steps. Prefill and decode exclude loading.
+
+| GPU | Batch | GT1 → selector prefill, tok/s | Paired change | GT1 → selector decode, tok/s | Paired change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [4060 Ti, Iowa](receipts/live/4060-compact/report.json) | 128 | 809.15 → 762.22 | −5.73% | 67.90 → 68.64 | +1.10% |
+| [5060 Ti, Connecticut](receipts/live/5060-compact/report.json) | 64 | 573.76 → 558.67 | −2.68% | 86.37 → 88.01 | +1.92% |
+| [5070 Ti, Iowa](receipts/live/5070-compact/report.json) | 64 | 946.06 → 951.27 | +0.55% | 133.97 → 140.76 | +5.06% |
+
+Each card saved 2,106 MiB in the 50 ms samples. The 5070 Ti cleared the prefill rule by only half a point on this workload. With three measured pairs, we read that as parity. Compare each GPU with its own reference. [Links under load](receipts/live/selection/links.log) ranged from PCIe 3 ×8 to PCIe 4 ×16.
+
+| GPU | 96K prefill / decode, tok/s | Free at 96K peak | 128K prefill / decode, tok/s | Free at 128K peak |
+| --- | ---: | ---: | ---: | ---: |
+| 4060 Ti, Iowa | 889.34 / 65.83 | 1,599 MiB | 852.19 / 64.05 | 1,139 MiB |
+| 5060 Ti, Connecticut | 865.35 / 82.16 | 1,587 MiB | 826.03 / 80.19 | 1,127 MiB |
+| 5070 Ti, Iowa | 1,531.49 / 134.06 | 1,484 MiB | 1,456.88 / 130.31 | 1,024 MiB |
+| [5070 Ti, Nebraska](receipts/live/5070-nebraska/report.json) | 1,832.88 / 140.07 | 1,385 MiB | 1,790.81 / 136.91 | 925 MiB |
+
+These are single fills at batch 256, with 98,049 or 130,817 input tokens and 255 forced steps. Each GPU matched the reference outputs. Each also passed its assigned 126,976-token edit under normal stopping. Nebraska repeated Iowa's edit. This is three distinct problems. Nebraska's 64K GT1 control requested 444,989,440 device bytes with only 388,104,192 available. We kept its completed rows and the failure. It has no paired speed result. Recheck with `python3 tools/successor/no_fit.py WORK GT1`.
+
+[Replay coverage](receipts/live/selection/coverage.json) checks the same 13 short development requests and a repeat on all three completed panels. Each agreed on 260 choices and the final prompt digests. The earlier x86-64 CPU receipt covers ten unique requests and a reset with 167 choices. None reaches the first sparse selection at 2,052 positions. Three longer CUDA rows within the short panel do. Matching four 2,048-token development documents checks 8,188 predictions per device, also below that boundary. Neither check establishes cross-backend long-context parity. Run `python3 tools/successor/coverage_live.py WORK`. A full same-weight comparison supports the pinned joint host and PTX via `--placement joint`.
