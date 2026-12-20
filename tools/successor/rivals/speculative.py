@@ -20,7 +20,7 @@ def command(arm,depth,prefix):
             +['-md','draft.gguf','--spec-type','draft-dflash2','--spec-draft-n-max','3',
               '--fit','off','--no-context-shift','--no-warmup','-ngl','99','-ncmoe',str(prefix),
               '-ot','per_layer_token_embd=CPU','-fa','on','-ctk','q8_0','-ctv','q8_0',
-              '-c',str(depth),'-np','1','-b','2048','-ub','512','-t',str(THREADS)])
+              '-c',str(depth + 256),'-np','1','-b','2048','-ub','512','-t',str(THREADS)])
 
 
 def parse(events,n,k):
@@ -34,12 +34,12 @@ def parse(events,n,k):
             if first is None:first=elapsed
             result.extend(data['tokens'])
         if data.get('stop'):final=data
-    if final is None or first is None:raise ValueError('empty stream or missing final event')
+    if final is None or not result or (k<0 and first is None):raise ValueError('empty stream or missing final event')
     stats=final['timings']
     if (stats['cache_n'] or stats['prompt_n']!=n or final.get('truncated')
         or stats['predicted_n']!=len(result) or not 0<len(result)<=abs(k)
         or (k<0 and len(result)!=-k)):
-        raise ValueError('truncated, cached or incomplete generation '+str(stats))
+        raise ValueError(f'incomplete row {len(result)} IDs, truncated={final.get("truncated")}, timings={stats}')
     if k<0 and not stats.get('draft_n',0):raise ValueError('no draft tokens')
     if not 0<=stats.get('draft_n_accepted',0)<=stats.get('draft_n',0):
         raise ValueError('invalid draft counts')
@@ -50,12 +50,17 @@ def one(line):
     n,budget,*prompt=map(int,line.split())
     if len(prompt)!=n:raise ValueError('truncated prompt')
     payload=dict(prompt=prompt,n_predict=abs(budget),temperature=0,ignore_eos=budget<0,
-                 cache_prompt=False,return_tokens=True,stream=True,seed=1024)
+                 cache_prompt=False,return_tokens=True,stream=budget<0,seed=1024)
     req=urllib.request.Request(URL+'/completion',data=json.dumps(payload).encode(),
                                headers={'Content-Type':'application/json'})
     events=[]
     start=time.monotonic()
     with urllib.request.urlopen(req,timeout=1250) as r:
+        if budget>0:
+            # Streamed incomplete UTF-8 sequences can omit IDs. Coding is untimed.
+            raw=json.load(r)
+            row=parse([(None,raw)],n,budget)
+            return dict(n=n,budget=budget,prompt=hashlib.sha256(struct.pack(f'<{n}i',*prompt)).hexdigest(),**row)
         for line in r:
             if line.startswith(b'data:') and line[5:].strip()!=b'[DONE]':
                 events.append((time.monotonic()-start,json.loads(line[5:])))
@@ -84,7 +89,11 @@ def trial(arm,depth,labels,prefix,end):
                 if time.time()+30>=end:raise TimeoutError()
                 raw=Path(label+'.ids').read_bytes().splitlines()
                 # Exclude the first prompt in every file, as in ordinary trials.
-                rows=[one(line) for line in raw]
+                try:
+                    rows=[one(line) for line in raw]
+                except (OSError,ValueError,KeyError) as exc:
+                    print('row failed',arm,label,str(exc)[:540],flush=True)
+                    continue
                 write(OUT/(arm+'-'+label+'.result'),dict(rows=rows,host=host_sample(server.pid)))
                 print('draft complete',arm,label,flush=True)
         finally:

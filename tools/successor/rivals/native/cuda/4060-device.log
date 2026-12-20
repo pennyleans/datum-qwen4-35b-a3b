@@ -1,0 +1,3 @@
+Synthetic scalar products matched: 3648
+GT1=32 GT2=91 tensors sampled, 650664 payload bytes
+Device and host products matched Datum CPU: 5862

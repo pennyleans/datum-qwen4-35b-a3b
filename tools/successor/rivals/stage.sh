@@ -8,7 +8,10 @@ x=$(realpath "$3")
 pack="$x/ordinary"
 mkdir "$pack"
 (cd "$x/frozen" && sha256sum -c "$here/inputs.sha" --quiet)
-cp "$x"/{SIZES,WEIGHTS} "$x"/frozen/*.ids "$here"/{physical.py,speculative.py} "$pack/"
+cp "$x"/{SIZES,WEIGHTS} "$x"/frozen/*.ids "$here/physical.py" "$pack/"
+cp "$here/spec-initial.py" "$pack/speculative.py"
+cp "$here/speculative.py" "$x/draft2.py"
+cp "$here"/{retry.sh,natural.py,natural.sh} "$x/"
 cp -r "$joint"/{base,tier,ptx,ptx8} "$pack/"
 cp -L "$app"/{stock-probe,llama-server,lib*.so.1,libllama-server-impl.so} "$pack/"
 cp -L /usr/lib/x86_64-linux-gnu/libgomp.so.1 "$pack/"
@@ -22,5 +25,6 @@ done
 ./llama-server --version
 ./stock-probe pieces "$x/surgical-preview.gguf" 2>../partial.log | sha256sum | grep '^ecc0ae626753c79b42ee83eea7731c48086864dac9e4d2085ce4ab466f817783 '
 sha256sum *.ids physical.py speculative.py WEIGHTS SIZES tier base ptx*/*.ptx lib*.so.1 libllama-server-impl.so stock-probe llama-server > MANIFEST
+cmp MANIFEST "$here/ordinary.sha"
 tar czf ../pack.tgz -- *
 ls -lh ../pack.tgz

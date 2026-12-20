@@ -1,0 +1,26 @@
+Archive 18e1bd7e513971330432b4d0f5b217cf5237dbc1
+Private reference 56f87df38276ac62d0de5971f04c05bba04567c2bee75fb8ac0b3bb48d579a18
+d61c6577905c3186be451d2c537e91435077c9827580d327c307105c5d611895  src/df_common.c
+9e26743d49fa1543618699e1fd94ce8d5056e3f8c534c624c7a5be7ad90ffb1e  src/df_ref.c
+e23fa6621e138eab37392fdeb467b127469f645ba854af47a8210add2b549007  src/df.h
+281a885d7eed0734aeef5cde96bfd9518c9a8f7519ccec784e10266f8d83cdb3  ../datum-gt-all.patch
+063e135e0290d3e83b74dc1bc95cf90a33c35a5c2aaaeb959ccd89b45b0e6a26  datum-gt-cuda.patch
+3257fe44ad2bcf2a91bef5b62da1eee0c782aa0c423c0f472c9be2090274d309  gt-check.cpp
+048b30ea03975d47332739c5f2d6af24d1caf6e0e90a0635b3595ccbdc6f6bdb  prepare.sh
+a553e149eba5569ab244c720329c09d293c09f2611c613238eba784805d1d312  replay.sh
+7bf889eccf33b870b96625e2428195692596081c6ce8c3b073507ec0f9ec5a45  verify.sh
+Cuda compilation tools, release 13.0, V13.0.88
+Build cuda_13.0.r13.0/compiler.36424714_0
+Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/datum/datum-gt.cu.o
+Building CUDA object ggml/src/ggml-cuda/CMakeFiles/ggml-cuda.dir/ggml-cuda.cu.o
+Synthetic scalar products matched: 3648
+GT1=32 GT2=91 tensors sampled, 650664 payload bytes
+Host arithmetic matched Datum CPU: 5862. No GPU run.
+ELF file    1: gt-check-device.1.sm_89.cubin
+ELF file    2: gt-check-device.2.sm_120a.cubin
+Device binary compiled only
+compute_89 PTX has rounded division, explicit FMA and warp reduction, no FTZ
+compute_120a PTX has rounded division, explicit FMA and warp reduction, no FTZ
+Primary staged device binary, compiled only
+0f3956ce23d8eafb5dcab6d20b3e617021f21d94dd4ef255920fcefa47879779  gt-check-device
+Extracted sm_89 and sm_120a cubins match the clean replay.

@@ -12,7 +12,7 @@ OUT=Path('outputs')
 ARMS=('datum','fit','stock')
 DEPTHS=(4096,65536,131072)
 THREADS=10
-CLIENT={'fit':['fit.gguf'],'stock':['ud.gguf','q8.gguf_file']}
+CLIENT={'fit':['fit.gguf'],'stock':['ud-00001-of-00002.gguf','q8.gguf_file']}
 SMI=['nvidia-smi','--query-gpu=memory.used,memory.free','--format=csv,noheader,nounits','-lms','50']
 
 
