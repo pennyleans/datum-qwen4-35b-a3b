@@ -28,18 +28,33 @@ def verify_run(folder, split):
     return receipt
 
 
+# The copy-grid candidates differ in the host launch dimensions, with shared joint PTX.
+COPY_GRIDS = {f'cp{i}': 'cpconfirm.manifest' for i in range(1, 7)}
+COPY_MANIFEST_SHA256 = '4d5ea2c547504865927cad5d622c40ba972a4fe4d57c56b7f88b0fbf3150c312'
+
 PLACEMENTS={'serial':'serial.manifest','overlap':'overlap/manifest','step':'step.manifest',
             'resolve':'isolate.manifest','fused':'fused.manifest','groups':'groups.manifest',
             'direct':'direct.manifest','hit':'hit.manifest','combo':'combo.manifest',
-            'narrow':'narrow.manifest','compact':'compact.manifest','thin':'thin.manifest','joint':'joint.manifest'}
+            'narrow':'narrow.manifest','compact':'compact.manifest','thin':'thin.manifest','joint':'joint.manifest',
+            **COPY_GRIDS}
 
 
 def check_placement(base,trial,placement):
     if placement not in PLACEMENTS:
         raise ValueError("unknown expert schedule")
     manifest=HERE/'receipts/live'/PLACEMENTS[placement]
-    files={k:v for v,k in (s.split() for s in manifest.read_text().splitlines())}
-    for row,exe,ptx in ((base,'base','ptx8'),(trial,'tier','ptx')):
+    data=manifest.read_bytes()
+    candidate='tier'
+    if placement in COPY_GRIDS:
+        if hashlib.sha256(data).hexdigest()!=COPY_MANIFEST_SHA256:
+            raise ValueError("changed copy-grid manifest")
+        candidate=placement
+        for row,label in ((base,'control'),(trial,placement)):
+            if (row.get('placement',label)!=label or type(row.get('kv')) is not int or
+                    type(row.get('batch')) is not int or not 1<=row['batch']<=8192):
+                raise ValueError("invalid copy-grid settings")
+    files={k:v for v,k in (s.split() for s in data.decode().splitlines())}
+    for row,exe,ptx in ((base,'base','ptx8'),(trial,candidate,'ptx')):
         required=dict(binary=files[exe],ptx=files[ptx+'/df_fwd.ptx'],
                       ptx80=files[ptx+'/df_fwd80.ptx'],backend='cuda',kv=8,
                       table=TARGETS['table'],model=TARGETS['weights'])

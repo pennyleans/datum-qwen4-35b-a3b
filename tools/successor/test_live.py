@@ -91,7 +91,7 @@ class IdentityTests(unittest.TestCase):
                             ptx80=files[prefix+'/df_fwd80.ptx'],kv=8,model=TARGETS['weights'],
                             table=TARGETS['table'],backend='cuda',batch=128,placement=key)
             base=arm('base','ptx8','control')
-            new=arm('tier','ptx',profile)
+            new=arm(profile if profile in files else 'tier','ptx',profile)
             check_placement(base,new,profile)
             self.assertNotEqual(label(base),label(new))
             self.assertRaises(ValueError,check_placement,base,base,profile)
