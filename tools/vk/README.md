@@ -102,3 +102,19 @@ Adding the pinned BF16 projector selects a repeated image request with
 `fixtures/vis.png` instead. These are functional tests of the mixed
 graph, with a 512-token context. They do not compare GT1 service output
 to a second implementation. Use the forward check for the logits pin.
+
+## Short control
+
+Run `sh tools/vk/forward.sh --control MODEL TABLE` with the stock
+UD-IQ4_XS model and Q8_0 table. Use `VK_WEIGHT_MIB` to set the pool
+and leave `VK_AUDIT` unset. The first pass checks all 7,946,240 logits
+against `model_logits`. Three timed passes reset the context, keep the
+weight pool warm, request the last prompt row and decode 27 steps. Each
+pass checks all returned logit rows and greedy picks against the first.
+The timers include greedy selection and exclude the digest checks.
+
+For a short comparison, use the same files, `fixtures/model.txt` (five
+tokens), a context of 512, greedy sampling and 28 outputs (one pick from
+the prompt plus 27 decode steps) on the other runtime. Report the backend,
+placement, cache settings and whether the weights were warm. A five-token
+prompt does not measure sustained prefill on the 4,566-token fixture.
