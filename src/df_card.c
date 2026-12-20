@@ -936,11 +936,11 @@ int df_card_last_slots(int n) {
     return 0;
 }
 int df_card_place(int on) { opt_place = on != 0; return on != 0 && on != 1; }
+int df_card_kv(int fmt) { opt_kv = fmt; return fmt != 0 && fmt != 16 && fmt != 8 && fmt != 3; }
 int df_card_host_release(int on) { opt_host_release = on != 0; return on != 0 && on != 1; }
 size_t df_card_host_released(void) { return host_released; }
 #ifndef DF_INFERENCE
 int df_card_regs(int n) { opt_regs = n; return n < 0 || n > 255; }
-int df_card_kv(int fmt) { opt_kv = fmt; return fmt != 0 && fmt != 16 && fmt != 8 && fmt != 3; }
 #endif
 int df_card_tensor(int on) {
     if (on != 0 && on != 1) return 1;

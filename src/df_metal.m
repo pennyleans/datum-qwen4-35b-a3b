@@ -1354,7 +1354,6 @@ void df_card_trace(df_card *c, df_layer_fn fn, void *user) {
 }
 void df_card_profile(df_card *c, int on) { c->profile = on; }
 int df_card_regs(int n) { opt_regs = n; return n < 0 || n > 255; }
-int df_card_kv(int fmt) { opt_kv = fmt; return fmt != 0 && fmt != 16 && fmt != 8 && fmt != 3; }
 int df_card_tensor_on(const df_card *c, uint8_t sha[32]) { (void)c; (void)sha; return 0; }
 void df_card_kernel_times(df_card *c, int on) { c->kprof = on; }
 int df_card_dry(df_card *c, const char *probe_ptx) {
@@ -1384,6 +1383,7 @@ int df_card_last_slots(int n) {
     opt_slots = n; opt_last = 1;
     return 0;
 }
+int df_card_kv(int fmt) { opt_kv = fmt; return fmt != 0 && fmt != 16 && fmt != 8 && fmt != 3; }
 int df_card_place(int on) { opt_place = on != 0; return on != 0 && on != 1; }
 int df_card_tensor(int on) { if (on != 0 && on != 1) return 1; opt_tensor = on; return 0; }
 /* Metal batches all launches of a step into a single MTLComputeCommandEncoder automatically. */
