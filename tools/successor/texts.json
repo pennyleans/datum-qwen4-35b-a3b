@@ -1,0 +1,154 @@
+[
+  {
+    "group": "code",
+    "repo": "python/cpython",
+    "commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+    "license": "PSF-2.0",
+    "path": "Lib/zipfile/__init__.py",
+    "sha256": "4743478681682a016952618173451379e6d66b8f6d44c1e676bd3c97ad2213e3"
+  },
+  {
+    "group": "code",
+    "repo": "python/cpython",
+    "commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+    "license": "PSF-2.0",
+    "path": "Lib/tracemalloc.py",
+    "sha256": "c2cc84a05b824df79840c98729a0e94ef8909b11c528a1b2c5a00aa436b97b25"
+  },
+  {
+    "group": "code",
+    "repo": "python/cpython",
+    "commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+    "license": "PSF-2.0",
+    "path": "Lib/warnings.py",
+    "sha256": "5cc9b8e41a54e5bad7b09b11116d7d9f4dc3f442ecd80305ead48f9c51b90846"
+  },
+  {
+    "group": "code",
+    "repo": "python/cpython",
+    "commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+    "license": "PSF-2.0",
+    "path": "Lib/uuid.py",
+    "sha256": "691ddd2e6e471a01736c6a43bed7f193bbe4dde8e8a02dac47b061a06cfc8686"
+  },
+  {
+    "group": "code",
+    "repo": "python/cpython",
+    "commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+    "license": "PSF-2.0",
+    "path": "Lib/mimetypes.py",
+    "sha256": "20cd209cbab03d393ebcd1b81719dcd062d9981fc981ad2d785a51092bab9a2c"
+  },
+  {
+    "group": "algorithms",
+    "repo": "python/cpython",
+    "commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+    "license": "PSF-2.0",
+    "path": "Lib/numbers.py",
+    "sha256": "ac381960a3dc1db0498b0bd43d8ef278d6599713121a186b153ff09d9552e0db"
+  },
+  {
+    "group": "algorithms",
+    "repo": "python/cpython",
+    "commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+    "license": "PSF-2.0",
+    "path": "Lib/random.py",
+    "sha256": "9c32afbb4e316c43468ccdb77212f26054f9d86a4571ab894517d640b8a74f09"
+  },
+  {
+    "group": "algorithms",
+    "repo": "python/cpython",
+    "commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+    "license": "PSF-2.0",
+    "path": "Lib/codecs.py",
+    "sha256": "514b00fe93120b4face4508351aa9f1246ecc808c4da3e599dfee7430fe459f9"
+  },
+  {
+    "group": "algorithms",
+    "repo": "python/cpython",
+    "commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+    "license": "PSF-2.0",
+    "path": "Lib/gzip.py",
+    "sha256": "d9db047fb48aa966762b81eb1ed107da1b44d30191b85ff1537fbea0ca6d07b1"
+  },
+  {
+    "group": "prose",
+    "repo": "python/cpython",
+    "commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+    "license": "PSF-2.0",
+    "path": "Doc/library/asyncio-task.rst",
+    "sha256": "5c12e0501aeeb698944c81be9c8d96dbe498440f8b2b34bef0ec3620b8842c8c"
+  },
+  {
+    "group": "prose",
+    "repo": "python/cpython",
+    "commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+    "license": "PSF-2.0",
+    "path": "Doc/library/contextlib.rst",
+    "sha256": "b71c680794ae0e32000e25e9986d3f9a09b0964e7716bf42ce1744bdc7e7f4d7"
+  },
+  {
+    "group": "prose",
+    "repo": "python/cpython",
+    "commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+    "license": "PSF-2.0",
+    "path": "Doc/library/functools.rst",
+    "sha256": "a3f0dffd4973d3c0902107dbb67ead54af934a1d43ba5552e590c69f233f817a"
+  },
+  {
+    "group": "prose",
+    "repo": "python/cpython",
+    "commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+    "license": "PSF-2.0",
+    "path": "Doc/library/unittest.rst",
+    "sha256": "c582c777f4605bf749cd3cddd21a24cdbeab592c8995135d0cc38b7c51f106bf"
+  },
+  {
+    "group": "prose",
+    "repo": "python/cpython",
+    "commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+    "license": "PSF-2.0",
+    "path": "Doc/library/datetime.rst",
+    "sha256": "01c546324e5436cd8ac2b05ba684a1cdc41724f357946b61cfbe39d40da94ef6"
+  },
+  {
+    "group": "prose",
+    "repo": "python/cpython",
+    "commit": "067145177975eadd61a0c907d0d177f7b6a5a3de",
+    "license": "PSF-2.0",
+    "path": "Doc/library/zoneinfo.rst",
+    "sha256": "84e81652d1971ee8c54fcf5b3745539d23b4bea80318a8822980b5bfe002f474"
+  },
+  {
+    "group": "french",
+    "repo": "python/python-docs-fr",
+    "commit": "dda0482a5960c8ede02857231a94aa8c61be35e8",
+    "license": "PSF-2.0 (translations CC0-1.0)",
+    "path": "library/json.po",
+    "sha256": "5798f0107a2ace081e4356cb4c9903714148e1d930632e757f90b0d51e31c40f"
+  },
+  {
+    "group": "french",
+    "repo": "python/python-docs-fr",
+    "commit": "dda0482a5960c8ede02857231a94aa8c61be35e8",
+    "license": "PSF-2.0 (translations CC0-1.0)",
+    "path": "library/string.po",
+    "sha256": "5606e9199df5c52d15f2ef4b26a2057c8a4feae633179b0865e8572581c6004b"
+  },
+  {
+    "group": "french",
+    "repo": "python/python-docs-fr",
+    "commit": "dda0482a5960c8ede02857231a94aa8c61be35e8",
+    "license": "PSF-2.0 (translations CC0-1.0)",
+    "path": "library/csv.po",
+    "sha256": "2e2905cecffc012a2ae570be034c297095c2cd28822f385cbafe6ed39791c4c7"
+  },
+  {
+    "group": "french",
+    "repo": "python/python-docs-fr",
+    "commit": "dda0482a5960c8ede02857231a94aa8c61be35e8",
+    "license": "PSF-2.0 (translations CC0-1.0)",
+    "path": "library/multiprocessing.po",
+    "sha256": "c11d7b8f9cfbdea63c14bda5f03887de2646789b7f37064799f35f46d53279cb"
+  }
+]

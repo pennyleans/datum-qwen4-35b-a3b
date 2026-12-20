@@ -1,0 +1,71 @@
+{
+  "pilot": {
+    "math": [
+      0,
+      12
+    ],
+    "reasoning": [
+      2,
+      12
+    ],
+    "instructions": [
+      0,
+      12
+    ],
+    "french": [
+      11,
+      12
+    ],
+    "japanese": [
+      5,
+      12
+    ],
+    "code": [
+      12,
+      12
+    ],
+    "edit-8K": [
+      1,
+      1
+    ],
+    "edit-32K": [
+      1,
+      1
+    ],
+    "edit-64K": [
+      1,
+      1
+    ],
+    "edit-96K": [
+      1,
+      1
+    ],
+    "edit-128K": [
+      1,
+      1
+    ]
+  },
+  "secondary": {
+    "math": 9,
+    "instructions": 12,
+    "french": 11,
+    "japanese": 12,
+    "reasoning": 2
+  },
+  "function_names": {
+    "function": [
+      4,
+      6
+    ]
+  },
+  "capacity": {
+    "prompt": 130817,
+    "steps": 255,
+    "prefill": 1392.0053953296156,
+    "decode": 101.29138809762341,
+    "picks": "65e3ffda00aed92013731813945abc94783e6939e6ed99efad224b073cac3f50"
+  },
+  "predictions": 49128,
+  "nats": 0.9640490562447221,
+  "hits": 38053
+}

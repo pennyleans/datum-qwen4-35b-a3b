@@ -1,0 +1,25 @@
+{
+  "reference": "aa84eafe3473e5701c009fc2ad4031f0cf671be0e3f21339d6dbd4fc6a20e5a4",
+  "primary": "RTX 4060 Ti",
+  "replicate": [
+    "RTX 5060 Ti",
+    "RTX 5070 Ti"
+  ],
+  "memory_class_gib": 16,
+  "matched_saving_mib": 2048,
+  "matched_context": 65536,
+  "free_mib_at_98304": 1024,
+  "capacity": [
+    98304,
+    131072
+  ],
+  "steps": 255,
+  "min_prefill_ratio": 1.0,
+  "min_decode_ratio": 1.0,
+  "max_relative_nll_change": 0,
+  "min_solve_delta_pp": 0,
+  "minimum_measured_pairs": 3,
+  "within_format_exact": true,
+  "weights": "72538268a5d9b13be002a9d7c25c37a2205b2e194055f430ca95c203d9ea5f36",
+  "table": "c7810a7696496ec26a029b2dd9b430cbaf38fc37647292a7e55474f2a3354c34"
+}

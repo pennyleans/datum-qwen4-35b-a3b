@@ -1,0 +1,154 @@
+{
+  "fit_weights": 393216,
+  "book": "d4a4466d236e484335232f358198cb4c22bac1ce3cc67cfbce2eb23c847cff7d",
+  "source": [
+    {
+      "layer": 12,
+      "expert": 17,
+      "name": "12-17-gate_up_proj.bf16",
+      "shape": [
+        1024,
+        2048
+      ],
+      "sha256": "ceaec32e6291e3190a252fed375872940dcd3683a403f2dcfb903b35e6c32a14"
+    },
+    {
+      "layer": 12,
+      "expert": 17,
+      "name": "12-17-down_proj.bf16",
+      "shape": [
+        2048,
+        512
+      ],
+      "sha256": "df24d19bcdf31b2e04812aab67972841f34ad8061f5b438fdd0b2e983163f323"
+    },
+    {
+      "layer": 18,
+      "expert": 53,
+      "name": "18-53-gate_up_proj.bf16",
+      "shape": [
+        1024,
+        2048
+      ],
+      "sha256": "441db8b7dc02de768d20bb80712d028d060c272ef6adb23a636c7f80f55ef439"
+    },
+    {
+      "layer": 18,
+      "expert": 53,
+      "name": "18-53-down_proj.bf16",
+      "shape": [
+        2048,
+        512
+      ],
+      "sha256": "c169f2d215145b4cf7ae76a475d6dc5402f34942c40b8bef84be681fa684962c"
+    },
+    {
+      "layer": 24,
+      "expert": 91,
+      "name": "24-91-gate_up_proj.bf16",
+      "shape": [
+        1024,
+        2048
+      ],
+      "sha256": "541fe66a372db44f1da050682ae13e6fafd63f90c421a4479badaa7f9b3d9228"
+    },
+    {
+      "layer": 24,
+      "expert": 91,
+      "name": "24-91-down_proj.bf16",
+      "shape": [
+        2048,
+        512
+      ],
+      "sha256": "bf2634ba37a9fdd85a669b05cf7daac1304d57f31e015b228f6284b5f2f4417b"
+    },
+    {
+      "layer": 30,
+      "expert": 127,
+      "name": "30-127-gate_up_proj.bf16",
+      "shape": [
+        1024,
+        2048
+      ],
+      "sha256": "c5a67a4b4ea115d4a27f86f4151ff0d3d03622c2e120bbc20d88e66767c04723"
+    },
+    {
+      "layer": 30,
+      "expert": 127,
+      "name": "30-127-down_proj.bf16",
+      "shape": [
+        2048,
+        512
+      ],
+      "sha256": "4bd71b88c4605e7dbab7ce9f08190b0c21f4f48fa3ff344ed6f925da066b3101"
+    }
+  ],
+  "rows": [
+    {
+      "layer": 24,
+      "projection": "gate",
+      "weights": 65536,
+      "relative_squared_error": {
+        "three": 0.17772772874649295,
+        "five": 0.0714370974055969,
+        "nine": 0.023207517857766514,
+        "table": 0.04413852928899045
+      }
+    },
+    {
+      "layer": 24,
+      "projection": "up",
+      "weights": 65536,
+      "relative_squared_error": {
+        "three": 0.1774168997026294,
+        "five": 0.07146717471702754,
+        "nine": 0.023119884153875843,
+        "table": 0.04383275942996907
+      }
+    },
+    {
+      "layer": 24,
+      "projection": "down",
+      "weights": 65536,
+      "relative_squared_error": {
+        "three": 0.17838188557668685,
+        "five": 0.07230016345958959,
+        "nine": 0.023410178537271484,
+        "table": 0.04402963100997083
+      }
+    },
+    {
+      "layer": 30,
+      "projection": "gate",
+      "weights": 65536,
+      "relative_squared_error": {
+        "three": 0.17804015201423418,
+        "five": 0.07175049558662584,
+        "nine": 0.023198399304117934,
+        "table": 0.04409484542200348
+      }
+    },
+    {
+      "layer": 30,
+      "projection": "up",
+      "weights": 65536,
+      "relative_squared_error": {
+        "three": 0.17768943704742768,
+        "five": 0.07135430923475503,
+        "nine": 0.023147886727014157,
+        "table": 0.04365639796076455
+      }
+    },
+    {
+      "layer": 30,
+      "projection": "down",
+      "weights": 65536,
+      "relative_squared_error": {
+        "three": 0.17765971342452824,
+        "five": 0.07193014673981736,
+        "nine": 0.02347080278766724,
+        "table": 0.044195856873438175
+      }
+    }
+  ]
+}

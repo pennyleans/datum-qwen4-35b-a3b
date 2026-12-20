@@ -1,0 +1,4 @@
+tiny GT CPU == CUDA at batch 1, 32, 128 0 0 4f6fd3900629
+tiny GT CPU == CUDA at batch 1, 32, 128 0 -16 4f6fd3900629
+tiny GT CPU == CUDA at batch 1, 32, 128 8 0 5060865bae9e
+tiny GT CPU == CUDA at batch 1, 32, 128 8 -16 5060865bae9e

@@ -1,0 +1,9 @@
+gpu: OK
+m3: OK
+ptx8/df_fwd.ptx: OK
+ptx8/df_fwd80.ptx: OK
+pilot.ids: OK
+loss.ids: OK
+base.sha: OK
+table.sha: OK
+p1.ids: OK
