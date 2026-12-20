@@ -1,0 +1,402 @@
+[
+  {
+    "layer": 2,
+    "expert": 59,
+    "name": "2-59-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "52c5e697399eb15ec495d1d47c0335a2141c61f892b048287ef95ab9d076ae48"
+  },
+  {
+    "layer": 2,
+    "expert": 59,
+    "name": "2-59-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "58e718bd83b5549f004f45e0b030d976254969e9fe6143e9255dd8b3cd8ec249"
+  },
+  {
+    "layer": 2,
+    "expert": 2,
+    "name": "2-2-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "1162d4adcea272aab9052c0c10efd61bcc71b1b16570d17e4e81bb449200f1b8"
+  },
+  {
+    "layer": 2,
+    "expert": 2,
+    "name": "2-2-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "99bf8c64c10131906f8ddac8de6190093cc72c23b320e8084582a6bf757b9243"
+  },
+  {
+    "layer": 7,
+    "expert": 238,
+    "name": "7-238-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "5c0b12f8e17c29eb4fd23972f334e5cf96f95e170e359158e5741bf3026f1331"
+  },
+  {
+    "layer": 7,
+    "expert": 238,
+    "name": "7-238-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "c4ca5ec1072faf8e1220c06b537ff6baca858e65cab248d04c29c7bbb25784b4"
+  },
+  {
+    "layer": 7,
+    "expert": 195,
+    "name": "7-195-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "8f3ff72df91838e0c62868e93917d7b8dbab8afa89296b803f913153d79a372c"
+  },
+  {
+    "layer": 7,
+    "expert": 195,
+    "name": "7-195-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "5c66937b207dc0cbd4398c226566e9746688ba99aa58cdfc0a9c7918e5df90ae"
+  },
+  {
+    "layer": 14,
+    "expert": 104,
+    "name": "14-104-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "af8d9e6454f6ebf9425aeecb303dfb5783d12fa0b6a192f8da93793e5c3200f1"
+  },
+  {
+    "layer": 14,
+    "expert": 104,
+    "name": "14-104-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "a4b3651da0cd4437c69c8fcc31d59cf45d30696a7c7c5436fe7ceb12eb90fa0a"
+  },
+  {
+    "layer": 14,
+    "expert": 115,
+    "name": "14-115-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "d353afe626b3d071cb03680c4c8f00f93f772d4976accd3359d4bd646fc56998"
+  },
+  {
+    "layer": 14,
+    "expert": 115,
+    "name": "14-115-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "5859fc2ff3f0262c17834a434bf4a736e18febaf899fae2cc2adada432a7409b"
+  },
+  {
+    "layer": 22,
+    "expert": 167,
+    "name": "22-167-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "6b9946fc2f562346f01a27730fab4b24c588ae33e9044c91bdc3739ad8a41b71"
+  },
+  {
+    "layer": 22,
+    "expert": 167,
+    "name": "22-167-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "e8fc50f8c49e1554781e714e838834682aaa6948366e70910f0b4404c90328ee"
+  },
+  {
+    "layer": 22,
+    "expert": 238,
+    "name": "22-238-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "13871d691ea1d795ef44acd60e3a22c0bbc9c2cc55c75c0e1998381916d4bc7b"
+  },
+  {
+    "layer": 22,
+    "expert": 238,
+    "name": "22-238-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "3b4b9afda068c1c3da3d2e5c6c75ed447cab71fc6451f745af84fb08e83fbc42"
+  },
+  {
+    "layer": 24,
+    "expert": 125,
+    "name": "24-125-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "f9178809b82bccc5fe5e21345345e42bd192c27ef624d11e75d05482300a02ab"
+  },
+  {
+    "layer": 24,
+    "expert": 125,
+    "name": "24-125-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "82c2c56d4ac084d993220d17a16ca4bfe9efd4066c65515f51f883619a12970a"
+  },
+  {
+    "layer": 24,
+    "expert": 66,
+    "name": "24-66-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "442c401f7704331ce6f31fa54eda28c3d392deaf8dc6f50dd6e23b5c2e025a1c"
+  },
+  {
+    "layer": 24,
+    "expert": 66,
+    "name": "24-66-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "0ba98478b10cf66d93e7c0e1839eeb9487b7d7ae42f9a39e264d7f280a496289"
+  },
+  {
+    "layer": 27,
+    "expert": 36,
+    "name": "27-36-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "996391a8909123c50beaeba0bc45f6b67d7fe3c585c07e1dd65cbc59ced40630"
+  },
+  {
+    "layer": 27,
+    "expert": 36,
+    "name": "27-36-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "4109b87ad4a79fd3fac8cee2bdc4e2af643a4b8836a1bd617d2de1d2ac4d37a6"
+  },
+  {
+    "layer": 27,
+    "expert": 183,
+    "name": "27-183-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "712ff044d0c547e016b7f62abcee586c2c30551d9bae0e46f1caacc6f2e0860c"
+  },
+  {
+    "layer": 27,
+    "expert": 183,
+    "name": "27-183-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "265d7f65643cea2b67716fb568dcc3e0f98f9803550d4b34616b8fc56622c657"
+  },
+  {
+    "layer": 30,
+    "expert": 140,
+    "name": "30-140-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "610263638910ab7c516aa37d8717225c012ee0f0ed761dda3dff7bb65bcbd38d"
+  },
+  {
+    "layer": 30,
+    "expert": 140,
+    "name": "30-140-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "2470ea1bb397416d42a70e4567baa34dada6b9e08030d122b50d0ce0592c1837"
+  },
+  {
+    "layer": 30,
+    "expert": 177,
+    "name": "30-177-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "811b513d2de1ab2bc0afbfd12211b83b14c631f780e2f10c8993944a20657867"
+  },
+  {
+    "layer": 30,
+    "expert": 177,
+    "name": "30-177-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "bf89a57b2b1e8db3c8cb881d4fb59f50fc67a254906782b0c4f04678c4a704e1"
+  },
+  {
+    "layer": 33,
+    "expert": 168,
+    "name": "33-168-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "59789597ea15f228934af5f8697d733e72d2671debd64cf70cd12b48492c73e0"
+  },
+  {
+    "layer": 33,
+    "expert": 168,
+    "name": "33-168-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "23035d2a6476b0847693e40a3556656a423c318b542651fda61f1b3c12243f9d"
+  },
+  {
+    "layer": 33,
+    "expert": 199,
+    "name": "33-199-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "8f289191c981b05571c9331b666bbc954a03454c320001d3b87c2fbd1acbca38"
+  },
+  {
+    "layer": 33,
+    "expert": 199,
+    "name": "33-199-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "a75f9443792f71793384777f71942284a2ce35a57c4ebaad2dde2c40b68961fe"
+  },
+  {
+    "layer": 36,
+    "expert": 123,
+    "name": "36-123-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "082bf2de9a7cdc7247b2312ac55e587af7f733590abc98f7cb548e5d6c812c8a"
+  },
+  {
+    "layer": 36,
+    "expert": 123,
+    "name": "36-123-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "ca92200ea167eb0d94eba943bc46d863d69b135b1dca4a6fcc0abd5c58a618cf"
+  },
+  {
+    "layer": 36,
+    "expert": 40,
+    "name": "36-40-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "7fb4475aa802f63607d6d1334faeb1258db19660cfb0c57c6f784040b11b574d"
+  },
+  {
+    "layer": 36,
+    "expert": 40,
+    "name": "36-40-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "c22b3970916060186ba26e36dc92669e9839debc82d649f6171712932fcf7b30"
+  },
+  {
+    "layer": 39,
+    "expert": 154,
+    "name": "39-154-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "7221bf225086bf78da86c44d7b43c1206afde43c8fd51908099ac1c35b3e41dd"
+  },
+  {
+    "layer": 39,
+    "expert": 154,
+    "name": "39-154-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "bcb6bfec4d010701db3115252427d6eef273be81b0a70949bc0bf2f7928a2234"
+  },
+  {
+    "layer": 39,
+    "expert": 248,
+    "name": "39-248-gate_up_proj.bf16",
+    "shape": [
+      1024,
+      2048
+    ],
+    "sha256": "f864f0aedffc891bb14a62fec4fb169ddfdc1f14bb34dfd662cdc54b02955c34"
+  },
+  {
+    "layer": 39,
+    "expert": 248,
+    "name": "39-248-down_proj.bf16",
+    "shape": [
+      2048,
+      512
+    ],
+    "sha256": "0c797aa6f37ebf9f0d58e4c7e7ef189151ba13c8baea5492322fcaee48b0ace7"
+  }
+]

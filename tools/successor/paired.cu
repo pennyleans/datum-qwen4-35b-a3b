@@ -21,9 +21,10 @@ DEV const u32 *cache_table(const u32 *book) {
     return buf;
 }
 
+template<int Width=2048>
 DEV float compact_dot(const u8 *row,const u8 *x,const u32 *table,int s) {
     float acc=0;
-    UNROLL_ALL for (int k=s;k<64;k+=32) {
+    UNROLL_ALL for (int k=s;k<Width/32;k+=32) {
         const u8 *blk=row+84*(k>>3);
         const int j=k&7;
         const u8 *p=blk+12+j*8;
@@ -35,7 +36,7 @@ DEV float compact_dot(const u8 *row,const u8 *x,const u32 *table,int s) {
             sa=dp4(table[((lo>>(8*i))&255)|(((flags>>i)&1)<<8)],a[i],sa);
             sb=dp4(table[((hi>>(8*i))&255)|(((flags>>(4+i))&1)<<8)],b[i],sb);
         }
-        const float scale=W_HALF(ld32(blk)&65535)*((const float *)(x+2048))[k];
+        const float scale=W_HALF(ld32(blk)&65535)*((const float *)(x+Width))[k];
         acc=FMA((float)((int)(i8)blk[4+j]*(sa+sb)),scale,acc);
     }
     return acc;

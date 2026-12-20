@@ -88,7 +88,7 @@ def scales(s):
     return d,ls,(d.astype(np.float32)*ls).reshape(-1,1)
 
 
-def trial(x, table):
+def trial(x, table, fields=False):
     # Six starting scales and three rounds for the scalar comparisons, as in quant_gt.
     if type(table) is int:
         _,_,s=scales(fit_scale(x,table))
@@ -111,6 +111,8 @@ def trial(x, table):
     blob=vector_pack(codes,bits)
     if not np.array_equal(vector_unpack(blob,bits),codes) or blob.nbytes+d.nbytes+ls.nbytes+2*len(d)!=(12+bits*8)*len(d):
         raise RuntimeError("packing")
+    if fields:
+        return d,ls,codes
     return book[vector_unpack(blob,bits)].reshape(-1,32)*s
 
 

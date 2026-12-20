@@ -1,0 +1,29 @@
+{
+  "model": "72538268a5d9b13be002a9d7c25c37a2205b2e194055f430ca95c203d9ea5f36",
+  "table": "c7810a7696496ec26a029b2dd9b430cbaf38fc37647292a7e55474f2a3354c34",
+  "binary": "7c4f220639ccee223dd44c493b8f20e5cac26eb64e8f83199673618acde071f6",
+  "ptx": "96f16d5209647b0181e8bbad398e9b7d23813a628c4c5653df33b6a6dc752c28",
+  "backend": "cuda",
+  "kv": 8,
+  "batch": 768,
+  "batches": {
+    "dev": {
+      "ctx": 131072,
+      "batch": 768,
+      "questions": "efbc51926cfb7b8dd9028a4b068ad6140a2b1248b3bf197e17fae32809651733",
+      "output": "d08f7d082900283916cefbaa63195620772894308cfd9fb9d0b0027192c12710"
+    },
+    "g0": {
+      "ctx": 2048,
+      "batch": 256,
+      "questions": "492bfa9960e41548eaff34aaf8774a7039f8600d70c360b5d2700006ba61204a",
+      "output": "e06425c0f9a44562221cf593fdbf384066735600c54606f53b837603485cc45d"
+    },
+    "december": {
+      "ctx": 4096,
+      "batch": 256,
+      "questions": "f9b58fbb8034b51152c360d6d199f1e537df76e75b801ea8e0b82c775a881c8c",
+      "output": "8b8028e63570067ba068ec37340f0bf9f38f44cf331f1fd4b38a63d954c86a13"
+    }
+  }
+}

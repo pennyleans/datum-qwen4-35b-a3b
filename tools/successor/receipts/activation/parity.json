@@ -1,0 +1,11 @@
+{
+  "experts": 20,
+  "inputs_per_expert": 32,
+  "gt1_swiglu": 327680,
+  "vq9_swiglu": 327680,
+  "vq9_down": 1310720,
+  "binary": "84896009a5f0193c8d4ed3641ff02fb119aac4a310d905905b0fe94120e8367b",
+  "ptx": "760bfe757b269b3d1166d903bec741d59322454cb390226470cc4f7b565b0abd",
+  "inputs": "dab1aeded504bd025c2e288a13c1391fe01866db6b04a80470ed4fe92535b00f",
+  "outputs": "3dc7da90154dbf9e34560fc12e5af7d53a11c19ba46e4dcb25d6a8dc8e0b66d0"
+}

@@ -47,7 +47,7 @@ For confirmation use `confirm` on all four commands with fresh output paths. On 
 - **Likelihood** uses the reference continuation and stable log-sum-exp over all vocabulary scores. Report token-weighted loss and uncertainty across documents. Equal top choices alone do not establish equal loss.
 - **Other checks** include a six-language function-name exercise derived from [RepoQA](https://github.com/evalplus/repoqa), local A–C exercises adapted from [ABC487](https://atcoder.jp/contests/abc487/tasks) and [ABC488](https://atcoder.jp/contests/abc488/tasks), and six [SWE-bench-Live](https://huggingface.co/datasets/SWE-bench-Live/SWE-bench-Live) public issue descriptions at fixed base commits. These are spot checks. Keep full benchmark scores separate.
 
-Use `run.py ... read` and `grade.py TOK GT1 WORK/read OUT/read.jsonl SCORED.json` for function names. Use `run.py ... december` then `audit.py judge TOK GT1 WORK/december/manifest.json OUT/december.jsonl IMAGE@sha256:DIGEST` on an isolated machine with a preloaded Python image and GNU timeout. The SWE export excludes solutions, hints and tests. Use identical agents, tool limits and fresh base checkouts. Submit patches to an isolated upstream judge. No contest or SWE score has been recorded.
+Use `run.py ... read` and `grade.py TOK GT1 WORK/read OUT/read.jsonl SCORED.json` for function names. Use `run.py ... december` then `audit.py judge TOK GT1 WORK/december/manifest.json OUT/december.jsonl IMAGE@sha256:DIGEST` on an isolated machine with a preloaded Python image and GNU timeout. The SWE export excludes solutions, hints and tests. Use identical agents, tool limits and fresh base checkouts. Submit patches to an isolated upstream judge. The December results below use a separate WASI judge. The SWE judge is pending.
 
 ## Memory and speed
 
@@ -71,7 +71,7 @@ The [archived smaller build](receipts/humaneval.json) solved 138/164 against GT1
 
 ## Four weights in ten bits
 
-[QuIP#](https://arxiv.org/abs/2402.04396) motivated testing vector quantization. The prototype uses Datum's 64-value transform and a learned 4 KiB table of 1,024 four-byte vectors. One 256-weight block uses a 12-byte header, 64 low bytes and 16 bytes of high pairs. Fit on samples from layers 12 and 18. Compare on 393,216 weights from layers 24 and 30. No activation calibration or full checkpoint yet.
+[QuIP#](https://arxiv.org/abs/2402.04396) motivated testing vector quantization. The prototype uses Datum's 64-value transform and a learned 4 KiB table of 1,024 four-byte vectors. One 256-weight block uses a 12-byte header, 64 low bytes and 16 bytes of high pairs. Fit on samples from layers 12 and 18. Compare on 393,216 weights from layers 24 and 30. This first screen used no activations.
 
 ```sh
 OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 python3 "$t/pack10.py" "$work/bf16" "$work/pack"
@@ -98,7 +98,7 @@ The [second screen](receipts/balance/balance.json) samples one routed expert at 
 | 10 bits per four weights | 11,040 | 4.40% |
 | 10 bits only where GT1 uses nine levels | 10,200 | 8.41% |
 
-The 9-bit choice saves 2,280 MiB in block storage before the 2 KiB table. GT1's 30 three-level projections grow by 20 MiB each and 90 nine-level projections shrink by 32 MiB each. This leaves more precision in the coarsest layers. GT1's calibrated weights minimize output error on activations and can trade higher weight error for better answers. Use the direct rounding row for the closest comparison here. Measure real activations next.
+The 9-bit choice saves 2,280 MiB in block storage before the 2 KiB table. GT1's 30 three-level projections grow by 20 MiB each and 90 nine-level projections shrink by 32 MiB each. This leaves more precision in the coarsest layers. GT1's calibrated weights minimize output error on activations and can trade higher weight error for better answers. Use the direct rounding row for the closest comparison here. The response test below checks this assumption.
 
 ```sh
 p="$work/balance"
@@ -135,3 +135,77 @@ python3 "$t/swe.py" "$work/swe.jsonl" "$BASE_ARM" --compare "$TRIAL_ARM"
 ```
 
 The adapter requires all six issues and matching budgets. It packages patches and compares judge decisions. Repository repair and judging run separately.
+
+## What changed on real inputs?
+
+The [development run](receipts/activation/scores.json) used GT1 at `aa84eaf`, a 24 GB RTX 3090 in Alberta, driver 595.112.07 and INT8 KV. Both RTX 3090 hosts agreed on all 24 G0 rows, including each final prompt logit digest, hit count and loss sum. They scored 0.964049 nats per token over 49,128 predictions. No confirmation prompts or multilingual held-out passages were submitted.
+
+| Test | Strict | Expected value found |
+| --- | ---: | ---: |
+| Arithmetic | 0/12 | 9/12 |
+| Ordering | 2/12 | 2/12 |
+| JSON arrays | 0/12 | 12/12 |
+| French | 11/12 | 11/12 |
+| Japanese | 5/12 | 12/12 |
+| Code expressions | 12/12 | — |
+
+GT1 passed all three synthetic edits at each of 8K, 32K, 64K, 96K and 128K. The last three inputs used 126,976 tokens apiece. Prefill averaged 1,299 tokens/s across those three at batch 768. These prompts reserve space for answers. See the separate full-window measurement above.
+
+The six [December exercises](receipts/activation/all-cases.json) scored 3/6 on one attempt each, with 42/53 cases correct. Each case gets a fresh WASI instance, a read-only standard library, a 128 MiB linear memory limit and a fuel budget. The interpreter control runs first. The local prompts, limits and cases differ from official AtCoder judging. A solution that misses a single test fails that task.
+
+```sh
+r="$t/receipts/activation"
+(cd "$r/control" && sha256sum -c SHA256SUMS)
+python3 "$t/control.py" "$work" "$work/tok" "$GT1" > "$work/scored.json"
+cmp "$work/scored.json" "$r/scores.json"
+# Install wasmtime==51.0.0 in the test environment. The judge checks the archive digest.
+curl -fLSs --retry 2 -o "$work/python-wasi.zip" \
+  https://github.com/brettcannon/cpython-wasi-build/releases/download/v3.14.11/python-3.14.11-wasi_sdk-24.zip
+python3 "$t/judge_wasi.py" "$work/tok" "$GT1" "$work/december/manifest.json" \
+  "$r/control/december.jsonl" "$work/python-wasi.zip" > "$work/december-scores.json"
+cmp "$work/december-scores.json" "$r/all-cases.json"
+```
+
+The Alberta run used a single GPU process per batch. The development panel ran with a 131,072-token window and batch 768. G0 ran with 2,048 and 256. The December exercises ran with 4,096 and 256. The [receipt](receipts/activation/control/run.json) records the settings per batch. The questions and raw outputs are pinned separately. The raw results contain generated token IDs.
+
+## Can we replace every routed projection?
+
+**Keep the GT1 reference.** The 2,280 MiB block saving from uniform nine-bit indices costs too much accuracy in this test. We compared the full gate, up and down weights for 20 experts with upstream BF16, 62,914,560 weights in total. We held the routed inputs and scores fixed. The [report](receipts/activation/responses.json) includes every comparison.
+
+| Precision of original gate and up | Experts | GT1 | Direct | Feedback | Refined | Feedback on gate and up only | Feedback on down only |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Three levels | 8 | 10.91% | 12.80% | 10.01% | 10.19% | 6.28% | 14.29% |
+| Nine levels | 12 | 3.63% | 14.63% | 13.49% | 13.88% | 9.10% | 8.37% |
+| All | 20 | 6.54% | 13.90% | 12.10% | 12.40% | 7.97% | 10.74% |
+
+For each expert, divide total squared output error by total BF16 output energy, weighting both by the squared route coefficient. Average those ratios equally across experts. Lower is better. The screen uses NumPy products and a float64 SiLU intermediate. It measures a local response. It cannot predict end-to-end loss, changed routing or answer quality. Feedback follows the conditional error update in [GPTQ](https://arxiv.org/abs/2210.17323) with four-column choices and 8% diagonal damping. The gate/up and down swaps are follow-ups after the uniform screen. Encoding three-level matrices with this table **adds** 80 KiB per expert projection. That limits how broadly we can apply the promising result.
+
+The first four calibration sequences selected experts ranked 1 and 129 by frequency at ten layers. The next sixteen gave 25,822 retained training events. Eight disjoint G0 development sequences gave 7,761 retained events. Reservoirs hold up to 2,048 and 512 appearances per expert respectively. GT1 had a larger calibration set. This sample cannot establish the best achievable accuracy of the representation.
+
+Two exploratory fits differed on three of 60 refined files. Two separate fits with one OpenBLAS worker each, NumPy 2.5.3 on this host, produced byte-identical reports and [all 60 files](receipts/activation/fixed.sha). Fix worker counts for this experiment. Portability of conversion is open. For the refined candidate on 32 inputs per expert, scalar CPU, single-input CUDA and 32-input tensor cores on the RTX 3090 Ti agreed on 327,680 hidden and 1,310,720 final values. Reconstructing GT1's original hidden values on the CPU also matched all 327,680 GPU tap values. See [parity](receipts/activation/parity.json). These checks cover the tested experts only.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+p="$work/act"
+sh "$t/build_expert.sh" "$p"
+# Use the GT1 converter's 256-sequence calibration file and the G0 file from prepare.sh.
+{ head -20 "$CALIB"; cut -d' ' -f3- "$work/loss.ids" | head -8; } > "$p/development.ids"
+test "$(sha256sum "$p/development.ids" | cut -d' ' -f1)" = 3599c38409814e8d4f11e4c6ede137f82934f8d003fa1768b7ee30c1d099b1c9
+mkdir "$p/results"
+# Use absolute paths for the 24 GB capture.
+(cd "$p/results" && ../capture "$PTX8" "$GT1" "$TABLE" < ../development.ids && \
+    nvidia-smi --query-gpu=name,driver_version,memory.total,memory.free --format=csv >device.csv && \
+    sha256sum *.bin routes.csv device.csv > SHA256SUMS)
+"$p/routing" "$PTX8" "$GT1" "$TABLE" < "$p/development.ids" > "$p/picks.dat"
+python3 "$t/census.py" "$p/picks.dat" "$p/results" > "$p/census.json"
+python3 "$t/responses.py" "$GT1" "$p/results" "$p/bf16" "$p/fit"
+python3 "$t/summarize.py" "$p/fit/responses.json" > "$p/summary.json"
+python3 "$t/conformance.py" "$GT1" "$p/results" "$p/fit" "$p/expert" "$p/expert.ptx"
+python3 -m unittest discover -s "$t" -p 'test_*.py'
+```
+
+## How often would a smaller GPU need host RAM?
+
+The [simulation](receipts/activation/census.json) chooses the least-used experts from 40,960 calibration tokens. It replays 5,242,880 picks on 16,384 development tokens. The independent recorder reproduced selection, counts and sampled positions from the activation experiment. A fixed placement leaving 2,048.08 MiB in host RAM touches 1.59% of routes. With per-layer capacity held fixed, a least-recently-used cache could move 1.62 MiB per warm token on average, versus 6.70 MiB with fixed placement. The 95th percentiles were 5.98 and 21.08 MiB. We reset before each sequence and excluded the first 512 tokens per sequence from these averages.
+
+These figures count weight payload only. They assume a backing copy is available, with no cost assigned to lookups, link contention, staging buffers, initialization or host memory. A physical 16 GB test must measure both transfer time and additional allocations. Keep hybrid placement labeled separately from an all-device result.

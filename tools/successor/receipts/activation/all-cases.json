@@ -1,0 +1,59 @@
+{
+  "wasmtime": "51.0.0",
+  "cpython": "b14b2a33a64ab8b48cc21ab0fcc87d6164de8b60edb174d75a031ccea5112a81",
+  "fuel": 2000000000,
+  "memory": 134217728,
+  "raw": "8b8028e63570067ba068ec37340f0bf9f38f44cf331f1fd4b38a63d954c86a13",
+  "tasks": {
+    "abc487_a": {
+      "total": 8,
+      "passed": 8,
+      "status": "pass",
+      "failures": {}
+    },
+    "abc487_b": {
+      "total": 10,
+      "passed": 7,
+      "status": "wrong",
+      "failures": {
+        "4": "wrong",
+        "6": "wrong",
+        "8": "wrong"
+      }
+    },
+    "abc487_c": {
+      "total": 11,
+      "passed": 10,
+      "status": "wrong",
+      "failures": {
+        "1": "wrong"
+      }
+    },
+    "abc488_a": {
+      "total": 8,
+      "passed": 8,
+      "status": "pass",
+      "failures": {}
+    },
+    "abc488_b": {
+      "total": 7,
+      "passed": 7,
+      "status": "pass",
+      "failures": {}
+    },
+    "abc488_c": {
+      "total": 9,
+      "passed": 2,
+      "status": "wrong",
+      "failures": {
+        "3": "wrong",
+        "4": "wrong",
+        "5": "wrong",
+        "6": "wrong",
+        "7": "wrong",
+        "8": "wrong",
+        "9": "wrong"
+      }
+    }
+  }
+}
