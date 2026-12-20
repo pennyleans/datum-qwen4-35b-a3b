@@ -190,7 +190,7 @@ static void on_logits(void *user, int pos, const float *lg) {
 
 int main(int argc, char **argv) {
     const char *ptx = NULL, *ids = NULL, *lout = NULL, *check = NULL, *dry = NULL, *pdout = NULL, *paths[8];
-    int threads = 1, n_ctx = 0, last = 0, greedy = 0, np = 0, grid = 0, profile = 0, kernels = 0;
+    int threads = 1, kvf = 0, n_ctx = 0, last = 0, greedy = 0, np = 0, grid = 0, profile = 0, kernels = 0;
 #ifdef DF_EMU
     int graph = 0;      /* host emulation records launches only with --graph */
 #else
@@ -229,6 +229,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--tensor") && i + 1 < argc) tensor = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--place") && i + 1 < argc) place = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--host-release") && i + 1 < argc) hrel = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--kv") && i + 1 < argc) { kvf = atoi(argv[++i]); if (df_card_kv(kvf)) { fprintf(stderr, "refused: --kv takes 0, 16, 8 or 3\n"); return 2; } }
         else if (!strcmp(argv[i], "--regs") && i + 1 < argc) { if (df_card_regs(atoi(argv[++i]))) { fprintf(stderr, "refused: --regs takes 0 to 255\n"); return 2; } }
         else if (!strcmp(argv[i], "--step-first") && i + 1 < argc) first = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--mtp") && i + 1 < argc) mtp = atoi(argv[++i]);
@@ -360,6 +361,8 @@ int main(int argc, char **argv) {
     }
     printf("weights on the card in %.1f s\n", now() - t0);
     df_ctx *cpu = K ? df_ctx_new(m, K, n_ctx, threads) : NULL;
+    if (cpu) df_ctx_kv(cpu, kvf);
+    if (kvf) printf("kv cache format %d (experiment, not the law)\n", kvf);
 #ifdef DF_CUDA
     if (!cpu) {
         const double up = (double)df_card_host_released() / 1073741824.0;     /* bytes advised: the sweep covers the files again */

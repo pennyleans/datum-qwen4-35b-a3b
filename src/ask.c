@@ -108,10 +108,15 @@ int main(int argc, char **argv) {
     df_model *m = df_model_load(paths, argc - 6, err, sizeof err);
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
     answer a = {m->n_vocab, 0};
+    /* DATUM_KV=N: the experiment --kv (an integer attention cache; 0 or unset binary32, the law). On a card the
+       kernels must be built with the same DF_KV (ptx/kvN/df_fwd.ptx). */
+    const char *kv_env = getenv("DATUM_KV");
+    int kvf = kv_env ? number(kv_env) : 0;
+    if (kvf) fprintf(stderr, "kv cache format %d (experiment, not the law)\n", kvf);
 #if defined(DF_CUDA) || defined(DF_METAL)
     char name[128];
     if (df_card_options(DF_CARD_BLOCK, DF_CARD_WIDE, DF_CARD_DEEP, DF_CARD_F32_DOWN, DF_CARD_PAR, DF_CARD_FUSE) ||
-        df_card_last_slots(df_card_prompt_batch(n))) { fprintf(stderr, "refused: invalid card defaults\n"); return 3; }
+        df_card_last_slots(df_card_prompt_batch(n)) || df_card_kv(kvf)) { fprintf(stderr, "refused: invalid card defaults\n"); return 3; }
 #ifdef DF_CUDA
     df_card_host_release(1);
 #endif
@@ -152,6 +157,7 @@ int main(int argc, char **argv) {
 #else
         if (c) df_ctx_free(c);
         if (!(c = df_ctx_new(m, k, ctx, threads))) { fprintf(stderr, "refused: host memory\n"); return 3; }
+        df_ctx_kv(c, kvf);
         bad = df_prefill(c, p, np, np - 1, pick, &a);
 #endif
         for (; !bad; i++) {

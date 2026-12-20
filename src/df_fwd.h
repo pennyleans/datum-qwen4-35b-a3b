@@ -85,6 +85,8 @@ typedef struct {
     dptr q_norm, k_norm, idx_q_norm, idx_k_norm, kc, vc, ir, ip;
     dptr ssm_conv, ssm_norm, cs, st;
     dptr ple_norm_key, ple_norm_query, ple_norm_conv, ple_conv, ph;
+    dptr ks, vs;                /* --kv: the exponents of the K and V codes, a byte a run of 32 (0 otherwise) */
+    dptr is;                    /* --kv: the exponents of the indexer raw key codes (ir), a byte a run of 32 */
 } df_dlayer;
 
 #endif

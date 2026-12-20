@@ -17,6 +17,8 @@ build_tok
 lib=""; for l in /usr/lib/wsl/lib/libcuda.so.1 /usr/lib/x86_64-linux-gnu/libcuda.so.1 /usr/lib64/libcuda.so.1; do [ -e "$l" ] && lib=$l; done
 if [ "${CPU:-0}" = 0 ] && [ -n "$lib" ]; then
     build_ask -DDF_CUDA "$here/src/df_card.c" -ldl; target=$here/ptx/df_fwd.ptx
+    # DATUM_KV=N (the integer cache experiment): kernels from DF_FLAGS=-DDF_KV=N sh build_ptx.sh ptx/kvN
+    case ${DATUM_KV:-0} in 0) ;; *) target=$here/ptx/kv$DATUM_KV/df_fwd.ptx; [ -f "$target" ] || { echo "build $target first" >&2; exit 2; } ;; esac
 elif [ "${CPU:-0}" = 0 ] && [ "$(uname -s)" = Darwin ]; then
     build_ask -DDF_METAL "$here/src/df_metal.m" -fobjc-arc -framework Foundation -framework Metal; target=$here/src/df_metal.metal
 elif grep -qw avx2 /proc/cpuinfo 2>/dev/null && grep -qw fma /proc/cpuinfo 2>/dev/null; then
