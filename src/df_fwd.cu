@@ -1669,6 +1669,7 @@ KERNEL k_ffn_out_gt8_b(const df_dev *g, const df_job *b, SLOT_ARGS) { gt_tab_fil
 typedef const float *kvp;
 #define KVK(l) CF((l)->kc)
 #define KVV(l) CF((l)->vc)
+#define KVI(l) CF((l)->ir)
 #define KV4(p) (*(const v4f *)(p))
 #else
 #if DF_KV != 16 && DF_KV != 8 && DF_KV != 3
@@ -1697,6 +1698,7 @@ struct kvp {
 DEV kvp kv_at(dptr c, dptr ex) { kvp r = {(const u8 *)c, (const i8 *)ex, 0}; return r; }
 #define KVK(l) kv_at((l)->kc, (l)->ks)
 #define KVV(l) kv_at((l)->vc, (l)->vs)
+#define KVI(l) kv_at((l)->ir, (l)->is)
 /* four values from element e (a multiple of 4: one run, one aligned load) */
 DEV v4f kv_w4(kvp p) {
     v4f r;
@@ -1778,6 +1780,10 @@ DEV void qsa_norm_body(int t, const df_dev *g, const df_dlayer *l) {
         const u64 e0 = (u64)p * (u64)(nkv * hd) + w * hd;
         norm_rope(kx, CF(l->k_norm), kx, hd, g->eps, cs, s);
         for (int k = 0; k < hd; k += 32) { kv_put(l->kc, l->ks, e0 + k, kx[k + s], s); kv_put(l->vc, l->vs, e0 + k, vx[k + s], s); }
+        if (w == 0) {   /* the indexer's raw key (the slot's kv after V) */
+            const float *ix = CF(g->kv) + 2 * nkv * hd;
+            for (int k = 0; k < id; k += 32) kv_put(l->ir, l->is, (u64)p * (u64)id + k, ix[k + s], s);
+        }
 #else
         norm_rope(CF(g->kv) + w * hd, CF(l->k_norm), MF(l->kc) + (u64)p * (u64)(nkv * hd) + w * hd, hd, g->eps, cs, s);
 #endif
@@ -1842,7 +1848,7 @@ KERNEL k_qsa_norm_b(const df_dev *g0, const df_dlayer *l, SLOT_ARGS) {
 K_GL(k_qsa_norm, qsa_norm_body)
 #endif
 
-DEV float pool1(const float *r0, int d, int id, int kp, float ik) {
+DEV float pool1(kvp r0, int d, int id, int kp, float ik) {
     float acc = r0[d];
     for (int i = 1; i < kp; i++) acc = acc + r0[(u64)i * id + d];
     return acc * ik;
@@ -1852,7 +1858,8 @@ DEV float pool1(const float *r0, int d, int id, int kp, float ik) {
 DEV void qsa_pool_body(int t, const df_dev *g, const df_dlayer *l) {
     int s = t & 31, id = g->idx_dim, kp = g->kpool, p = DF_STEP(g)[DF_ST_POS];
     if (t >= 32 || (p + 1) % kp) return;
-    const float *r0 = CF(l->ir) + (u64)(p - kp + 1) * id, *nw = CF(l->idx_k_norm), *cs = CF(g->in) + g->E + 64;
+    const kvp r0 = KVI(l) + (u64)(p - kp + 1) * id;
+    const float *nw = CF(l->idx_k_norm), *cs = CF(g->in) + g->E + 64;
     float *y = MF(l->ip) + (u64)(p / kp) * id, acc = 0.0f;
     for (int d = s; d < id; d += 32) { float v = pool1(r0, d, id, kp, g->ik); acc = FMA(v, v, acc); }
     float rr = 1.0f / SQRT(wsum(acc, s) / (float)id + g->eps);

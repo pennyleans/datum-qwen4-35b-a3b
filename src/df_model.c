@@ -773,6 +773,7 @@ static int qsa(df_ctx *c, int il, float *cur) {
 
     /* indexer: raw key, pooled key of the block this token closes, query */
     mv(c, y->idx_k, 0, E, id, cur, kraw);
+    df_kv_round(c->kv, kraw, id);     /* --kv: the raw key as the cache holds it (no-op for binary32) */
     if ((p + 1) % kp == 0) {
         int j = p / kp, first = p - kp + 1;
         float *pk = c->ip[il] + (size_t)j * id;

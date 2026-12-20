@@ -95,7 +95,8 @@ struct df_dlayer {
     dptr q_norm, k_norm, idx_q_norm, idx_k_norm, kc, vc, ir, ip;
     dptr ssm_conv, ssm_norm, cs, st;
     dptr ple_norm_key, ple_norm_query, ple_norm_conv, ple_conv, ph;
-    dptr ks, vs;    /* DF_KV 8 and 3: scales of the K and V codes, one per run of 32 */
+    dptr ks, vs;    /* --kv: exponents of the K and V codes, a byte a run of 32 */
+    dptr is;        /* --kv: exponents of the indexer raw key codes (ir) */
 };
 
 /* ---- Exact IEEE-754 binary32 primitives (L-1, L-3, L-6) ---- */
