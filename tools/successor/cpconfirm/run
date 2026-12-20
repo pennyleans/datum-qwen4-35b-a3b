@@ -1,0 +1,67 @@
+#!/bin/bash
+# Extract privately under /root/eval/cpconfirm. Never modify /root/eval inputs.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+mode=${1:-}
+candidate=${2:-}
+case "$mode:$#:$candidate" in
+    screen:1:) limit=1375 ;;
+    paired:2:cp[1-6]) limit=1795 ;;
+    *) echo "usage: bash run screen | bash run paired cpN (N=1..6)" >&2; exit 2 ;;
+esac
+
+# Only the timed worker below runs trials. Keep their monitor and timeout in its process group.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    sha256sum --quiet -c manifest
+    if [[ $mode == paired ]]; then
+        (cd screen && sha256sum --quiet -c SHA256SUMS)
+        python3 -IB review.py select "$candidate"
+    fi
+    mkdir "$mode"
+    status=0
+    timeout -k 4 "$limit" bash -c 'source ./run "$@"' worker "$@" 2>&1 | tee "$mode/run.log" || status=$?
+    if ((status)); then echo "incomplete $mode ($status)" >&2; exit "$status"; fi
+    grep -qx 'panel finished 0' "$mode/run.log"
+    python3 -IB review.py "$@" | tee "$mode/report.json"
+    (cd "$mode" && sha256sum run.log report.json results/* > SHA256SUMS && sha256sum --quiet -c SHA256SUMS)
+    exit 0
+fi
+
+# A separate directory per phase keeps all original and previous results intact.
+cd "$mode"
+ln -s ../{manifest,execute,base,cp1,cp2,cp3,cp4,cp5,cp6,cp12,ptx,ptx8,w65536.ids,reference.jsonl} .
+ln -s ../../{base,table}.dpf .
+source ./execute 128
+timeout() { command timeout --foreground -k 3 "$@"; }
+(cd .. && sha256sum -c manifest) > results/manifest.log
+nvidia-smi --query-gpu=name,driver_version,memory.total,memory.free --format=csv > results/device.csv
+python3 -IB ../review.py device "$mode" > results/gpu.log
+date -u
+sha256sum base.dpf table.dpf > results/weights.log
+cat ../base.sha ../table.sha | cmp - results/weights.log
+echo 'base.dpf: OK' | tee results/pins.log
+echo 'table.dpf: OK' | tee -a results/pins.log
+printf '%s\n' "$candidate" > results/choice.log
+checked() {
+    trial "$1" "$2" 65536 128 w65536.ids
+    cmp <(sed -E 's/,"prefill_s":[^,]+,"decode_s":[^,]+//' "results/$1.jsonl") \
+        <(sed -E 's/,"prefill_s":[^,]+,"decode_s":[^,]+//' reference.jsonl)
+    echo "match $1 reference"
+}
+if [[ $mode == screen ]]; then
+    # Interleave low and high block counts between two identical controls.
+    for n in 12 4 1 6 2 5 3; do checked "c$n" "cp$n"; done
+    checked again cp12
+else
+    for i in 0 1 2 3; do
+        order="base tier"
+        if ((i%2)); then order="tier base"; fi
+        for arm in $order; do
+            binary=base
+            if [[ $arm == tier ]]; then binary=$candidate; fi
+            checked "$arm$i" "$binary"
+        done
+        same "base$i" "tier$i"
+    done
+fi

@@ -1,0 +1,32 @@
+2026-12-20T14:25:35Z c12 cp12 ctx 65536 batch 128 w65536.ids
+c12 exit 0
+card memory: 13.07 GiB held by this context, 2.12 of 15.57 GiB free on the card
+launches per step 812.0; 255 of 255 steps ran as one recorded graph
+match c12 reference
+2026-12-20T14:27:30Z c4 cp4 ctx 65536 batch 128 w65536.ids
+c4 exit 0
+card memory: 13.07 GiB held by this context, 2.12 of 15.57 GiB free on the card
+launches per step 812.0; 255 of 255 steps ran as one recorded graph
+match c4 reference
+2026-12-20T14:29:23Z c32 cp32 ctx 65536 batch 128 w65536.ids
+c32 exit 0
+card memory: 13.07 GiB held by this context, 2.12 of 15.57 GiB free on the card
+launches per step 812.0; 255 of 255 steps ran as one recorded graph
+match c32 reference
+2026-12-20T14:31:25Z c8 cp8 ctx 65536 batch 128 w65536.ids
+c8 exit 0
+card memory: 13.07 GiB held by this context, 2.12 of 15.57 GiB free on the card
+launches per step 812.0; 255 of 255 steps ran as one recorded graph
+match c8 reference
+2026-12-20T14:33:18Z c20 cp20 ctx 65536 batch 128 w65536.ids
+c20 exit 0
+card memory: 13.07 GiB held by this context, 2.12 of 15.57 GiB free on the card
+launches per step 812.0; 255 of 255 steps ran as one recorded graph
+match c20 reference
+2026-12-20T14:35:15Z again cp12 ctx 65536 batch 128 w65536.ids
+again exit 0
+card memory: 13.07 GiB held by this context, 2.12 of 15.57 GiB free on the card
+launches per step 812.0; 255 of 255 steps ran as one recorded graph
+match again reference
+panel finished 0
+finished 0

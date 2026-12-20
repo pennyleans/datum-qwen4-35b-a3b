@@ -1,0 +1,263 @@
+{
+  "screen_only": true,
+  "device": [
+    "NVIDIA GeForce RTX 4060 Ti",
+    "595.84",
+    "16380 MiB",
+    "15948 MiB"
+  ],
+  "ctx": 65536,
+  "batch": 128,
+  "kv": 8,
+  "prompt_tokens": 65281,
+  "forced_outputs": 256,
+  "timed_decode_steps": 255,
+  "evidence": {
+    "reference_sha256": "9183814448a9e86b824e4cf634d5992682f05c10fc24bcf1cb3c218b74727433",
+    "prompt_sha256": "feba333cd7bcf5547d17bd3cb98ee4a877bf1562fe6eda90e3fcb8d445a01b8d",
+    "last_logits_sha256": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+    "output_ids_sha256": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+    "exact_matches": 14,
+    "manifests": {
+      "copies.manifest": "6f5d0fa185b17096de9bade6dd8832704741b8462b6ac13b83b8be85f5603bb3",
+      "joint.manifest": "ccd25a4708c4044736d0aa9f03cd5d329b0340f80e8f1456a4be795ae97dc4e8",
+      "4060-copies/results/SHA256SUMS": "4605b4fc7072257b479de876e605e296004a19a9e03c8b103eb7c20969314dd8",
+      "4060-joint-paired/results/SHA256SUMS": "e49ff8a797273cf6a5584b4d4d7a8ed3af7f58da68e394b543dd4d4a44e867ac"
+    }
+  },
+  "earlier_pairs": {
+    "warmup": 0,
+    "measured": [
+      1,
+      2,
+      3
+    ],
+    "stats": {
+      "ratios": {
+        "prefill": 0.9667618547157586,
+        "decode": 1.0360628229114024
+      },
+      "median": {
+        "base": {
+          "prefill": 787.5350903511604,
+          "decode": 67.79944949957805
+        },
+        "tier": {
+          "prefill": 761.7260591924527,
+          "decode": 70.24387512352953
+        }
+      },
+      "peak_mib": [
+        15880,
+        13774
+      ],
+      "saved_mib": 2106
+    },
+    "latency_s": {
+      "base0": {
+        "prefill": 82.835329549,
+        "decode": 3.768921433
+      },
+      "tier0": {
+        "prefill": 85.626755189,
+        "decode": 3.630734464
+      },
+      "base1": {
+        "prefill": 82.947946621,
+        "decode": 3.76035331
+      },
+      "tier1": {
+        "prefill": 85.68959427,
+        "decode": 3.630209745
+      },
+      "base2": {
+        "prefill": 82.852118103,
+        "decode": 3.762692012
+      },
+      "tier2": {
+        "prefill": 85.701413536,
+        "decode": 3.630795699
+      },
+      "base3": {
+        "prefill": 82.892814301,
+        "decode": 3.761092485
+      },
+      "tier3": {
+        "prefill": 85.742744086,
+        "decode": 3.630178018
+      }
+    }
+  },
+  "scan": {
+    "cp12_midpoint": {
+      "prefill": 761.4147964114464,
+      "decode": 70.23946345972271
+    },
+    "cp12_end_vs_start_pct": {
+      "prefill": 0.05008219608508835,
+      "decode": 8.841909338030973e-06,
+      "prefill_s": -0.05005712637689008,
+      "decode_s": -8.841908538670396e-06
+    },
+    "trials": [
+      {
+        "blocks": 12,
+        "name": "c12",
+        "prefill_s": 85.757917218,
+        "decode_s": 3.630437915,
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 761.2241775188304,
+        "decode": 70.23946035446801,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 13774,
+        "free_mib": 2176,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ],
+        "prefill_pct_vs_cp12": -0.025034829046455265,
+        "decode_pct_vs_cp12": -4.4209544802775724e-06,
+        "prefill_pct_vs_prior_base": -3.3409194275518583,
+        "decode_pct_vs_prior_base": 3.598865290056885
+      },
+      {
+        "blocks": 4,
+        "name": "c4",
+        "prefill_s": 83.676979545,
+        "decode_s": 3.630589274,
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 780.154832965655,
+        "decode": 70.23653207652814,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 13774,
+        "free_mib": 2176,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ],
+        "prefill_pct_vs_cp12": 2.461212553595038,
+        "decode_pct_vs_cp12": -0.004173413420593963,
+        "prefill_pct_vs_prior_base": -0.9371337831073134,
+        "decode_pct_vs_prior_base": 3.5945462609770162
+      },
+      {
+        "blocks": 32,
+        "name": "c32",
+        "prefill_s": 93.279141644,
+        "decode_s": 3.630325778,
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 699.8456337553474,
+        "decode": 70.24162997858646,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 13774,
+        "free_mib": 2176,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ],
+        "prefill_pct_vs_cp12": -8.086152639307109,
+        "decode_pct_vs_cp12": 0.0030844752465730707,
+        "prefill_pct_vs_prior_base": -11.134672939679735,
+        "decode_pct_vs_prior_base": 3.602065351612649
+      },
+      {
+        "blocks": 8,
+        "name": "c8",
+        "prefill_s": 84.552030125,
+        "decode_s": 3.630617345,
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 772.0808111110981,
+        "decode": 70.2359890257176,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 13774,
+        "free_mib": 2176,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ],
+        "prefill_pct_vs_cp12": 1.4008152652037698,
+        "decode_pct_vs_cp12": -0.0049465554461503025,
+        "prefill_pct_vs_prior_base": -1.9623607162915446,
+        "decode_pct_vs_prior_base": 3.593745294576056
+      },
+      {
+        "blocks": 20,
+        "name": "c20",
+        "prefill_s": 88.03261708,
+        "decode_s": 3.630126674,
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 741.554689220197,
+        "decode": 70.24548256852373,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 13774,
+        "free_mib": 2176,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ],
+        "prefill_pct_vs_cp12": -2.608316424221102,
+        "decode_pct_vs_cp12": 0.008569411701819796,
+        "prefill_pct_vs_prior_base": -5.838520936312919,
+        "decode_pct_vs_prior_base": 3.607747683793372
+      },
+      {
+        "blocks": 12,
+        "name": "again",
+        "prefill_s": 85.714989269,
+        "decode_s": 3.630437594,
+        "prompt": 65281,
+        "steps": 255,
+        "prefill": 761.6054153040625,
+        "decode": 70.2394665649774,
+        "picks": "469947b3eacab7d71fca64f411d5a2f730efcf82503e83862d7f43d80efc945f",
+        "last": "c0c0007ac45582f749c774920a72d7aac1c2abce5717feeaf1954242933d1b2e",
+        "peak_mib": 13774,
+        "free_mib": 2176,
+        "graph_steps": 255,
+        "placement_bytes": [
+          12960399360,
+          10738532352,
+          4429856768,
+          330880
+        ],
+        "prefill_pct_vs_cp12": 0.025034829046455265,
+        "decode_pct_vs_cp12": 4.420954469175342e-06,
+        "prefill_pct_vs_prior_base": -3.292510437285523,
+        "decode_pct_vs_prior_base": 3.598874450174616
+      }
+    ],
+    "fastest_alternative": "c4",
+    "faster_than_both_cp12": true,
+    "seconds_to_prior_base": 0.7841652439999933
+  },
+  "limitations": [
+    "One unpaired trial per alternative in fixed order.",
+    "The scan does not include a fresh weight checksum or a hardware UUID.",
+    "Earlier control medians are contextual. The screen cannot establish parity."
+  ]
+}

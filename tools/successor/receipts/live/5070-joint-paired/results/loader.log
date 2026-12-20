@@ -1,0 +1,5 @@
+	linux-vdso.so.1 (0x00007fff300ad000)
+	libm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 (0x000077f927076000)
+	libgomp.so.1 => /lib/x86_64-linux-gnu/libgomp.so.1 (0x000077f92702c000)
+	libc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x000077f926e03000)
+	/lib64/ld-linux-x86-64.so.2 (0x000077f9271c9000)

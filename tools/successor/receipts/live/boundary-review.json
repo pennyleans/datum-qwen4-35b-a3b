@@ -1,0 +1,13 @@
+{
+  "input": 2052,
+  "choices": 33,
+  "first_pool_count": 513,
+  "last_pool_count": 521,
+  "matched_prompt_digests": 4,
+  "matched_decode_digests": 32,
+  "full_logits_compared": [
+    "trace-tier",
+    "trace-cpu"
+  ],
+  "quality_score": false
+}

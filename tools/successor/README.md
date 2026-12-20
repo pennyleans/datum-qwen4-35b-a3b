@@ -875,3 +875,19 @@ Use the linked llama.cpp revision in a clean stock directory. Run [build-cuda.sh
 A separate [private CPU patch](rivals/native/datum-gt-all.patch) targets the same upstream revision. Apply it only in an isolated checkout. It contains both milestones. The two smaller diffs preserve the sequence. The [first check](rivals/native/milestone-1.log) used the real pair's headers and four rows per tensor from 32 GT1, 91 GT2 and one GT4 tensor. The [second](rivals/native/milestone-2.log) exercises an eight-layer fixture through prefill and decode. Its 26 rotations, two engram gathers and 72,192 expert scalar outputs matched Datum on identical inputs. The failure cases include damaged final blocks. These comparisons do not establish whole-model equality. Use [the replay](rivals/native/replay-gt-graph.sh) in build-gt with paths to the local Datum checkout and the two original files.
 
 The [upstream contribution criteria](https://github.com/ggml-org/llama.cpp/blob/18e1bd7e513971330432b4d0f5b217cf5237dbc1/CONTRIBUTING.md) call for a small example, CPU benchmarks, perplexity and KL comparisons against high precision and similar size models. CUDA, Metal and Vulkan each need their own implementation and tests. The port remains private. No upload or submission is authorized.
+
+## Does the new placement keep both speeds?
+
+No. It saved 2,106 MiB of sampled peak device memory per card. It also pinned 4,429,856,768 bytes of host memory (4.13 GiB) for the expert path. The [matched runs](receipts/live/joint-paired.json) missed the prefill threshold on the 4060 Ti. GT1 Reference remains the control. GT1 Candidate has the same weights. Never substitute an earlier timing row for a new run.
+
+| Card | Batch | Reference prefill | Candidate prefill | Reference decode | Candidate decode |
+|---|---:|---:|---:|---:|---:|
+| 4060 Ti | 128 | 787.54 | 761.73 | 67.80 | 70.24 |
+| 5060 Ti | 64 | 574.04 | 580.38 | 86.38 | 90.48 |
+| 5070 Ti | 64 | 944.10 | 981.29 | 136.01 | 146.62 |
+
+Values are median tokens/s at 65,281 input tokens and 255 timed decode steps. We discarded one warmup pair per card from timing. The twelve pairs, including warmups, matched on the last prompt score digest and all 256 output choices. Three earlier Arizona discrepancies remain open. The same-batch 4060 Ti median prefill ratio was 0.9668.
+
+A different, [fixed-order screen](receipts/live/copy-review.json) suggested fewer copy blocks could help. The next 4060 Ti run tests one through six blocks between two 12-block controls. Only the fastest prefill option advances. A fresh warmup and three alternating pairs against GT1 Reference decide both speeds. The [runner](cpconfirm/run) and [grader](cpconfirm/review.py) require the same card, driver, input, weights, table, output and PTX. Use `bash tools/successor/cpconfirm/build.sh WORK NEW_FOLDER` and `bash tools/successor/cpconfirm/test.sh NEW_FOLDER` to check the payload without a GPU. The tuning result applies to this device and batch only.
+
+The [sparse selection check](receipts/live/boundary-review.json) matched all four prompt score digests and 33 choices. The x86-64 and RTX 5070 Ti diagnostic runs also matched all 32 subsequent full score digests, from pool count 513 through 521. No 128K CPU or Metal parity claim follows from this short test. Confirmation remains unopened.
