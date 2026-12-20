@@ -2007,6 +2007,7 @@ DEF_K_FFN_OUT2(k_ffn_out2, -1, -1)
 DEF_K_FFN_OUT2(k_ffn_out2_qk8, 12, 8)
 
 /* ---- the attention cache's cell format (an experiment, DF_KV; not in LAW.md): df_fwd.cu says what each is.
+   Integers only: codes and an exponent byte a run of 32, value = code * 2^e.
    The host puts "#define DF_KV n" in front of this source for --kv n. ---- */
 #ifndef DF_KV
 #define DF_KV 0
@@ -2017,81 +2018,68 @@ typedef device const float *kvp;
 #define KVV(l) CF((l)->vc)
 #define KV4(p) (*reinterpret_cast<device const float4 *>(p))
 #else
-static inline u32 f32_half(float f) {
-    const u32 x = as_type<u32>(f), sg = (x >> 16) & 0x8000u, a = x & 0x7FFFFFFFu;
-    if (a >= 0x7F800000u) return sg | 0x7C00u | (a > 0x7F800000u ? 0x200u | ((a >> 13) & 0x3FFu) : 0u);
-    if (a >= 0x477FF000u) return sg | 0x7C00u;
-    u32 h, rem, hf;
-    if (a < 0x38800000u) {
-        if (a < 0x33000000u) return sg;
-        const u32 sh = 126u - (a >> 23), m = (a & 0x7FFFFFu) | 0x800000u;
-        h = m >> sh; rem = m & ((1u << sh) - 1u); hf = 1u << (sh - 1u);
-    } else {
-        h = (a - 0x38000000u) >> 13; rem = a & 0x1FFFu; hf = 0x1000u;
-    }
-    if (rem > hf || (rem == hf && (h & 1u))) h++;
-    return sg | h;
-}
-static inline float kv_w(device const u8 *c, device const float *sc, long i) {
+static inline float kv_pow(int e) { return bits_f32(e == -128 ? 0x7FC00000u : (u32)(127 + e) << 23); }
+static inline float kv_w(device const u8 *c, device const i8 *ex, long i) {
 #if DF_KV == 16
-    return half_to_f32((u32)reinterpret_cast<device const ushort *>(c)[i]);
+    return (float)(int)reinterpret_cast<device const short *>(c)[i] * kv_pow(ex[i >> 5]);
 #else
-    return (float)(int)(i8)c[i] * sc[i >> 5];
+    return (float)(int)(i8)c[i] * kv_pow(ex[i >> 5]);
 #endif
 }
 struct kvp {
-    device const u8 *c; device const float *sc; long e;
-    kvp operator+(long n) const { kvp r = {c, sc, e + n}; return r; }
-    float operator[](long i) const { return kv_w(c, sc, e + i); }
+    device const u8 *c; device const i8 *ex; long e;
+    kvp operator+(long n) const { kvp r = {c, ex, e + n}; return r; }
+    float operator[](long i) const { return kv_w(c, ex, e + i); }
 };
-static inline kvp kv_at(dptr c, dptr sc) { kvp r = {reinterpret_cast<device const u8 *>(c), CF(sc), 0}; return r; }
+static inline kvp kv_at(dptr c, dptr ex) { kvp r = {reinterpret_cast<device const u8 *>(c), reinterpret_cast<device const i8 *>(ex), 0}; return r; }
 #define KVK(l) kv_at((l)->kc, (l)->ks)
 #define KVV(l) kv_at((l)->vc, (l)->vs)
 static inline float4 kv_w4(kvp p) {
-    float4 r;
+    const float d = kv_pow(p.ex[p.e >> 5]);
 #if DF_KV == 16
     const uint2 u = *reinterpret_cast<device const uint2 *>(p.c + 2 * p.e);
-    r.x = half_to_f32(u.x & 0xFFFFu); r.y = half_to_f32(u.x >> 16); r.z = half_to_f32(u.y & 0xFFFFu); r.w = half_to_f32(u.y >> 16);
+    return float4((float)(int)(short)(ushort)(u.x & 0xFFFFu) * d, (float)(int)(short)(ushort)(u.x >> 16) * d,
+                  (float)(int)(short)(ushort)(u.y & 0xFFFFu) * d, (float)(int)(short)(ushort)(u.y >> 16) * d);
 #else
     const u32 u = *reinterpret_cast<device const u32 *>(p.c + p.e);
-    const float d = p.sc[p.e >> 5];
-    r.x = (float)(int)(i8)(u8)u * d; r.y = (float)(int)(i8)(u8)(u >> 8) * d; r.z = (float)(int)(i8)(u8)(u >> 16) * d; r.w = (float)(int)(i8)(u8)(u >> 24) * d;
+    return float4((float)(int)(i8)(u8)u * d, (float)(int)(i8)(u8)(u >> 8) * d, (float)(int)(i8)(u8)(u >> 16) * d, (float)(int)(i8)(u8)(u >> 24) * d);
 #endif
-    return r;
 }
 #define KV4(p) kv_w4(p)
 /* Element e0 + s of the run from element e0 (a multiple of 32), lane s holding v; every lane comes. */
-static inline void kv_put(dptr c, dptr sc, u64 e0, float v, int s) {
-#if DF_KV == 16
-    reinterpret_cast<device ushort *>(c)[e0 + s] = (ushort)f32_half(v);
-#else
+static inline void kv_put(dptr c, dptr ex, u64 e0, float v, int s) {
     const float a = bits_f32(as_type<u32>(v) & 0x7FFFFFFFu);
     const float nbad = wsum(a - a == 0.0f ? 0.0f : 1.0f, s);
-#if DF_KV == 8
-    const float m = wmax(a, s);
-#else
+#if DF_KV == 3
     const float m = wsum(a, s) * 0x1p-5f;
-#endif
-    float d = 0.0f;
-    int q = 0;
-    if (nbad > 0.0f) d = bits_f32(0x7FC00000u);
-    else if (!(m < 0x1p-100f)) {
-#if DF_KV == 8
-        const float inv = 127.0f / m;
-        float r = rne(v * inv);
-        d = m / 127.0f;
-        if (r > 127.0f) r = 127.0f;
-        if (r < -127.0f) r = -127.0f;
-        q = (int)r;
 #else
-        const float h = m * 0.5f;
-        d = m;
+    const float m = wmax(a, s);
+#endif
+    int e = 0, q = 0;
+    if (nbad > 0.0f) e = -128;
+    else if (!(m < 0x1p-100f)) {
+        const u32 mb = as_type<u32>(m);
+        const int E = (int)(mb >> 23) - 127;
+#if DF_KV == 3
+        e = E + ((mb & 0x7FFFFFu) >= 0x400000u ? 1 : 0);
+        if (e > 127) e = 127;
+        const float h = bits_f32((u32)(126 + e) << 23);
         q = v > h ? 1 : v < -h ? -1 : 0;
+#else
+        const float lim = DF_KV == 16 ? 32767.0f : 127.0f;
+        e = E - (DF_KV == 16 ? 14 : 6);
+        float r = rne(v * bits_f32((u32)(127 - e) << 23));
+        if (r > lim) r = lim;
+        if (r < -lim) r = -lim;
+        q = (int)r;
 #endif
     }
+#if DF_KV == 16
+    reinterpret_cast<device short *>(c)[e0 + s] = (short)q;
+#else
     reinterpret_cast<device u8 *>(c)[e0 + s] = (u8)(i8)q;
-    if (s == 0) MF(sc)[e0 >> 5] = d;
 #endif
+    if (s == 0) reinterpret_cast<device i8 *>(ex)[e0 >> 5] = (i8)e;
 }
 #endif
 

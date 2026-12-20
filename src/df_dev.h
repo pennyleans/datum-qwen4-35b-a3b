@@ -48,23 +48,6 @@ DEV float half_to_f32(u32 h) {
     return bits_f32(s | ((e + 112) << 23) | (m << 13));
 }
 
-/* binary32 to binary16, round to nearest even, subnormals kept, in integer code (the cache formats, DF_KV 16). */
-DEV u32 f32_half(float f) {
-    const u32 x = __builtin_bit_cast(u32, f), sg = (x >> 16) & 0x8000u, a = x & 0x7FFFFFFFu;
-    if (a >= 0x7F800000u) return sg | 0x7C00u | (a > 0x7F800000u ? 0x200u | ((a >> 13) & 0x3FFu) : 0u);
-    if (a >= 0x477FF000u) return sg | 0x7C00u;
-    u32 h, rem, half;
-    if (a < 0x38800000u) {
-        if (a < 0x33000000u) return sg;
-        const u32 sh = 126u - (a >> 23), m = (a & 0x7FFFFFu) | 0x800000u;
-        h = m >> sh; rem = m & ((1u << sh) - 1u); half = 1u << (sh - 1u);
-    } else {
-        h = (a - 0x38000000u) >> 13; rem = a & 0x1FFFu; half = 0x1000u;
-    }
-    if (rem > half || (rem == half && (h & 1u))) h++;
-    return sg | h;
-}
-
 DEV float rne(float v) {
     float t = v + 12582912.0f;
     return t - 12582912.0f;

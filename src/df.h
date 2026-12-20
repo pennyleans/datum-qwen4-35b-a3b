@@ -97,8 +97,7 @@ int32_t df_sample(const df_sampler *s, const float *lg, int n, int64_t pos);
 /* --seed N, --temp D[.DDDDDD], --top-k K, --top-p D[.DDDDDD]: 1 taken, 0 not a sampler flag, -1 refused value */
 int df_sampler_flag(df_sampler *s, const char *flag, const char *value);
 float df_half_to_f32(uint16_t h);
-uint16_t df_f32_to_half(float f);
-void df_kv_round(int fmt, float *x, int n);   /* the cache formats of the experiment --kv (16, 8, 3; 0 leaves x) */
+void df_kv_round(int fmt, float *x, int n);   /* the integer cache formats of the experiment --kv (16, 8, 3; 0 leaves x) */
 float df_exp1(float x);
 #define DF_STRIPES 32
 float df_tree32(float *p);      /* p[j] += p[j + h] for h = 16, 8, 4, 2, 1; returns p[0]; overwrites p */

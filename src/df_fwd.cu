@@ -1653,12 +1653,15 @@ KERNEL k_ffn_out_gt8(const df_dev *g, const df_job *b) { gt_tab_fill(); ffn_out_
 KERNEL k_ffn_out_gt8_b(const df_dev *g, const df_job *b, SLOT_ARGS) { gt_tab_fill(); SLOT_OPEN_W; ffn_out_body(t, AT(const df_dev *, g), AT(const df_job *, b), 1001, 8); }
 
 /* ---- the attention cache's cell format (an experiment, DF_KV; not in LAW.md) ----
-   DF_KV 0: binary32 (the law). 16: binary16, round to nearest even (f32_half). 8: the codes of each run
-   of 32 values as L-5 codes an activation, a byte a value, the run's binary32 scale d_x apart (ks, vs).
-   3: ternary codes of each run of 32 held as 8 holds them: d = mean |x| (the L-4 tree, then 2^-5),
-   t = sign(x) where |x| > d / 2. A run with a non-finite value: codes 0, scale NaN; a run below 2^-100:
-   codes 0, scale 0. A value reads back as code * scale, one multiply. df_kv_round (df_common.c) gives the
-   CPU pass the same values. A kv module has the entry k_kv<DF_KV>, so the host can tell it apart. */
+   Integers only. A run of 32 values (one head's dimensions 32 j .. 32 j + 31 of one cell) is held as
+   integer codes and one exponent byte e (ks, vs): a value is code * 2^e, an exact widening.
+   DF_KV 16: int16 codes, e = E - 14; 8: int8 codes, e = E - 6, with E = floor(log2 max |x|), and
+   code = rne(x * 2^-e) clamped to +-32767 / +-127. 3: ternary codes (bytes), E = floor(log2 m) of
+   m = mean |x| (the L-4 tree, then 2^-5), e = E or E + 1 when m >= 1.5 * 2^E (at most 127), and
+   t = sign(x) where |x| > 2^(e-1). A run with a non-finite value: codes 0, e = -128 (it reads back
+   NaN, and the refusal of L-1 sees it). A run below 2^-100: codes 0, e = 0. The only rounding is
+   the rne of a store. df_kv_round (df_common.c) gives the CPU pass the same values. 0: binary32, the
+   law. A kv module has the entry k_kv<DF_KV>, so the host can tell it apart. */
 #ifndef DF_KV
 #define DF_KV 0
 #endif
@@ -1676,31 +1679,33 @@ typedef const float *kvp;
 #else
 #define KVM __attribute__((device, always_inline)) inline
 #endif
-DEV float kv_w(const u8 *c, const float *sc, long long i) {
+/* 2^e for the exponent byte; -128 marks a run that held a non-finite value */
+DEV float kv_pow(int e) { return bits_f32(e == -128 ? 0x7FC00000u : (u32)(127 + e) << 23); }
+DEV float kv_w(const u8 *c, const i8 *ex, long long i) {
 #if DF_KV == 16
-    return half_to_f32(((const unsigned short *)c)[i]);
+    return (float)(int)((const short *)c)[i] * kv_pow(ex[i >> 5]);
 #else
-    return (float)(int)(i8)c[i] * sc[i >> 5];
+    return (float)(int)(i8)c[i] * kv_pow(ex[i >> 5]);
 #endif
 }
 /* the cache from element e on (element = cell * n_head_kv * head_dim + head * head_dim + dimension) */
 struct kvp {
-    const u8 *c; const float *sc; long long e;
-    KVM kvp operator+(long long n) const { kvp r = {c, sc, e + n}; return r; }
-    KVM float operator[](long long i) const { return kv_w(c, sc, e + i); }
+    const u8 *c; const i8 *ex; long long e;
+    KVM kvp operator+(long long n) const { kvp r = {c, ex, e + n}; return r; }
+    KVM float operator[](long long i) const { return kv_w(c, ex, e + i); }
 };
-DEV kvp kv_at(dptr c, dptr sc) { kvp r = {(const u8 *)c, CF(sc), 0}; return r; }
+DEV kvp kv_at(dptr c, dptr ex) { kvp r = {(const u8 *)c, (const i8 *)ex, 0}; return r; }
 #define KVK(l) kv_at((l)->kc, (l)->ks)
 #define KVV(l) kv_at((l)->vc, (l)->vs)
 /* four values from element e (a multiple of 4: one run, one aligned load) */
 DEV v4f kv_w4(kvp p) {
     v4f r;
+    const float d = kv_pow(p.ex[p.e >> 5]);
 #if DF_KV == 16
     const unsigned long long u = *(const unsigned long long *)(p.c + 2 * p.e);
-    for (int j = 0; j < 4; j++) r[j] = half_to_f32((u32)(u >> (16 * j)) & 0xFFFFu);
+    for (int j = 0; j < 4; j++) r[j] = (float)(int)(short)(unsigned short)(u >> (16 * j)) * d;
 #else
     const u32 u = *(const u32 *)(p.c + p.e);
-    const float d = p.sc[p.e >> 5];
     for (int j = 0; j < 4; j++) r[j] = (float)(int)(i8)(u8)(u >> (8 * j)) * d;
 #endif
     return r;
@@ -1708,38 +1713,39 @@ DEV v4f kv_w4(kvp p) {
 #define KV4(p) kv_w4(p)
 /* Store element e0 + s of the run from element e0 (a multiple of 32), lane s holding its value v.
    Every lane of the warp comes here. */
-DEV void kv_put(dptr c, dptr sc, u64 e0, float v, int s) {
-#if DF_KV == 16
-    ((unsigned short *)c)[e0 + s] = (unsigned short)f32_half(v);
-    (void)sc;
-#else
+DEV void kv_put(dptr c, dptr ex, u64 e0, float v, int s) {
     const float a = bits_f32(__builtin_bit_cast(u32, v) & 0x7FFFFFFFu);
     const float nbad = wsum(a - a == 0.0f ? 0.0f : 1.0f, s);
-#if DF_KV == 8
-    const float m = wmax(a, s);
-#else
+#if DF_KV == 3
     const float m = wsum(a, s) * 0x1p-5f;
-#endif
-    float d = 0.0f;
-    int q = 0;
-    if (nbad > 0.0f) d = bits_f32(0x7FC00000u);
-    else if (!(m < 0x1p-100f)) {
-#if DF_KV == 8
-        const float inv = 127.0f / m;
-        float r = rne(v * inv);
-        d = m / 127.0f;
-        if (r > 127.0f) r = 127.0f;
-        if (r < -127.0f) r = -127.0f;
-        q = (int)r;
 #else
-        const float h = m * 0.5f;
-        d = m;
+    const float m = wmax(a, s);
+#endif
+    int e = 0, q = 0;
+    if (nbad > 0.0f) e = -128;
+    else if (!(m < 0x1p-100f)) {
+        const u32 mb = __builtin_bit_cast(u32, m);
+        const int E = (int)(mb >> 23) - 127;
+#if DF_KV == 3
+        e = E + ((mb & 0x7FFFFFu) >= 0x400000u);
+        if (e > 127) e = 127;
+        const float h = bits_f32((u32)(126 + e) << 23);
         q = v > h ? 1 : v < -h ? -1 : 0;
+#else
+        const float lim = DF_KV == 16 ? 32767.0f : 127.0f;
+        e = E - (DF_KV == 16 ? 14 : 6);
+        float r = rne(v * bits_f32((u32)(127 - e) << 23));
+        if (r > lim) r = lim;
+        if (r < -lim) r = -lim;
+        q = (int)r;
 #endif
     }
+#if DF_KV == 16
+    ((short *)c)[e0 + s] = (short)q;
+#else
     ((u8 *)c)[e0 + s] = (u8)(i8)q;
-    if (s == 0) MF(sc)[e0 >> 5] = d;
 #endif
+    if (s == 0) ((i8 *)ex)[e0 >> 5] = (i8)e;
 }
 #define KV_NAME2(n) k_kv##n
 #define KV_NAME(n) KV_NAME2(n)

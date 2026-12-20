@@ -248,50 +248,40 @@ void df_fwht64_f32(float *y, const float *x, int n) {
    that reads it is NaN and the refusal of L-1 sees it. A block whose largest magnitude is below 2^-100
    is a zero block (codes 0, scale 0); above that 127 / amax and amax / 127 are finite and normal. */
 /* The attention cache formats of the experiment DF_KV (df_fwd.cu says what each is; not in LAW.md): x, n values
-   (n a multiple of 32), becomes what the cache gives back. binary16 in integer code, as f32_half (df_dev.h). */
-uint16_t df_f32_to_half(float f) {
-    uint32_t x; memcpy(&x, &f, 4);
-    uint32_t sg = (x >> 16) & 0x8000u, a = x & 0x7FFFFFFFu, h, rem, half;
-    if (a >= 0x7F800000u) return (uint16_t)(sg | 0x7C00u | (a > 0x7F800000u ? 0x200u | ((a >> 13) & 0x3FFu) : 0u));
-    if (a >= 0x477FF000u) return (uint16_t)(sg | 0x7C00u);
-    if (a < 0x38800000u) {
-        if (a < 0x33000000u) return (uint16_t)sg;
-        uint32_t sh = 126u - (a >> 23), m = (a & 0x7FFFFFu) | 0x800000u;
-        h = m >> sh; rem = m & ((1u << sh) - 1u); half = 1u << (sh - 1u);
-    } else {
-        h = (a - 0x38000000u) >> 13; rem = a & 0x1FFFu; half = 0x1000u;
-    }
-    if (rem > half || (rem == half && (h & 1u))) h++;
-    return (uint16_t)(sg | h);
-}
+   (n a multiple of 32), becomes what the cache gives back, code * 2^e for each run of 32. */
+static float pow2i(int e) { uint32_t u = e == -128 ? 0x7FC00000u : (uint32_t)(127 + e) << 23; float f; memcpy(&f, &u, 4); return f; }
 void df_kv_round(int fmt, float *x, int n) {
-    if (fmt == 16) { for (int i = 0; i < n; i++) x[i] = df_half_to_f32(df_f32_to_half(x[i])); return; }
-    if (fmt != 8 && fmt != 3) return;
+    if (fmt != 16 && fmt != 8 && fmt != 3) return;
     for (int b = 0; b < n; b += 32) {
-        float *xb = x + b, t[32], m = 0.0f, d = 0.0f;
-        int bad = 0, q[32] = {0};
+        float *xb = x + b, t[32], m = 0.0f;
+        int bad = 0, e = 0, q[32] = {0};
         for (int i = 0; i < 32; i++) { float v = fabsf(xb[i]); if (!(v - v == 0.0f)) bad = 1; t[i] = v; if (v > m) m = v; }
         if (fmt == 3) {     /* mean |x|: the L-4 tree, then 2^-5 */
             for (int hh = 16; hh >= 1; hh >>= 1) for (int j = 0; j < hh; j++) t[j] = t[j] + t[j + hh];
             m = t[0] * 0x1p-5f;
         }
-        if (bad) d = (float)NAN;
+        if (bad) e = -128;
         else if (!(m < 0x1p-100f)) {
-            if (fmt == 8) {
-                float inv = 127.0f / m;
-                d = m / 127.0f;
+            uint32_t mb; memcpy(&mb, &m, 4);
+            int E = (int)(mb >> 23) - 127;
+            if (fmt == 3) {
+                e = E + ((mb & 0x7FFFFFu) >= 0x400000u);
+                if (e > 127) e = 127;
+                float h = pow2i(e - 1);
+                for (int i = 0; i < 32; i++) q[i] = xb[i] > h ? 1 : xb[i] < -h ? -1 : 0;
+            } else {
+                float lim = fmt == 16 ? 32767.0f : 127.0f, inv;
+                e = E - (fmt == 16 ? 14 : 6);
+                inv = pow2i(-e);
                 for (int i = 0; i < 32; i++) {
                     float r = rne(xb[i] * inv);
-                    if (r > 127.0f) r = 127.0f;
-                    if (r < -127.0f) r = -127.0f;
+                    if (r > lim) r = lim;
+                    if (r < -lim) r = -lim;
                     q[i] = (int)r;
                 }
-            } else {
-                float hm = m * 0.5f;
-                d = m;
-                for (int i = 0; i < 32; i++) q[i] = xb[i] > hm ? 1 : xb[i] < -hm ? -1 : 0;
             }
         }
+        float d = pow2i(e);
         for (int i = 0; i < 32; i++) xb[i] = (float)q[i] * d;
     }
 }
