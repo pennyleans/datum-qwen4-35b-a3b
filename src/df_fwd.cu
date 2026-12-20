@@ -2088,7 +2088,12 @@ KERNEL k_qsa_dot(const df_dev *g, const df_dlayer *l) { qsa_dot_body(tid(), g, l
 /* Eight visible pools against four indexer heads. Lane s has stripe
    s of every sum. The first two exchanges keep the subgroup's heads
    and the last three keep successively smaller sets of pools. */
+#ifdef DF_QSA_JOINT
+template<bool join>
+DEV void qsa_dot_tile(const df_dev *g0, const df_dlayer *l, SLOT_ARGS) {
+#else
 KERNEL k_qsa_dot_b(const df_dev *g0, const df_dlayer *l, SLOT_ARGS) {
+#endif
     /* Rounding the last block up can cross the signed thread limit. */
     if (tid() < 0) return;
     if (g0->idx_dim != 128 || g0->idx_heads != 4) {
@@ -2115,8 +2120,34 @@ KERNEL k_qsa_dot_b(const df_dev *g0, const df_dlayer *l, SLOT_ARGS) {
     }
     const float y = qsa_fold<32, 1, 8>(acc, s);
     const int k = j0 + (s & 7);
+#ifdef DF_QSA_JOINT
+    if (join) {
+        /* Lanes k, k+8, k+16 and k+24 hold the four head outputs.
+           Every lane participates, including the final partial tile. */
+        float score=0.0f;
+        int bad=0;
+        UNROLL_ALL for (int h=0;h<4;h++) {
+            const float dq=wget(y,s,8*h+(s&7));
+            bad|=!(dq-dq==0.0f);
+            score=FMA(gt_nn(dq,0.0f)?dq:0.0f,g->idx_w,score);
+        }
+        if (s<8 && k<nv) {
+            MF(g->score)[k]=score;
+            if (bad || !(score-score==0.0f)) MI(g->flag)[0]=1;
+        }
+        return;
+    }
+#endif
     if (k < nv) MF(g->sd)[(u64)(s >> 3) * g->n_pool + k] = y;
 }
+#ifdef DF_QSA_JOINT
+KERNEL k_qsa_dot_b(const df_dev *g0, const df_dlayer *l, SLOT_ARGS) {
+    qsa_dot_tile<false>(g0,l,per,nslot,slab);
+}
+KERNEL k_qsa_joint_b(const df_dev *g0, const df_dlayer *l, SLOT_ARGS) {
+    qsa_dot_tile<true>(g0,l,per,nslot,slab);
+}
+#endif
 #else
 K_GL(k_qsa_dot, qsa_dot_body)
 #endif

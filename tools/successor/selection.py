@@ -22,11 +22,14 @@ def design(dot,modules):
                         for cells in (0,1):yield (pools,batch,m,r,cells)
 
 
-def timing(path,modules,dot=False):
+def timing(path,modules,dot=False,*,joint=False):
     with path.open() as f:
         rows=csv.reader(f)
         header=','.join(next(rows))
         expected='grid,pools,batch,repeat,thin,us' if dot else 'pools,batch,module,repeat,with_cells,us'
+        if joint:
+            if not dot or modules!=2:raise ValueError('wrong joint setup')
+            expected=expected.replace('thin','joint')
         if header!=expected:raise ValueError('bad trial header')
         result={}
         for trial,row in zip(design(dot,modules),rows,strict=True):
@@ -63,6 +66,23 @@ def check_pins():
             'thin.manifest':sha(LIVE/'thin.manifest'),'launch_panel.sh':sha(HERE/'launch_panel.sh'),
             'execute':sha(HERE/'physical.sh')}):
         raise ValueError('different follow-up build')
+
+
+def evaluate_joint():
+    d=LIVE/'joint'
+    for_judge=manifest(d/'SHA256SUMS')
+    if for_judge!={k:sha(d/k) for k in ['first.csv','first.log','modules.sha']}:
+        raise ValueError('changed joint records')
+    builds=manifest(d/'modules.sha')
+    original=manifest(LIVE/'thin.manifest')
+    if (builds['off/ptx/df_fwd.ptx']!=original['ptx/df_fwd.ptx'] or
+        builds['joint-final/ptx/df_fwd80.ptx']!=original['ptx/df_fwd80.ptx'] or
+        builds['joint-final/ptx/df_fwd.ptx']==original['ptx/df_fwd.ptx'] or
+        builds['joint-final/tier']==original['tier']):
+        raise ValueError('unexpected joint build')
+    if (d/'first.log').read_text()!='matched 19001212 scores including 208227 independent CPU comparisons\n':
+        raise ValueError('missing joint score checks')
+    return timing(d/'first.csv',2,True,joint=True)
 
 
 def evaluate():

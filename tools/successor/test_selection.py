@@ -102,3 +102,21 @@ panel finished 0'''
         trials=summarize()
         self.assertEqual(trials,json.loads((ROOT/'report.json').read_bytes()))
         self.assertTrue(all(t['down2']['ratio']<1 for t in trials))
+
+    def test_joint(self):
+        from selection import evaluate_joint
+        root=DATA.parent/'joint'
+        self.assertEqual(evaluate_joint(),json.loads((root/'report.json').read_bytes()))
+        self.assertRaises(ValueError,timing,root/'first.csv',2,True)
+        self.assertRaises(ValueError,timing,DATA/'dot.csv',2,True,joint=True)
+
+    def test_joint_schedule(self):
+        from joint_review import pins,plan,order
+        pins()
+        events=[('2026-12-20T10:%02d:00Z '%i if ' ctx ' in row else '')+row
+                for i,row in enumerate(plan())]
+        text='\n'.join(events)
+        order(text)
+        for bad in [text.replace('match live control','match live live'),text[:-2],
+                    text.replace('batch 64','batch 128'),text.replace('10:03:00','10:00:00')]:
+            self.assertRaises(ValueError,order,bad)

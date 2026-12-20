@@ -162,6 +162,9 @@ static double now(void) {
 #endif
 
 struct df_card {
+#if defined(DF_QSA_JOINT) && defined(DF_PACKED)
+    void *f_qsa_joint;
+#endif
 #ifdef DF_QSA_COMPACT
     kern k_qsa_keep;
 #endif
@@ -1086,6 +1089,9 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
 #ifdef DF_QSA_COMPACT
     K(k_qsa_keep, BX32W);
 #endif
+#if defined(DF_QSA_JOINT) && defined(DF_PACKED)
+    c->f_qsa_joint=kfn("k_qsa_joint_b");
+#endif
     K(k_qsa_logit, BXW);
 #ifdef DF_PACKED_QSA
     /* Different entry names prevent a host and a module with different grids from running together. */
@@ -1514,6 +1520,9 @@ static void sparse(df_card *c, clayer *L) {
     if (selects(m, p0 + n - 1)) {       /* a position that sees more pools than it keeps: scores, then the L-7 pick, on the card */
         int nv = pools_of(m, p0 + n - 1);
         size_t grid = c->gmode ? (size_t)256 << pool_tier(nv) : (size_t)nv;
+#ifdef DF_QSA_JOINT
+        int scored=0;
+#endif
 #if defined(DF_QSA_RIGHTSIZE) && defined(DF_PACKED)
         /* The packed dot warp computes four heads by eight pools. Preserve
          * the logical stride used by the kernel to recover the slot number.
@@ -1522,11 +1531,19 @@ static void sparse(df_card *c, clayer *L) {
             (c->nb || DF_QSA_RIGHTSIZE==2)) {
             int logical=(int)grid*128;
             void *dot[]={&G,&L->L,&logical,&n,&c->slab};
+#ifdef DF_QSA_JOINT
+            fire(c,c->f_qsa_joint,((grid+7)/8)*32*n,BXP,dot);
+            scored=1;
+#else
             fire(c,c->k_qsa_dot.b,((grid+7)/8)*32*n,BXP,dot);
+#endif
         } else
 #endif
             kick(c, c->k_qsa_dot, (size_t)g->idx_heads * grid * 32, a, 2);
-        kick(c, c->k_qsa_score, grid, a, 1);
+#ifdef DF_QSA_JOINT
+        if (!scored)
+#endif
+            kick(c, c->k_qsa_score, grid, a, 1);
 #ifdef DF_QSA_COMPACT
         /* Graph capture must use the entire pool tier, including its last step. */
         if (grid<=32768 && m->idx_top_k>0 && (c->nb || grid>4096))

@@ -763,3 +763,23 @@ for run in 1 2; do
 done
 python3 "$t/trim_audit.py" | cmp - "$t/receipts/live/trim/report.json"
 ```
+
+### Can we keep the four attention dots in the warp?
+
+In the smaller grid, each warp already has all four dot products for eight pools. Lanes 0, 8, 16 and 24 hold the four heads of pool zero. We read the same lane pattern for the other seven pools and fold in the same head order with the same finite checks and fused operations. The combined entry writes just the final score to each pool. Its original scratch remains allocated. Unsupported head shapes and grids keep the existing two launches.
+
+On a 3090 Ti [the test](test_joint.cpp) matched 19,001,212 scores with the separate kernels. Of those, 208,227 also matched a CPU implementation. We checked partial tiles, skipped rows, nonfinite inputs, output guards and that the new kernel left the intermediate array untouched. At 16,384 pools the medians were 21.15 → 13.41 µs for one position, 546.82 → 482.05 µs for 64 and 1,088.26 → 956.42 µs for 128. [All synthetic results](receipts/live/joint/report.json) include eight alternating pairs. At 24,576 pools and batch 128 the change in separate medians goes the other way. The paired ratio there was 1.003. These figures do not measure the entire model.
+
+With the build environment from the four-pass test, use both the smaller grid and combined selector.
+
+```sh
+export DF_QSA_RIGHTSIZE=2 DF_QSA_COMPACT=1
+DF_QSA_JOINT=0 sh "$t/build_live.sh" "$dest/separate"
+DF_QSA_JOINT=1 sh "$t/build_live.sh" "$dest/joint"
+g++ -std=c++17 -O3 -ffp-contract=off -Wall -Wextra -Isrc -I/usr/local/cuda/include \
+    "$t/test_joint.cpp" -L"$LIBCUDA" -lcuda -o "$dest/test_joint"
+"$dest/test_joint" "$dest/separate/ptx/df_fwd.ptx" "$dest/joint/ptx/df_fwd.ptx"
+PYTHONPATH="$t" python3 -c 'import selection; print(selection.evaluate_joint())'
+```
+
+Both builds passed the PTX instruction check. An initial refactor changed the separate host executable's bytes. We restored the original dispatch when the new option is off, then compared the rebuilt host and both PTX modules with the pinned smaller-grid build. All three matched. The opt-in host requires the new entry by name. Its normal PTX matched the tested CUDA module. The tensor-core module stayed identical.
