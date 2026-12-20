@@ -11,7 +11,13 @@ static void tier_open(df_card *c) {
     c->tier_fill=kfn("k_tier_fill");
 #ifdef DF_TIER_STEP
     c->tier_step=kfn("k_tier_step");
+#ifdef DF_TIER_RESOLVE
+    c->tier_mix=kfn("k_tier_mix_picked");
+    c->tier_gate[0]=kfn("k_tier_gate1");
+    c->tier_gate[1]=kfn("k_tier_gate2");
+#else
     c->tier_mix=kfn("k_tier_mix");
+#endif
 #endif
 #ifdef DF_TIER_PIPE
     if (c->mma) {

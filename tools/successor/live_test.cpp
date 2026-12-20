@@ -149,6 +149,13 @@ int main(int argc,char **argv) {
 #endif
                 int a=slot[e]<0?spill[e]:s.gbeg+slot[e], b=slot[e]<0?spill[e]:s.dbeg+slot[e];
                 need(a==got.gates[e] && b==got.downs[e],"physical index");
+#ifdef DF_TIER_RESOLVE
+                if (graph_n==1) {
+                    int j=int(std::find(keys.begin(),keys.end(),e)-keys.begin());
+                    need(j<8 && got.request[DF_GATE_IDS+j]==a && got.request[DF_DOWN_IDS+j]==b,
+                         "step row selection");
+                }
+#endif
                 for (int k=0;k<3;k++) {
                     int size=k<2?g:d;
                     need(!memcmp(local[k].data()+size*(k<2?a:b),host+stride*s.rank[e]+g*k,size),"payload");

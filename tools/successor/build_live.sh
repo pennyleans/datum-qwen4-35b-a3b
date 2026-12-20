@@ -18,6 +18,7 @@ PY
 opts=
 if [ "${DF_TIER_PIPE:-0}" = 1 ]; then opts=-DDF_TIER_PIPE; fi
 if [ "${DF_TIER_STEP:-0}" = 1 ]; then opts="-DDF_TIER_PIPE -DDF_TIER_STEP"; fi
+if [ "${DF_TIER_RESOLVE:-0}" = 1 ]; then opts="-DDF_TIER_PIPE -DDF_TIER_STEP -DDF_TIER_RESOLVE"; fi
 "$cc" $opts -std=c17 -O3 -ffp-contract=off -Wall -Wextra -Isrc -I"$out" -DDF_EXPERT_TIER -DDF_CUDA -fopenmp \
     tools/successor/probe.c src/df_model.c src/df_gguf.c src/df_math.c src/df_trig.c src/df_common.c \
     src/df_ref.c src/sha256.c src/df_card.c -ldl -lm -o "$out/tier"

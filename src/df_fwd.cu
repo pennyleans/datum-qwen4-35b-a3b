@@ -1669,7 +1669,28 @@ KERNEL k_ffn_out_gt8_b(const df_dev *g, const df_job *b, SLOT_ARGS) { gt_tab_fil
 #if defined(DF_TIER_STEP) && !defined(DF_SM80)
 /* GT1 down rows always have two 256-weight GT2 blocks. Calculate the four
    pairs before the ordered weighted fold. The Q8 shared projection is last. */
+#ifdef DF_TIER_RESOLVE
+/* Eight experts, 512 output rows apiece. Each lane folds its two 32-value
+   runs in the original order. The packed GT layout is checked at load. */
+template<int Type>
+DEV void tier_gate(const df_job *jobs,const df_tier *m) {
+    gt_tab_fill();
+    int s=tid()&31,r=tid()>>5,a=r>>9,i=r&511;
+    const df_job *b=jobs+a;
+    const u64 rb=8*(Type==1002?116:64);
+    u64 offset=((u64)m->request[DF_GATE_IDS+a]*512+i)*rb;
+    const u8 *q=(const u8 *)b->xq;
+    float gate=lane_runs(Type,(const u8 *)b->w+offset,0,0,q,2048,s,1);
+    float up=lane_runs(Type,(const u8 *)b->w2+offset,0,0,q,2048,s,1);
+    float v=silu1(wsum(gate,s))*wsum(up,s);
+    if (!s) MF(b->y)[i]=v;
+}
+KERNEL k_tier_gate1(const df_job *b,const df_tier *m) { tier_gate<1001>(b,m); }
+KERNEL k_tier_gate2(const df_job *b,const df_tier *m) { tier_gate<1002>(b,m); }
+KERNEL k_tier_mix_picked(const df_dev *g,const df_job *jobs,const df_tier *m) {
+#else
 KERNEL k_tier_mix(const df_dev *g,const df_job *jobs) {
+#endif
     gt_tab_fill();
     int s=tid()&31,i=tid()>>5;
     if (i>=2048) return;
@@ -1680,11 +1701,17 @@ KERNEL k_tier_mix(const df_dev *g,const df_job *jobs) {
         wl=pw[s]/ws;
         if (g->expert_scale!=0.0f && g->expert_scale!=1.0f) wl=wl*g->expert_scale;
     }
+#ifndef DF_TIER_RESOLVE
     const int *pick=(const int *)jobs->pick,*map=(const int *)jobs->aux;
+#endif
     float v[4];
     UNROLL_ALL for (int q=0;q<4;q++) {
         int a=2*q+(s>>4);
+#ifdef DF_TIER_RESOLVE
+        u64 row=(u64)m->request[DF_DOWN_IDS+a]*2048+i;
+#else
         u64 row=(u64)map[pick[a]]*2048+i;
+#endif
         v[q]=lane_one_t(1002,jobs+a,row,s&15,1);
     }
     float shared=s<16?lane_one_t(8,jobs+8,i,s,0):0.0f;

@@ -12,4 +12,12 @@ typedef struct {
     unsigned long long boundary;
 #endif
 } df_tier;
+#ifdef DF_TIER_RESOLVE
+#ifndef DF_TIER_STEP
+#error "resolving the eight choices requires the one-token planner"
+#endif
+/* On a step at most eight requests are live. The next two octets in the
+   same allocation carry the chosen physical rows until the next pass. */
+enum { DF_GATE_IDS=8, DF_DOWN_IDS=16 };
+#endif
 #endif

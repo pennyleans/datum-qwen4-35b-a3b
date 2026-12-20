@@ -167,6 +167,9 @@ struct df_card {
     void *tier_host[40], *tier_plan, *tier_fill;
 #ifdef DF_TIER_STEP
     void *tier_step,*tier_mix;
+#ifdef DF_TIER_RESOLVE
+    void *tier_gate[2];
+#endif
 #endif
 #ifdef DF_TIER_PIPE
     void *tier_stream, *tier_ready[3], *tier_pair, *tier_down, *tier_hot, *tier_late;
@@ -1697,7 +1700,16 @@ static void ffn(df_card *c, clayer *L) {
         return;
     }
     if (L->rot_in) fwht(c, at(c, g->cur), at(c, c->xr), c->xr, g->E);
-    mv(c, L->ffn_exp, 0);
+#ifdef DF_TIER_RESOLVE
+    if (!c->nb && L-c->L<40) {
+        codes(c,L->ffn_exp);
+        cu_ptr stage=at(c,L->ffn_exp.jobs), meta=c->tier_data[L-c->L];
+        void *args[]={&stage,&meta};
+        int type=jobs_of(c,L->ffn_exp)->type;
+        fire(c,c->tier_gate[type==DF_GT2_XS],(size_t)8*512*32,256,args);
+    } else
+#endif
+        mv(c, L->ffn_exp, 0);
 #ifndef DF_INFERENCE
     if (TAPPED(c, L)) ffn_tap(c, (int)(L - c->L));
 #endif
@@ -1706,9 +1718,15 @@ static void ffn(df_card *c, clayer *L) {
     DIAG(c->tag = L->ffn_down.tag);
     const int short_rows = g->F <= 512 && g->Fs <= 512;     /* k_ffn_out_qk8 and k_ffn_out_gt8 take rows of at most 16 runs */
 #ifdef DF_TIER_STEP
-    if (!c->nb && L-c->L<40 && L->down_gt8 && short_rows)
+    if (!c->nb && L-c->L<40 && L->down_gt8 && short_rows) {
+#ifdef DF_TIER_RESOLVE
+        cu_ptr meta=c->tier_data[L-c->L];
+        void *args[]={&G,&jobs,&meta};
+        fire(c,c->tier_mix,(size_t)g->E*32,256,args);
+#else
         fire(c,c->tier_mix,(size_t)g->E*32,256,o);
-    else
+#endif
+    } else
 #endif
     kick(c, short_rows && L->down_qk8 ? c->k_ffn_out_qk8 : short_rows && L->down_gt8 ? c->k_ffn_out_gt8 : c->k_ffn_out, (size_t)g->E * 32, o, 2);
     mark(c, P_FFN);

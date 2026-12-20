@@ -112,6 +112,14 @@ DEV void tier_span(v4u *dst,const v4u *src,int count) {
         if (i+3*block<count) dst[i+3*block]=d;
     }
 }
+#ifdef DF_TIER_RESOLVE
+DEV void tier_resolve(df_tier *m,const int *pick,int t) {
+    if (t>=8) return;
+    int e=pick[t];
+    m->request[DF_GATE_IDS+t]=m->gates[e];
+    m->request[DF_DOWN_IDS+t]=m->downs[e];
+}
+#endif
 KERNEL k_tier_step(df_tier *m,const int *pick) {
     static __attribute__((shared)) int need[8],victim[8],n,order[8],available;
     static __attribute__((shared)) u64 age[256],now;
@@ -135,7 +143,12 @@ KERNEL k_tier_step(df_tier *m,const int *pick) {
     }
     if (t<slots) age[t]=m->age[t];
     __nvvm_barrier_sync(0);
-    if (!n) return;
+    if (!n) {
+#ifdef DF_TIER_RESOLVE
+        tier_resolve(m,pick,t);
+#endif
+        return;
+    }
     if (t<slots && age[t]<now) {
         int r=0;
         for (int i=0;i<slots;i++) r+=age[i]<age[t];
@@ -155,6 +168,9 @@ KERNEL k_tier_step(df_tier *m,const int *pick) {
         } else m->gates[e]=m->downs[e]=t-available;
     }
     __nvvm_barrier_sync(0);
+#ifdef DF_TIER_RESOLVE
+    tier_resolve(m,pick,t);
+#endif
     for (int i=0;i<n;i++) {
         int e=m->request[i],g=m->gstride/16,d=m->dstride/16;
         const v4u *src=(const v4u *)m->host+(u64)m->rank[e]*(2*g+d);
