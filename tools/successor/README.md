@@ -901,3 +901,20 @@ Run [retry.sh](rivals/retry.sh) after the ordinary panel with the same absolute 
 The fixed-budget server masks end tokens. The library and Datum probes can keep sampling after an end token, preserving where it occurred. A server response can start with a correct answer and then continue with unwanted text because the end token was suppressed. Keep that timing and any failed strict score. For the quality comparison, [natural.sh](rivals/natural.sh) runs separately with the same warmups, positive 256-token cap and normal stop behaviour. No timing row comes from this second set. [The judge](natural_review.py) checks all three prompt hashes, exact settings, observed draft activity, stop conditions and actual arithmetic on the complete answer. It reports correct edits, recall, ordinary comparisons and agreement up to the first natural stop.
 
 Keep each host's original outputs, first draft attempt, revised timing panel and natural-stop panel separate. Use `rivals_review.py`, `spec_review.py` and `natural_review.py` with ROOT CARD KEYS PIECES. The revised root needs the original outputs directory, revised spec directory and its run.log. The natural subdirectory needs its own spec directory and access to the same outputs. Preserve failed and skipped allocations. Use `python3 -B -m unittest discover -s tools/successor` from the root for the offline checks.
+
+On the first untimed 5070 Ti follow-up, Python resolved the entry point through a symbolic link to the older collector. The argument check rejected the resulting context allocation. We stopped the run after eight rows. We retained the failed attempt separately and made the launcher import a local copy with a 4,352-position preflight. Its successor uses the same prompts. None of the eight discarded rows enter the timed or quality scores.
+
+### Can the M4 replay the same 128K request?
+
+Use the first rotation `p131072-0.ids`, chosen before the Mac run. The 2,048-token warmup has 17 forced choices. Clear the state before the 130,817-token test. Use 256 choices, 255 timed steps, batch 256 and INT8 KV on all four machines. No alternative prompt may take the place of a failed match. The Mac uses the Metal source at aa84eaf with an extra memory report before timing. No system limit changes are required.
+
+```sh
+t=tools/successor
+bash "$t/rivals/metal-pack.sh" "$ROOT/mac128" "$ROOT/frozen/p131072-0.ids"
+# On the Mac, from the staged mac128 directory
+DATUM_MODELS=/path/to/weights sh run.sh > start.log 2>&1
+# Return the result files to MAC_RECEIPTS. Grade locally.
+python3 "$t/metal_review.py" "$ROOT" "$MAC_RECEIPTS" 4060 5060 5070
+```
+
+Compare the prompt hash, full last-input score digest and every generated ID on both rows. A failure reports the first different choice using a one-based index. The check does not compare every intermediate score vector or test steering by an agent. Keep this result separate from the 15-turn verifier demonstration.
