@@ -611,6 +611,7 @@ static unsigned BXD = 256;
 enum { BXP = 256 };
 static int opt_f32_down;
 static int opt_kv;      /* the attention cache's cell format (df_card_kv): "#define DF_KV n" goes in front of the source */
+int df_card_kv(int fmt) { opt_kv = fmt; return fmt != 0 && fmt != 16 && fmt != 8 && fmt != 3; }
 static int opt_par;
 static int opt_place = 0; /* Default 0 on Metal: 100% zero-copy mmap of IQ4_XS blocks! */
 #ifndef DF_INFERENCE
