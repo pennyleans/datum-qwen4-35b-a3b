@@ -1,0 +1,4 @@
+Sun Dec 20 12:04:30 UTC 2026
+name, driver_version, pcie.link.gen.current, pcie.link.width.current, pcie.link.gen.max, pcie.link.width.max, utilization.gpu [%], power.draw [W]
+NVIDIA GeForce RTX 5060 Ti, 595.112.07, 3, 8, 3, 8, 100 %, 87.72 W
+2026-12-20T12:02:52Z tier2 tier ctx 65536 batch 64 w65536.ids

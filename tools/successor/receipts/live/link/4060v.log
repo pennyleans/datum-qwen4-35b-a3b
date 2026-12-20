@@ -1,0 +1,4 @@
+Sun Dec 20 12:04:30 UTC 2026
+name, driver_version, pcie.link.gen.current, pcie.link.width.current, pcie.link.gen.max, pcie.link.width.max, utilization.gpu [%], power.draw [W]
+NVIDIA GeForce RTX 4060 Ti, 595.112.07, 4, 4, 4, 8, 100 %, 119.02 W
+2026-12-20T12:04:08Z big128 tier ctx 131072 batch 256 w131072.ids

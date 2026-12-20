@@ -1,0 +1,9 @@
+#!/bin/bash
+set -eu
+until grep -q '^panel finished ' pass.log;do sleep 4;done
+sha256sum -c transfer.sha
+nvcc --version
+nvcc -std=c++17 -arch=sm_89 -O3 check_bank.cu -o check_bank
+sha256sum check_bank
+timeout 180 ./check_bank base.dpf
+echo 'transfer complete'

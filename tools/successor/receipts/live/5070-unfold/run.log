@@ -1,0 +1,20 @@
+2026-12-20T11:59:00Z audit audit newptx 16384 128 sanity.ids
+launches per step 804.6; 246 of 246 steps ran as one recorded graph
+2026-12-20T11:59:48Z baseA base ptx8 4096 64 generation.ids
+launches per step 752.0; 2048 of 2048 steps ran as one recorded graph
+2026-12-20T12:00:17Z tierA tier ptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match baseA tierA
+2026-12-20T12:00:49Z nibA tier newptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match baseA nibA
+2026-12-20T12:01:20Z nibB tier newptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match baseA nibB
+2026-12-20T12:01:52Z tierB tier ptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match baseA tierB
+2026-12-20T12:02:23Z baseB base ptx8 4096 64 generation.ids
+launches per step 752.0; 2048 of 2048 steps ran as one recorded graph
+match baseA baseB
+panel finished 0

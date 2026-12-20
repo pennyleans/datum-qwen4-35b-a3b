@@ -1,0 +1,5 @@
+Sun Dec 20 12:04:30 UTC 2026
+name, driver_version, pcie.link.gen.current, pcie.link.width.current, pcie.link.gen.max, pcie.link.width.max, utilization.gpu [%], power.draw [W]
+NVIDIA GeForce RTX 5070 Ti, 615.71.09, 3, 16, 3, 16, 100 %, 200.21 W
+finished 0
+panel finished 0
