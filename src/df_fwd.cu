@@ -2621,12 +2621,22 @@ DEV void gt_eight(u32 w, int o, u32 *a, u32 *b) {
     const u32 t = ((e & 1023) | (od & 1023) << 10 | (e >> 16) << 20) >> (2 * o);
     *a = spread2(t & 255); *b = spread2(t >> 8 & 255);
 }
-/* gt_eight with the base-4 forms of bytes 0..2 from the block's table (gt_tab): the same digits for
-   canonical plane bytes, three shared reads in place of pt5_four's multiplies. */
+#ifdef DF_EMU
+DEV const u32 *sp_tab(void) { static u32 t[256]; static int ok; if (!ok) { for (u32 v = 0; v < 256; v++) t[v] = spread2(v); ok = 1; } return t; }
+DEV void sp_tab_fill(void) { }
+#else
+DEV u32 *sp_tab(void) { static __attribute__((shared)) u32 t[256] __attribute__((aligned(16))); return t; }
+/* gt_tab_fill and the table of spread2 by byte; every thread of the block comes here before any return */
+DEV void sp_tab_fill(void) {
+    const int n = (int)__nvvm_read_ptx_sreg_ntid_x();
+    for (int i = (int)__nvvm_read_ptx_sreg_tid_x(); i < 256; i += n) sp_tab()[i] = spread2((u32)i);
+    gt_tab_fill();
+}
+#endif
 DEV void gt_eight_t(u32 w, int o, u32 *a, u32 *b) {
-    const u32 *tab = gt_tab();
+    const u32 *tab = gt_tab(), *sp = sp_tab();
     const u32 t = (tab[w & 255] | tab[w >> 8 & 255] << 10 | tab[w >> 16 & 255] << 20) >> (2 * o);
-    *a = spread2(t & 255); *b = spread2(t >> 8 & 255);
+    *a = sp[t & 255]; *b = sp[t >> 8 & 255];
 }
 /* Lane c's weights of run j of a block from its plane words h: elements 8c .. 8c + 3 (*A) and
    8c + 4 .. 8c + 7 (*B) as signed bytes. tab: the base-4 forms from gt_tab (the kernel filled it). */
@@ -3961,7 +3971,7 @@ DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
     KERNEL_M name(const df_job *jobs, const df_dev *g, G_ARGS) { ffx_m_body(jobs, g, T, perm, grp, per, gmax, slab, qa0, pq, qcap); }
 K_FFX(k_ffx_m, -1)
 #ifdef DF_PACKED_EXPERT
-KERNEL_M k_ffx_gt_packed_m(const df_job *jobs, const df_dev *g, G_ARGS) { gt_tab_fill(); ffx_m_body(jobs, g, 1001, perm, grp, per, gmax, slab, qa0, pq, qcap); }
+KERNEL_M k_ffx_gt_packed_m(const df_job *jobs, const df_dev *g, G_ARGS) { sp_tab_fill(); ffx_m_body(jobs, g, 1001, perm, grp, per, gmax, slab, qa0, pq, qcap); }
 K_FFX(k_ffx_iq4_packed_m, 23)
 #else
 K_FFX(k_ffx_iq4_m, 23)
@@ -4214,7 +4224,7 @@ DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
     KERNEL_M name(const df_dev *g, const df_job *jobs, G_ARGS) { ffd_m_body(g, jobs, T, perm, grp, per, gmax, slab, qa0, pq, qcap); }
 K_FFD(k_ffd_m, -1)
 #ifdef DF_PACKED_EXPERT
-KERNEL_M k_ffd_gt_packed_m(const df_dev *g, const df_job *jobs, G_ARGS) { gt_tab_fill(); ffd_m_body(g, jobs, 1001, perm, grp, per, gmax, slab, qa0, pq, qcap); }
+KERNEL_M k_ffd_gt_packed_m(const df_dev *g, const df_job *jobs, G_ARGS) { sp_tab_fill(); ffd_m_body(g, jobs, 1001, perm, grp, per, gmax, slab, qa0, pq, qcap); }
 K_FFD(k_ffd_qk_packed_m, 12)
 #else
 K_FFD(k_ffd_qk_m, 12)
