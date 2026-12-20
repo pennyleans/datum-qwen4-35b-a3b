@@ -1,0 +1,28 @@
+{
+  "schedule": "9de86377a0aa1356e40949ade9538f6c324f1d64598feab5902758a2eb286c47",
+  "trace": "a0b8688f13a8883218e731f3defe755dd6997b0703003b3d546398dd4343c922",
+  "results": [
+    {
+      "batch": 1,
+      "removed_mib": 2112.953125,
+      "host_mib": 4224.640625,
+      "max_spill_mib": 0.0,
+      "net_mib": 2112.953125,
+      "warm_mib": 1.4596163431803386,
+      "p95_mib": 5.03125,
+      "transfer_sample_mib": 1169.296875,
+      "sample_tokens": 1024
+    },
+    {
+      "batch": 128,
+      "removed_mib": 2112.953125,
+      "host_mib": 4224.640625,
+      "max_spill_mib": 10.484375,
+      "net_mib": 2102.46875,
+      "warm_mib": 1.3263931274414062,
+      "p95_mib": 2.158538818359375,
+      "transfer_sample_mib": 1055.59375,
+      "sample_tokens": 1024
+    }
+  ]
+}

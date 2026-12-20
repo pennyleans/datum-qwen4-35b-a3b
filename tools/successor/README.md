@@ -209,3 +209,33 @@ python3 -m unittest discover -s "$t" -p 'test_*.py'
 The [simulation](receipts/activation/census.json) chooses the least-used experts from 40,960 calibration tokens. It replays 5,242,880 picks on 16,384 development tokens. The independent recorder reproduced selection, counts and sampled positions from the activation experiment. A fixed placement leaving 2,048.08 MiB in host RAM touches 1.59% of routes. With per-layer capacity held fixed, a least-recently-used cache could move 1.62 MiB per warm token on average, versus 6.70 MiB with fixed placement. The 95th percentiles were 5.98 and 21.08 MiB. We reset before each sequence and excluded the first 512 tokens per sequence from these averages.
 
 These figures count weight payload only. They assume a backing copy is available, with no cost assigned to lookups, link contention, staging buffers, initialization or host memory. A physical 16 GB test must measure both transfer time and additional allocations. Keep hybrid placement labeled separately from an all-device result.
+
+## What did actual transfers cost?
+
+We tried a hybrid with a smaller host footprint. Frequent experts stay in device memory. A 4,224.64 MiB host bank backs the rest. GPU slots hold recently used experts from that bank. Keep every requested hit until the batch has finished. If all slots are in use, serve remaining misses from a separate buffer shared across layers. The calibration-only [placement](receipts/activation/warm.layout) holds 40 consecutive expert permutations (least to most frequent), 40 counts to remove and 40 counts to back in host memory. All entries are unsigned bytes.
+
+An initial [probe](receipts/activation/probe.json) used the final 128 positions in each text. The observed overflow was only 10.48 MiB. An arbitrary batch could need more. The second layout removes 2,240.92 MiB and reserves 120.98 MiB for the entire largest displaced layer even if every expert is requested. That leaves **2,119.94 MiB of projected block savings** before other allocations and driver overhead. Peak VRAM remains unmeasured.
+
+We replayed the [requests](receipts/activation/warm.dat) from all eight G0 texts on the shared RTX 3090 Ti, driver 616.92. We used 512 warmup tokens per text and timed all remaining 12,288. Each replay reads real GT1 expert bytes. One layer at a time fits in 192 MiB each of pinned host memory and GPU scratch. A CUDA event pair brackets the complete set of transfers per layer. The [timings](receipts/activation/warm.csv) alternate the two methods five times after one verification pass. Each method reproduced every byte of the 3,307 final occupied slots we checked across both batch sizes.
+
+| Batch | Payload per token | Async DMA per token | CUDA copy kernel per token |
+| ---: | ---: | ---: | ---: |
+| 1 | 1.65 MiB | 71.8 µs | 130.4 µs |
+| 128 | 1.48 MiB | 64.2 µs | 112.1 µs |
+
+Each entry is the median across five sums over layers. Requests were known in advance. We skipped empty requests and excluded routing, host waits for newly discovered IDs, inference kernels and startup. No overlap with inference is assumed or measured. These transfer times cannot establish a speed change. Next, put live routing in the loop. Verify that the runner stays within its buffer and preserves logits on a full model. Keep the original candidate qualification rules intact for a new weight format.
+
+```sh
+python3 "$t/placement.py" "$p/picks.dat" "$p/results" "$GT1" "$p/warm.dat" > "$p/warm.json"
+cmp "$p/warm.json" "$r/warm.json"
+cmp "$p/warm.layout" "$r/warm.layout"
+clang -x cuda --cuda-device-only -nocudainc -nocudalib --cuda-gpu-arch=sm_86 \
+    -O2 -ffp-contract=off -fno-fast-math -S "$t/refill.cu" -o "$p/refill.ptx"
+g++ -O3 -std=c++17 -Wall -Wextra -I/usr/local/cuda/include "$t/refill.cpp" \
+    -L/usr/lib/wsl/lib -lcuda -o "$p/refill"
+(cd "$p" && sha256sum -c "$OLDPWD/$r/refill.sha")
+"$p/refill" "$p/refill.ptx" "$GT1" < "$p/warm.dat" > "$p/warm.csv"
+python3 "$t/transfers.py" "$p/warm.json" "$p/warm.csv"
+```
+
+The layout and request schedule are regenerated without an answer key. Only route IDs from calibration determine placement. For the earlier [short probe](receipts/activation/probe.csv), use `--cut 2112 --suffix 128` and a different output name. The transfer experiment uses CPU replay of the slot decisions. Both copy methods receive the same list. The first uses asynchronous host-to-device copies. The second launches one GPU kernel per nonempty layer request to gather bytes from mapped host memory.
