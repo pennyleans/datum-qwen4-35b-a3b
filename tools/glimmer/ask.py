@@ -36,7 +36,7 @@ def prompts(question):
 
 def main():
     p=ArgumentParser(description=__doc__, allow_abbrev=False)
-    p.add_argument('--runtime',type=Path,default=Path(__file__).parent/'build/glimmer')
+    p.add_argument('--runtime',type=Path)
     p.add_argument('--assistant',type=Path,help='pinned DFlash-2 weights, with --runtime build/draft')
     p.add_argument('--model',type=Path,required=True)
     p.add_argument('--ctx',type=int,default=8192)
@@ -47,6 +47,8 @@ def main():
     p.add_argument('--verify',action='store_true',help='run the pinned bus fixture and check its IDs')
     p.add_argument('question',nargs='?')
     args=p.parse_args()
+    if args.runtime is None:
+        args.runtime=Path(__file__).parent/('build/draft' if args.assistant else 'build/glimmer')
     if args.verify:
         if args.question is not None or args.arithmetic!='a8' or args.effort!='low':p.error('use the default grouped arithmetic and low effort for verification')
         args.question=(Path(__file__).parent/'fixtures/bus.txt').read_text().rstrip('\n')
