@@ -1,0 +1,53 @@
+Sun Dec 20 10:30:29 UTC 2026
+base.dpf: OK
+table.dpf: OK
+execute: OK
+execute: OK
+layers=40 passes=1280 graph_steps=560 overflow=18507 matched_payloads=381513
+2026-12-20T10:32:11Z audit audit ptx 16384 128 sanity.ids
+launches per step 804.6; 246 of 246 steps ran as one recorded graph
+full trace matches
+2026-12-20T10:33:00Z baseA base ptx8 4096 64 generation.ids
+launches per step 752.0; 2048 of 2048 steps ran as one recorded graph
+match baseA baseA
+2026-12-20T10:33:42Z mappedA mapped serialptx 4096 64 generation.ids
+launches per step 752.0; 2048 of 2048 steps ran as one recorded graph
+match baseA mappedA
+2026-12-20T10:34:26Z idleA idle serialptx 4096 64 generation.ids
+launches per step 832.0; 2048 of 2048 steps ran as one recorded graph
+match baseA idleA
+2026-12-20T10:34:55Z localA local serialptx 4096 64 generation.ids
+launches per step 832.0; 2048 of 2048 steps ran as one recorded graph
+match baseA localA
+2026-12-20T10:35:23Z serialA serial serialptx 4096 64 generation.ids
+launches per step 832.0; 2048 of 2048 steps ran as one recorded graph
+match baseA serialA
+2026-12-20T10:35:51Z stepA step stepptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match baseA stepA
+2026-12-20T10:36:32Z tierA tier ptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match baseA tierA
+2026-12-20T10:36:59Z tierB tier ptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match baseA tierB
+2026-12-20T10:37:28Z stepB step stepptx 4096 64 generation.ids
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+match baseA stepB
+2026-12-20T10:37:57Z serialB serial serialptx 4096 64 generation.ids
+launches per step 832.0; 2048 of 2048 steps ran as one recorded graph
+match baseA serialB
+2026-12-20T10:38:28Z localB local serialptx 4096 64 generation.ids
+launches per step 832.0; 2048 of 2048 steps ran as one recorded graph
+match baseA localB
+2026-12-20T10:38:56Z idleB idle serialptx 4096 64 generation.ids
+launches per step 832.0; 2048 of 2048 steps ran as one recorded graph
+match baseA idleB
+2026-12-20T10:39:22Z mappedB mapped serialptx 4096 64 generation.ids
+launches per step 752.0; 2048 of 2048 steps ran as one recorded graph
+match baseA mappedB
+2026-12-20T10:39:47Z baseB base ptx8 4096 64 generation.ids
+launches per step 752.0; 2048 of 2048 steps ran as one recorded graph
+match baseA baseB
+panel finished 0
+finished 0

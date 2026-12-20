@@ -69,6 +69,11 @@ static void tier_open(df_card *c) {
         const int cut=s->backed-s->slots;
         s->gbeg=(int)((ga+s->gstride-1)/s->gstride);
         s->dbeg=(int)((da+s->dstride-1)/s->dstride);
+#ifdef DF_TIER_GROUP
+        /* One group carries two unsigned physical IDs and the refill bit. */
+        if (s->gbeg+256-cut>32768 || s->dbeg+256-cut>65536)
+            refuse("packed expert index exceeds group width",i);
+#endif
         ga=(size_t)(s->gbeg+256-cut)*s->gstride;
         da=(size_t)(s->dbeg+256-cut)*s->dstride;
         int used[256]={0};

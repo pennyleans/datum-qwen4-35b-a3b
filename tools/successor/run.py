@@ -29,7 +29,7 @@ def verify_run(folder, split):
 
 
 PLACEMENTS={'serial':'serial.manifest','overlap':'overlap/manifest','step':'step.manifest',
-            'resolve':'isolate.manifest','fused':'fused.manifest'}
+            'resolve':'isolate.manifest','fused':'fused.manifest','groups':'groups.manifest'}
 
 
 def check_placement(base,trial,placement):

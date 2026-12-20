@@ -395,3 +395,40 @@ With the pinned WASI environment above, use the recorded coding outputs and the 
 python3 "$t/code_live.py" "$work" "$GT1" "$WASI_ARCHIVE" >coding.json
 cmp coding.json "$t/receipts/live/5060-code/report.json"
 ```
+
+### How much does looking up a weight cost?
+
+We timed four identical 512-step continuations per process on an RTX 3090. Each program ran twice, first in the order below and then in reverse. Each row reports the median time per token over six requests, excluding the first in each process. All 28,672 decode steps matched the control choices. The prompt-end hashes also matched. This uses a 4,096-token allocation and batch 64. These numbers cannot replace the matched 64K pairs on 16 GB hardware.
+
+| Step path | Median µs/token | Decode tok/s |
+| --- | ---: | ---: |
+| GT1 | 6,716 | 148.91 |
+| All resident, index through a table | 6,847 | 146.05 |
+| Add slot planning with no misses | 6,947 | 143.94 |
+| Refill from an extra GPU copy | 6,964 | 143.60 |
+| Refill from pinned host RAM | 7,099 | 140.87 |
+| Combined step and specialized down projection | 6,986 | 143.14 |
+| Resolve once, specialize gate and up | 6,874 | 145.47 |
+
+The [paired differences](receipts/live/isolate/report.json) put the cost of indexing through a table at 130 µs and of switching the backing bank from GPU to host at 134 µs. These are differences between programs. The first difference includes any effect of using the combined weight arenas and separate PTX. The extra GPU copy is a diagnostic that exceeds the target footprint. Independent medians need not add up.
+
+The new kernel writes eight physical gate indices and eight down indices into unused request space after planning. Every output row reuses those indices. The two gate widths have separate entry points, with the original order of operations inside each 32-lane reduction. The [trace](receipts/live/isolate/results/audit.log) matched the 4060 Ti control on all 246 full-vocabulary decode hashes. The [stress test](receipts/live/isolate/results/stress.log) checks physical IDs, row data, picks and evictions independently. The experiment is off by default.
+
+To reproduce, build the three private variants into distinct fresh staging directories. Use the pinned base and PTX8 modules from the control build. Set `v` to a new absolute directory. Run these commands from the repository root.
+
+```sh
+t=tools/successor
+r=$t/receipts/live
+DF_TIER_RESOLVE=1 sh "$t/build_live.sh" "$v"
+python3 "$t/isolate.py" "$v"
+g++ -std=c++17 -O3 -Isrc -I"$v" -I/usr/local/cuda/include -DDF_TIER_PIPE -DDF_TIER_STEP -DDF_TIER_RESOLVE \
+    "$t/live_test.cpp" -L/usr/lib/wsl/lib -lcuda -o "$v/live_test"
+cp "$r/isolate.manifest" "$v/manifest"
+cp "$t/isolate.sh" "$v/execute"
+grep '^decode ' "$r/4060-trace/results/base.log" >"$v/trace.ref"
+python3 "$t/hardware.py" "$work" --generation "$v/generation.ids"
+python3 "$t/compare_isolate.py" "$work" >isolate.json
+cmp isolate.json "$r/isolate/report.json"
+```
+
+For a fresh GPU replay, stage the serial, step and control executables as serial, step and base, with their modules in serialptx, stepptx and ptx8. Use the same sanity.ids, base.sha and table.sha as the original run. Verify the manifest, base.dpf and table.dpf as in the physical panel. Collect verification output in results/manifest.log and results/pins.log and save device.csv with the same fields. Run `bash execute` and capture the log with the wrapper's final exit status as `finished 0` on success. The comparison script accepts a separate `--folder` containing run.log and results. Derive functions.sh for the smaller follow-ups with `awk '/^\.\/live_test/{exit}1' "$t/isolate.sh" >functions.sh`. The SHA-256 pins cover all measured executables and inputs.

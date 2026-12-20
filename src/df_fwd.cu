@@ -3875,13 +3875,27 @@ KERNEL_M k_ffn_cnt_m(const df_dev *g, int *cnt, int *perm, int *grp, int nslot, 
 }
 /* Its groups (lane 0) and its part of perm, after those of the experts before it: lane c sums the
    experts c, c + 32, ... before e. */
+#ifdef DF_TIER_GROUP
+KERNEL_M k_tier_grp_m(const df_dev *g, const int *cnt, int *perm, int *grp, int nslot, u64 slab, int gmax, const df_tier *m) {
+#else
 KERNEL_M k_ffn_grp_m(const df_dev *g, const int *cnt, int *perm, int *grp, int nslot, u64 slab, int gmax) {
+#endif
     X_OPEN;
     int rl = 0, gl = 0, n = 0;
     for (int i = s; i < e; i += 32) { rl += cnt[i]; gl += (cnt[i] + 31) >> 5; }
     const int r = (int)wsum((float)rl, s), gi = (int)wsum((float)gl, s), c = cnt[e], ng = (c + 31) >> 5;
     if (s == 0) {
-        for (int i = 0; i < ng; i++) { int *G = grp + 3 * (gi + i); G[0] = e; G[1] = r + 32 * i; G[2] = c - 32 * i < 32 ? c - 32 * i : 32; }
+        int key=e;
+#ifdef DF_TIER_GROUP
+        /* Keep order and logical picks intact. The group key is consumed
+           only by the gate/up and down products in this pass. */
+        if (ng && m) {
+            const int slot=m->slot[e];
+            const u32 late=slot<0 || (slot<m->slots && m->age[slot]>=m->boundary);
+            key=__builtin_bit_cast(int,(late<<31)|((u32)m->gates[e]<<16)|(u32)m->downs[e]);
+        }
+#endif
+        for (int i = 0; i < ng; i++) { int *G = grp + 3 * (gi + i); G[0] = key; G[1] = r + 32 * i; G[2] = c - 32 * i < 32 ? c - 32 * i : 32; }
         if (e == NE - 1) for (int i = gi + ng; i < gmax; i++) grp[3 * i + 2] = 0;
     }
     int *out = perm + r + cnt[NE + 32 * e + s];
@@ -4194,7 +4208,11 @@ DEV void ffx_m_body(const df_job *jobs, const df_dev *g, int T, G_ARGS) {
     if (16 * tw >= F) return;
     const df_job *b = jobs;
     const int nrow = F - 16 * tw < 16 ? F - 16 * tw : 16, ty = TYPE_OF(b, T);
+#ifdef DF_TIER_GROUP
+    const u64 row0 = (u64)(b->aux ? (((u32)ex>>16)&32767u) : (u32)ex) * (u64)b->pick_rows + (u64)(16 * tw);
+#else
     const u64 row0 = (u64)EXPERT_POS(b, ex) * (u64)b->pick_rows + (u64)(16 * tw);
+#endif
     M_ROUNDS(ncol) {
         cols_t C;
 #ifdef DF_PACKED_EXPERT
@@ -4251,9 +4269,13 @@ KERNEL_M k_ffx_gt_packed_m(const df_job *jobs, const df_dev *g, G_ARGS) { sp_tab
 DEV void tier_gate(const df_job *jobs,const df_dev *g,int late,G_ARGS) {
     const int i=tid()/per;
     if (i>=gmax || !grp[3*i+2]) return;
+#ifdef DF_TIER_GROUP
+    const int fresh=grp[3*i]<0;
+#else
     const df_tier *m=(const df_tier *)(jobs->aux-__builtin_offsetof(df_tier,gates));
     const int slot=m->slot[grp[3*i]];
     const int fresh=slot<0 || (slot<m->slots && m->age[slot]>=m->boundary);
+#endif
     if (fresh!=late) return;
     sp_tab_fill();
     ffx_m_body(jobs,g,1001,perm,grp,per,gmax,slab,qa0,pq,qcap);
@@ -4421,7 +4443,11 @@ DEV void ffd_m_body(const df_dev *g, const df_job *jobs, int T, G_ARGS) {
     if (16 * tw >= E) return;
     const df_job *b = jobs;
     const int nrow = E - 16 * tw < 16 ? E - 16 * tw : 16, ty = TYPE_OF(b, T);
+#ifdef DF_TIER_GROUP
+    const u64 row0 = (u64)(b->aux ? ((u32)ex&65535u) : (u32)ex) * (u64)b->pick_rows + (u64)(16 * tw);
+#else
     const u64 row0 = (u64)EXPERT_POS(b, ex) * (u64)b->pick_rows + (u64)(16 * tw);
+#endif
 #if defined(DF_PACKED_EXPERT) && DF_MG == 4
     if (T == 12) {
         const u8 *packed = pq + (u64)gi * 20480;

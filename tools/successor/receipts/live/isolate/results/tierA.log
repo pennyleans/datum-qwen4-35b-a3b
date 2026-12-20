@@ -1,0 +1,8 @@
+GT1 placement original=12960399360 physical=10738532352 pinned=4429856768 metadata=330880
+device NVIDIA GeForce RTX 3090, queued 0
+card memory: 12.25 GiB held by this context, 10.81 of 23.56 GiB free on the card
+launches per step 792.0; 2048 of 2048 steps ran as one recorded graph
+multiprocessors on the card: 82; threads per block 64 in the large products, 256 in the few-row launches, 256 in the others
+--fuse 15; kernels the driver takes in blocks of 32 warps (1 in a step, 2 in a pass): k_up_mix 0, k_up_mix_q6 3
+prefill: 288 positions, up to 64 in a pass, 38.0 launches per position
+step split, ms per step as host inputs / queueing the launches / waiting for the card: 0.022 / 0.155 / 6.680

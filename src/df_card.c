@@ -1096,7 +1096,12 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     if (m->mtp) { c->f_copy = kget(c, "k_copy", &BXW, 0).f; c->f_mtp_pair = kget(c, "k_mtp_pair_b", &BXW, 0).f; }
     c->f_am_part = kget(c, "k_am_part", &BXW, 0).f; c->f_am_pick = kget(c, "k_am_pick", &BXW, 0).f;
     c->am = floats(c, 2 * (size_t)DF_AM_W * (DF_MTP_MAX + 1)); c->am_tok = floats(c, DF_MTP_MAX + 1);
-    c->f_ffn_cnt = kget_m(c, "k_ffn_cnt"); c->f_ffn_grp = kget_m(c, "k_ffn_grp");
+    c->f_ffn_cnt = kget_m(c, "k_ffn_cnt");
+#ifdef DF_TIER_GROUP
+    c->f_ffn_grp = kget_m(c, "k_tier_grp");
+#else
+    c->f_ffn_grp = kget_m(c, "k_ffn_grp");
+#endif
     c->f_ffx = kget_m(c, "k_ffx"); c->f_ffd = kget_m(c, "k_ffd");
 #ifdef DF_PACKED_EXPERT
     c->f_ff_pack = kget_m(c, "k_ff_pack");
@@ -1661,7 +1666,12 @@ static void ffn(df_card *c, clayer *L) {
     if (mpass(c) && L->ffn_m && !TAPPED(c, L)) {     /* the pass's (position, pick) pairs expert by expert: a tile's weights serve up to 32 of them */
         int gmax = (c->nb * g->n_used + 31) / 32 + g->n_expert, perx = (g->F + 15) / 16 * 32, perd = (g->E + 15) / 16 * 32;
         cu_ptr xj = at(c, L->ffn_exp.jobs), qa0 = at(c, g->qa);
+#ifdef DF_TIER_GROUP
+        cu_ptr meta=L-c->L<40?c->tier_data[L-c->L]:0;
+        void *n[] = {&G, &c->cnt, &c->perm, &c->grp, &c->nb, &c->slab, &gmax, &meta};
+#else
         void *n[] = {&G, &c->cnt, &c->perm, &c->grp, &c->nb, &c->slab, &gmax};
+#endif
         cu_ptr px = c->pq, pd = c->pq;
         int iq4 = L->ffn_exp.fam == 23, qk = L->down_qk8, gx = 0, gd = 0;     /* gx, gd: GT experts, packed */
         void *x[] = {&xj, &G, &c->perm, &c->grp, &perx, &gmax, &c->slab, &qa0, &px, &c->qcap};
