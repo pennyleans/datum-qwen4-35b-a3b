@@ -52,6 +52,20 @@ bool interrupted(){
     pollfd fd{STDIN_FILENO,POLLIN,0};
     return poll(&fd,1,0)>0;
 }
+// Opt-in for branch_pilot.py only: the first position's top logits and the
+// log-sum-exp of the full row, read from the same host copy that is hashed.
+const int branch_topk=[]{const char* s=getenv("DATUM_BRANCH_TOPK");return s?max(0,min(64,atoi(s))):0;}();
+void branch_top(const vector<float>& row){
+    vector<int> id(row.size());
+    for(int i=0;i<int(id.size());i++)id[i]=i;
+    partial_sort(id.begin(),id.begin()+branch_topk,id.end(),[&](int a,int b){
+        return row[a]>row[b]||(row[a]==row[b]&&a<b);});
+    double m=row[id[0]],s=0;
+    for(float x:row)s+=exp(double(x)-m);
+    cout<<"top "<<setprecision(17)<<m+log(s);
+    for(int i=0;i<branch_topk;i++)cout<<' '<<id[i]<<':'<<setprecision(9)<<row[id[i]];
+    cout<<endl;
+}
 struct Engine {
     Net net;
     Assistant a;
@@ -105,6 +119,7 @@ struct Engine {
         status(net);
         vector<int> out{int(max_element(row.begin(),row.end())-row.begin())};
         string digest=sha(row.data(),V*4);
+        if(branch_topk)branch_top(row);
         double first=now();
         cout<<"ids "<<out[0]<<endl;
         int rounds=0,accepted=0,tried=0;

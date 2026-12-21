@@ -89,7 +89,7 @@ class Runtime:
             try:
                 if client is not None and select.select([client],[],[],0)[0]:
                     raise ConnectionAbortedError()
-                if row[0]=="progress":continue
+                if row[0] in ("progress","top"):continue
                 if row[0]!="ids":raise RuntimeError("bad response from worker")
                 batch=list(map(int,row[1:]))
                 generated.extend(batch)
