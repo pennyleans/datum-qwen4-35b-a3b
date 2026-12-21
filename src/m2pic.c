@@ -48,7 +48,7 @@ static void e_reset(void) {
     df_ctx_reset(cx);
 }
 static int e_generate(int32_t y, int n, int D, df_pick_fn fn, void *u, int32_t *next, df_mtp_stats *st) {
-    return E_(df_generate(cx, y, n, D, fn, u, next, st), df_card_generate(cd, y, n, D, fn, u, next, st));
+    return E_(df_generate(cx, y, n, D, NULL, fn, u, next, st), df_card_generate(cd, y, n, D, NULL, fn, u, next, st));
 }
 static const char *dump_name; static FILE *dumpf;
 static void tap(void *user, const char *name, int layer, const float *x, int n) {

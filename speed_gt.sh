@@ -31,7 +31,7 @@ sum() {
 pin() { awk -v k="$1" '$1 == k {print $2}' "$here/DIGESTS"; }
 same() { w=$(pin "$1"); [ -n "$w" ] && [ "$(sum "$2")" = "$w" ]; }   # file $2 has pin $1 (an empty pin never matches)
 case $module in *.metal) flag=--metal; key=metal_fwd ;; *) flag=--ptx; key=ptx_fwd ;; esac
-mod_sha=$(sum "$module")
+kern_sha=$(sum "$module")
 same $key "$module" || { echo "FAIL: $module does not match $key in DIGESTS" >&2; exit 1; }
 echo "hashing $stock, $gt and $table (about 48 GB; minutes)"
 for f in "model_file $stock" "gt_model_file $gt" "gt_table_file $table"; do
@@ -57,7 +57,7 @@ run() {   # SIDE ROUND
     measure $c > "$log" 2>&1 || { tail -5 "$log"; echo "FAIL: $1 run $2" >&2; exit 1; }
     tr -d '\r' < "$log" > "$log.lf" && mv "$log.lf" "$log"
     fields=$(awk -v side=ours -v ids="$n_ids" -v greedy=255 -v hash="$(sum "$log")" -v requested=1536 \
-        -v ptx="$mod_sha" -v ptx80="$(pin ptx_fwd80)" -v want_prompt="$wp" -v want_chain="$wc" \
+        -v ptx="$kern_sha" -v ptx80="$(pin ptx_fwd80)" -v want_prompt="$wp" -v want_chain="$wc" \
         -f "$here/tools/speed_row.awk" "$log")
     # a file with no pins: every timed run must repeat the warm-up's digests
     [ -n "$wp" ] || eval "$1_prompt=$(echo "$fields" | awk '{print $8}')"
@@ -89,7 +89,7 @@ js() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || cat "$here/COMMIT" 2>/dev/null || echo "")
 {
     printf '{\n "format": "datum-speed-gt-1",\n "source_commit": "%s",\n "card": "%s",\n' "$commit" "$(js "$card")"
-    printf ' "m3_sha256": "%s",\n "module_sha256": "%s",\n "tensor_module": "%s",\n' "$(sum "$m3")" "$mod_sha" "$(awk 'NR == 1 {print $11}' "$out/runs.txt")"
+    printf ' "m3_sha256": "%s",\n "module_sha256": "%s",\n "tensor_module": "%s",\n' "$(sum "$m3")" "$kern_sha" "$(awk 'NR == 1 {print $11}' "$out/runs.txt")"
     printf ' "stock_sha256": "%s",\n "gt_sha256": "%s",\n "table_sha256": "%s",\n' "$(pin model_file)" "$(pin gt_model_file)" "$(pin gt_table_file)"
     printf ' "stock_command": "%s",\n "gt_command": "%s",\n' "$(js "$stock_cmd")" "$(js "$gt_cmd")"
     printf ' "prompt_tokens": %s,\n "new_tokens": 256,\n "gt_pinned": %s,\n' "$n_ids" "$gt_pinned"

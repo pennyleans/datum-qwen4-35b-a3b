@@ -56,7 +56,7 @@ if command -v python3 >/dev/null 2>&1; then
 fi
 cc=${CC:-gcc}; cxx=${CXX:-g++}
 fl="-std=c17 -ffp-contract=off -Wall -Wextra -O2 -DDF_CUDA $ef -I$here/src"
-src="$here/src/m3.c $here/src/df_card.c $here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
+src="$here/src/m3.c $here/src/df_card.c $here/src/df_model.c $here/src/df_mod.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
 set -- "$m2"/m2-*-O2-base
 want=$("$1" --ids "$m2/ids.txt" "$m2/tiny.gguf" 2>/dev/null | awk '/^logits digest/ {print $3; exit}' || true)
 # the same against the pins of the edition 3 synthetic model (DIGESTS: tiny_gt_logits, tiny_gt_root)
@@ -184,6 +184,44 @@ if command -v "$cxx" >/dev/null 2>&1; then
         [ "$got" = "$plain" ] || { echo "FAIL: host emulation, MTP $d with recorded graphs and card picks, DF_EMU_REV=$rev, ids digest $got, plain steps $plain"; exit 1; }
         echo "PASS: host emulation, MTP $d with recorded graphs and card picks, DF_EMU_REV=$rev: the plain steps' picks (ids digest $got)"
     done
+    # mods (L-9): fixtures/patch.mod.dpf patches experts of tiny_gt.gguf and tiny.gguf at load; the card takes the patched
+    # bytes and gives the CPU's (DIGESTS: mod_patch_logits, mod_patch_root). A splice mod is refused by name until its kernels land.
+    for b in s-0 s-13 p-33-1; do
+        case $b in s-*) a="--fuse ${b#s-}" ;; *) a="--prefill --batch $(echo "$b" | cut -d- -f2) --tensor ${b##*-}" ;; esac
+        "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --grid --check ref $a "$here/fixtures/patch.mod.dpf" "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-mod-$b.log" 2>&1 || true
+        grep -q "^check: the card's bytes equal the CPU's" "$out/emu-mod-$b.log" || { cat "$out/emu-mod-$b.log"; echo "FAIL: host emulation, patch mod ($a) differs from the CPU pass"; exit 1; }
+        [ "$(awk '/^logits digest/ {print $3}' "$out/emu-mod-$b.log")" = "$(awk '$1 == "mod_patch_logits" {print $2}' "$here/DIGESTS")" ] &&
+            [ "$(awk '/^grid root/ {print $3}' "$out/emu-mod-$b.log")" = "$(awk '$1 == "mod_patch_root" {print $2}' "$here/DIGESTS")" ] ||
+            { echo "FAIL: host emulation, patch mod ($a) is not the pinned mod_patch_logits and mod_patch_root"; exit 1; }
+        echo "PASS: host emulation, patch mod ($a)"
+    done
+    # scales (L-9): fixtures/scales.mod.dpf gives new block scales for whole experts; the card uploads a copy of each
+    # bank with them written in and gives the CPU's bytes (DIGESTS: mod_scales_logits)
+    for b in s-0 s-13 p-33-1 p-7-0; do
+        case $b in s-*) a="--fuse ${b#s-}" ;; *) a="--prefill --batch $(echo "$b" | cut -d- -f2) --tensor ${b##*-}" ;; esac
+        "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --grid --check ref $a "$here/fixtures/scales.mod.dpf" "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-scales-$b.log" 2>&1 || true
+        grep -q "^check: the card's bytes equal the CPU's" "$out/emu-scales-$b.log" || { cat "$out/emu-scales-$b.log"; echo "FAIL: host emulation, scales mod ($a) differs from the CPU pass"; exit 1; }
+        [ "$(awk '/^logits digest/ {print $3}' "$out/emu-scales-$b.log")" = "$(awk '$1 == "mod_scales_logits" {print $2}' "$here/DIGESTS")" ] ||
+            { echo "FAIL: host emulation, scales mod ($a) is not the pinned mod_scales_logits"; exit 1; }
+        echo "PASS: host emulation, scales mod ($a)"
+    done
+    "$out/m3-emu" --ptx none --ids "$here/fixtures/tiny.ids" --check ref "$here/fixtures/in.mod.dpf" "$here/fixtures/tiny_gt.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-mod-splice.log" 2>&1 &&
+        { echo "FAIL: host emulation ran a splice mod"; exit 1; }
+    grep -q "a splice mod (L-9) has no card kernels yet" "$out/emu-mod-splice.log" || { cat "$out/emu-mod-splice.log"; echo "FAIL: host emulation, splice mod not refused by name"; exit 1; }
+    echo "PASS: host emulation refuses a splice mod by name"
+    # sampling (L-7, draft): 40 tokens drawn after 20 prompt ids with the MTP block's drafts (D 3), then with the drawn
+    # tokens as drafts, every fifth one wrong, in passes of 7: the CPU's bytes at every position (DIGESTS: tiny_mtp_sample_logits)
+    smp="--temp 0.6 --top-k 20 --top-p 0.95 --seed 7"
+    awk '{for (i = 1; i <= NF; i++) {print $i; if (++n == 20) exit}}' "$here/fixtures/tiny.ids" > "$out/smp.ids"
+    "$out/m3-emu" --ptx none --ids "$out/smp.ids" --greedy 40 $smp --mtp 3 --check ref "$here/fixtures/tiny_mtp.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-smp.log" 2>&1 || true
+    awk '/^pos / {print $7}' "$out/emu-smp.log" > "$out/smp-oracle.ids"
+    "$out/m3-emu" --ptx none --ids "$out/smp.ids" --greedy 40 $smp --mtp 3 --oracle "$out/smp-oracle.ids" --prefill --batch 7 --check ref "$here/fixtures/tiny_mtp.gguf" "$here/fixtures/tiny.gguf" > "$out/emu-smp-oracle.log" 2>&1 || true
+    for l in emu-smp emu-smp-oracle; do
+        grep -q "^check: the card's bytes equal the CPU's" "$out/$l.log" &&
+            [ "$(awk '/^logits digest/ {print $3}' "$out/$l.log")" = "$(awk '$1 == "tiny_mtp_sample_logits" {print $2}' "$here/DIGESTS")" ] ||
+            { cat "$out/$l.log"; echo "FAIL: host emulation, sampling ($l) differs from the CPU pass or the pin"; exit 1; }
+    done
+    echo "PASS: host emulation, sampling with drafts (D 3; drawn drafts kept and rolled back, passes of 7)"
     # --place 1 (the default; the legs above name no layout): the experts' gate and up tensors place by place on the card; --place 0: block by block
     "$out/m3-emu" --ptx none --ids "$m2/ids.txt" --grid --check ref --place 0 "$m2/tiny.gguf" > "$out/emu-place.log" 2>&1 || true
     judge "host emulation, --place 0" "$out/emu-place.log"

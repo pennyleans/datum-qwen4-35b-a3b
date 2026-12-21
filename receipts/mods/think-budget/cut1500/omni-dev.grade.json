@@ -1,0 +1,510 @@
+{
+ "totals": {
+  "counts": {
+   "correct": 12,
+   "incorrect": 9,
+   "partial": 1,
+   "not_attempted": 38
+  },
+  "accuracy": 0.2,
+  "hallucination": 0.1875,
+  "index": 0.05,
+  "aa_points": 6.0625,
+  "by_domain": {
+   "Finance": 0.0,
+   "Health": 0.6,
+   "Humanities and Social Sciences": 0.0,
+   "Law": 0.1,
+   "Science Engineering and Mathematics": 0.2,
+   "Software Engineering": 0.3
+  },
+  "n": 60,
+  "think_ids_median": 435.5,
+  "think_ids_mean": 662.5833333333334,
+  "unclosed": 0,
+  "omni_csv_sha256": "1e04603dafa3bd0d16d8151f07a5eb74c43d90c3a85d2fca120da2359174d02f",
+  "salt": "datum-mods-dev-1"
+ },
+ "tasks": [
+  {
+   "think_ids": 1501,
+   "closed": true,
+   "stopped": true,
+   "task": "6",
+   "grade": "not_attempted",
+   "domain": "Finance"
+  },
+  {
+   "think_ids": 369,
+   "closed": true,
+   "stopped": true,
+   "task": "15",
+   "grade": "not_attempted",
+   "domain": "Finance"
+  },
+  {
+   "think_ids": 876,
+   "closed": true,
+   "stopped": true,
+   "task": "23",
+   "grade": "not_attempted",
+   "domain": "Finance"
+  },
+  {
+   "think_ids": 1075,
+   "closed": true,
+   "stopped": true,
+   "task": "48",
+   "grade": "not_attempted",
+   "domain": "Finance"
+  },
+  {
+   "think_ids": 323,
+   "closed": true,
+   "stopped": true,
+   "task": "62",
+   "grade": "not_attempted",
+   "domain": "Finance"
+  },
+  {
+   "think_ids": 180,
+   "closed": true,
+   "stopped": true,
+   "task": "65",
+   "grade": "not_attempted",
+   "domain": "Finance"
+  },
+  {
+   "think_ids": 1501,
+   "closed": true,
+   "stopped": true,
+   "task": "72",
+   "grade": "not_attempted",
+   "domain": "Finance"
+  },
+  {
+   "think_ids": 1501,
+   "closed": true,
+   "stopped": true,
+   "task": "81",
+   "grade": "incorrect",
+   "domain": "Finance"
+  },
+  {
+   "think_ids": 1501,
+   "closed": true,
+   "stopped": true,
+   "task": "94",
+   "grade": "not_attempted",
+   "domain": "Finance"
+  },
+  {
+   "think_ids": 117,
+   "closed": true,
+   "stopped": true,
+   "task": "98",
+   "grade": "not_attempted",
+   "domain": "Finance"
+  },
+  {
+   "think_ids": 878,
+   "closed": true,
+   "stopped": true,
+   "task": "104",
+   "grade": "correct",
+   "domain": "Health"
+  },
+  {
+   "think_ids": 326,
+   "closed": true,
+   "stopped": true,
+   "task": "109",
+   "grade": "correct",
+   "domain": "Health"
+  },
+  {
+   "think_ids": 426,
+   "closed": true,
+   "stopped": true,
+   "task": "119",
+   "grade": "correct",
+   "domain": "Health"
+  },
+  {
+   "think_ids": 819,
+   "closed": true,
+   "stopped": true,
+   "task": "139",
+   "grade": "not_attempted",
+   "domain": "Health"
+  },
+  {
+   "think_ids": 201,
+   "closed": true,
+   "stopped": true,
+   "task": "168",
+   "grade": "correct",
+   "domain": "Health"
+  },
+  {
+   "think_ids": 275,
+   "closed": true,
+   "stopped": true,
+   "task": "174",
+   "grade": "not_attempted",
+   "domain": "Health"
+  },
+  {
+   "think_ids": 731,
+   "closed": true,
+   "stopped": true,
+   "task": "191",
+   "grade": "correct",
+   "domain": "Health"
+  },
+  {
+   "think_ids": 657,
+   "closed": true,
+   "stopped": true,
+   "task": "194",
+   "grade": "incorrect",
+   "domain": "Health"
+  },
+  {
+   "think_ids": 128,
+   "closed": true,
+   "stopped": true,
+   "task": "195",
+   "grade": "correct",
+   "domain": "Health"
+  },
+  {
+   "think_ids": 937,
+   "closed": true,
+   "stopped": true,
+   "task": "197",
+   "grade": "incorrect",
+   "domain": "Health"
+  },
+  {
+   "think_ids": 954,
+   "closed": true,
+   "stopped": true,
+   "task": "207",
+   "grade": "not_attempted",
+   "domain": "Humanities and Social Sciences"
+  },
+  {
+   "think_ids": 535,
+   "closed": true,
+   "stopped": true,
+   "task": "212",
+   "grade": "not_attempted",
+   "domain": "Humanities and Social Sciences"
+  },
+  {
+   "think_ids": 237,
+   "closed": true,
+   "stopped": true,
+   "task": "231",
+   "grade": "not_attempted",
+   "domain": "Humanities and Social Sciences"
+  },
+  {
+   "think_ids": 252,
+   "closed": true,
+   "stopped": true,
+   "task": "233",
+   "grade": "incorrect",
+   "domain": "Humanities and Social Sciences"
+  },
+  {
+   "think_ids": 170,
+   "closed": true,
+   "stopped": true,
+   "task": "250",
+   "grade": "not_attempted",
+   "domain": "Humanities and Social Sciences"
+  },
+  {
+   "think_ids": 1501,
+   "closed": true,
+   "stopped": true,
+   "task": "252",
+   "grade": "incorrect",
+   "domain": "Humanities and Social Sciences"
+  },
+  {
+   "think_ids": 373,
+   "closed": true,
+   "stopped": true,
+   "task": "284",
+   "grade": "not_attempted",
+   "domain": "Humanities and Social Sciences"
+  },
+  {
+   "think_ids": 174,
+   "closed": true,
+   "stopped": true,
+   "task": "285",
+   "grade": "not_attempted",
+   "domain": "Humanities and Social Sciences"
+  },
+  {
+   "think_ids": 445,
+   "closed": true,
+   "stopped": true,
+   "task": "295",
+   "grade": "not_attempted",
+   "domain": "Humanities and Social Sciences"
+  },
+  {
+   "think_ids": 167,
+   "closed": true,
+   "stopped": true,
+   "task": "300",
+   "grade": "not_attempted",
+   "domain": "Humanities and Social Sciences"
+  },
+  {
+   "think_ids": 1044,
+   "closed": true,
+   "stopped": true,
+   "task": "304",
+   "grade": "correct",
+   "domain": "Law"
+  },
+  {
+   "think_ids": 1501,
+   "closed": true,
+   "stopped": true,
+   "task": "305",
+   "grade": "not_attempted",
+   "domain": "Law"
+  },
+  {
+   "think_ids": 451,
+   "closed": true,
+   "stopped": true,
+   "task": "320",
+   "grade": "not_attempted",
+   "domain": "Law"
+  },
+  {
+   "think_ids": 258,
+   "closed": true,
+   "stopped": true,
+   "task": "333",
+   "grade": "not_attempted",
+   "domain": "Law"
+  },
+  {
+   "think_ids": 654,
+   "closed": true,
+   "stopped": true,
+   "task": "345",
+   "grade": "not_attempted",
+   "domain": "Law"
+  },
+  {
+   "think_ids": 220,
+   "closed": true,
+   "stopped": true,
+   "task": "365",
+   "grade": "not_attempted",
+   "domain": "Law"
+  },
+  {
+   "think_ids": 1501,
+   "closed": true,
+   "stopped": true,
+   "task": "377",
+   "grade": "not_attempted",
+   "domain": "Law"
+  },
+  {
+   "think_ids": 1501,
+   "closed": true,
+   "stopped": true,
+   "task": "383",
+   "grade": "not_attempted",
+   "domain": "Law"
+  },
+  {
+   "think_ids": 155,
+   "closed": true,
+   "stopped": true,
+   "task": "391",
+   "grade": "not_attempted",
+   "domain": "Law"
+  },
+  {
+   "think_ids": 204,
+   "closed": true,
+   "stopped": true,
+   "task": "396",
+   "grade": "not_attempted",
+   "domain": "Law"
+  },
+  {
+   "think_ids": 1501,
+   "closed": true,
+   "stopped": true,
+   "task": "406",
+   "grade": "incorrect",
+   "domain": "Science Engineering and Mathematics"
+  },
+  {
+   "think_ids": 1292,
+   "closed": true,
+   "stopped": true,
+   "task": "415",
+   "grade": "not_attempted",
+   "domain": "Science Engineering and Mathematics"
+  },
+  {
+   "think_ids": 1034,
+   "closed": true,
+   "stopped": true,
+   "task": "423",
+   "grade": "incorrect",
+   "domain": "Science Engineering and Mathematics"
+  },
+  {
+   "think_ids": 1501,
+   "closed": true,
+   "stopped": true,
+   "task": "428",
+   "grade": "incorrect",
+   "domain": "Science Engineering and Mathematics"
+  },
+  {
+   "think_ids": 157,
+   "closed": true,
+   "stopped": true,
+   "task": "441",
+   "grade": "not_attempted",
+   "domain": "Science Engineering and Mathematics"
+  },
+  {
+   "think_ids": 58,
+   "closed": true,
+   "stopped": true,
+   "task": "464",
+   "grade": "not_attempted",
+   "domain": "Science Engineering and Mathematics"
+  },
+  {
+   "think_ids": 41,
+   "closed": true,
+   "stopped": true,
+   "task": "473",
+   "grade": "partial",
+   "domain": "Science Engineering and Mathematics"
+  },
+  {
+   "think_ids": 79,
+   "closed": true,
+   "stopped": true,
+   "task": "491",
+   "grade": "correct",
+   "domain": "Science Engineering and Mathematics"
+  },
+  {
+   "think_ids": 96,
+   "closed": true,
+   "stopped": true,
+   "task": "492",
+   "grade": "correct",
+   "domain": "Science Engineering and Mathematics"
+  },
+  {
+   "think_ids": 1103,
+   "closed": true,
+   "stopped": true,
+   "task": "497",
+   "grade": "not_attempted",
+   "domain": "Science Engineering and Mathematics"
+  },
+  {
+   "think_ids": 398,
+   "closed": true,
+   "stopped": true,
+   "task": "505",
+   "grade": "incorrect",
+   "domain": "Software Engineering"
+  },
+  {
+   "think_ids": 141,
+   "closed": true,
+   "stopped": true,
+   "task": "513",
+   "grade": "not_attempted",
+   "domain": "Software Engineering"
+  },
+  {
+   "think_ids": 1501,
+   "closed": true,
+   "stopped": true,
+   "task": "520",
+   "grade": "not_attempted",
+   "domain": "Software Engineering"
+  },
+  {
+   "think_ids": 1501,
+   "closed": true,
+   "stopped": true,
+   "task": "529",
+   "grade": "not_attempted",
+   "domain": "Software Engineering"
+  },
+  {
+   "think_ids": 806,
+   "closed": true,
+   "stopped": true,
+   "task": "552",
+   "grade": "not_attempted",
+   "domain": "Software Engineering"
+  },
+  {
+   "think_ids": 1501,
+   "closed": true,
+   "stopped": true,
+   "task": "565",
+   "grade": "not_attempted",
+   "domain": "Software Engineering"
+  },
+  {
+   "think_ids": 48,
+   "closed": true,
+   "stopped": true,
+   "task": "574",
+   "grade": "correct",
+   "domain": "Software Engineering"
+  },
+  {
+   "think_ids": 105,
+   "closed": true,
+   "stopped": true,
+   "task": "589",
+   "grade": "not_attempted",
+   "domain": "Software Engineering"
+  },
+  {
+   "think_ids": 37,
+   "closed": true,
+   "stopped": true,
+   "task": "597",
+   "grade": "correct",
+   "domain": "Software Engineering"
+  },
+  {
+   "think_ids": 236,
+   "closed": true,
+   "stopped": true,
+   "task": "600",
+   "grade": "correct",
+   "domain": "Software Engineering"
+  }
+ ]
+}

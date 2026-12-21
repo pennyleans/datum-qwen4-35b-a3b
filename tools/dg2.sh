@@ -35,7 +35,7 @@ case $(uname -m) in
     aarch64|arm64) be=neon; fl="-DDF_NEON"; extra="$here/src/df_neon.c" ;;
 esac
 base="-std=c17 -ffp-contract=off -O2 -I$here/src"
-fwd="$here/src/df_model.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
+fwd="$here/src/df_model.c $here/src/df_mod.c $here/src/df_gguf.c $here/src/df_math.c $here/src/df_trig.c $here/src/df_common.c $here/src/df_ref.c $here/src/sha256.c"
 ptx=$here/ptx/df_fwd.ptx
 $cc $base $fl -fopenmp "$here/src/m2.c" $fwd $extra -lm -o "$out/m2"
 if [ "${CPU:-0}" = 1 ]; then

@@ -768,6 +768,17 @@ static void place_row(int pl, const uint8_t *in, uint8_t *out) {
     }
 }
 
+/* A spilled bank's copy in RAM, with a mod's block scales when it has any (L-9); the file's pages behind it
+   are let go (a patch mod's copy of a bank is not a file's). */
+static uint8_t *spill_copy(const df_model *m, const df_tensor *t) {
+    uint8_t *h = m->n_scaled ? df_mod_scaled_copy(m, t) : NULL;
+    if (!h) { h = (uint8_t *)xalloc(t->bytes, 1); memcpy(h, t->data, t->bytes); }
+    int copy = 0;
+    for (int i = 0; i < m->n_mod_copy; i++) copy |= m->mod_copy[i] == t;
+    if (!copy) madvise((void *)t->data, t->bytes, MADV_DONTNEED);
+    return h;
+}
+
 static struct { const df_tensor *t; cu_ptr p; int pl; } seen[2048];
 static int n_seen;
 
@@ -786,9 +797,12 @@ static cu_ptr tensor(df_card *c, const df_tensor *t, int pl) {
         seen[n_seen].p = put(c, h, (size_t)rows * rb);
         free(h);
     } else {
-        /* Zero-copy unified memory mapping directly over the GGUF mmap! */
-        seen[n_seen].p = dev_zerocopy_ro(t->data, t->bytes);
-        DIAG(c->bytes += t->bytes);
+        /* L-9 scales: an expert bank goes up with a mod's block scales in its copy; anything else (a patch
+           mod's bank copy too) is wrapped where it lies, without a copy */
+        uint8_t *h = c->m->n_scaled ? df_mod_scaled_copy(c->m, t) : NULL;
+        seen[n_seen].p = h ? put(c, h, t->bytes) : dev_zerocopy_ro(t->data, t->bytes);
+        free(h);
+        DIAG(if (!h) c->bytes += t->bytes);
     }
     return seen[n_seen++].p;
 }
@@ -982,6 +996,7 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             m->idx_dim < 64 || m->n_used > 32 || m->n_expert > 256 || m->ssm_state > 32 * DF_GQ || m->ssm_conv_k > 4 ||
             m->kpool > 32 || m->n_head_kv < 1 || m->n_head % m->n_head_kv || m->n_head / m->n_head_kv > DF_QR)
             refuse("model shape outside the card kernels", 0);
+        if (m->n_splice) refuse("a splice mod (L-9) has no card kernels yet; run it on the CPU", 0);
 
         int E = m->n_embd, hc = m->hc, hcd = hc * E, lr = m->hc_lr, hd = m->head_dim, nh = m->n_head, nkv = m->n_head_kv;
         int S = m->ssm_state, kd = S * m->ssm_k_heads, vd = S * m->ssm_v_heads, cd = 2 * kd + vd, U = m->n_used, F = m->n_ff_exp, Fs = m->n_ff_shexp;
@@ -1196,21 +1211,9 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
             L->spill = spill;
             if (spill) {
                 c->n_spill++;
-                if (y->gate_up_exps) {
-                    L->spill_tg = (uint8_t *)xalloc(y->gate_up_exps->bytes, 1);
-                    memcpy(L->spill_tg, y->gate_up_exps->data, y->gate_up_exps->bytes);
-                    madvise((void *)y->gate_up_exps->data, y->gate_up_exps->bytes, MADV_DONTNEED);
-                } else {
-                    L->spill_tg = (uint8_t *)xalloc(y->gate_exps->bytes, 1);
-                    memcpy(L->spill_tg, y->gate_exps->data, y->gate_exps->bytes);
-                    madvise((void *)y->gate_exps->data, y->gate_exps->bytes, MADV_DONTNEED);
-                    L->spill_tu = (uint8_t *)xalloc(y->up_exps->bytes, 1);
-                    memcpy(L->spill_tu, y->up_exps->data, y->up_exps->bytes);
-                    madvise((void *)y->up_exps->data, y->up_exps->bytes, MADV_DONTNEED);
-                }
-                L->spill_dn = (uint8_t *)xalloc(y->down_exps->bytes, 1);
-                memcpy(L->spill_dn, y->down_exps->data, y->down_exps->bytes);
-                madvise((void *)y->down_exps->data, y->down_exps->bytes, MADV_DONTNEED);
+                if (y->gate_up_exps) L->spill_tg = spill_copy(m, y->gate_up_exps);
+                else { L->spill_tg = spill_copy(m, y->gate_exps); L->spill_tu = spill_copy(m, y->up_exps); }
+                L->spill_dn = spill_copy(m, y->down_exps);
             }
 
             for (int a = 0; a < U; a++) {
@@ -2316,12 +2319,6 @@ int df_card_mtp(df_card *c, int on) {
 void df_card_draft(df_card *c, df_draft_fn fn, void *user) { c->draft = fn; c->draft_user = user; }
 #endif
 
-/* L-7: the largest value, the lower id on a tie. */
-static int32_t argmax(const float *lg, int n) {
-    int32_t best = 0;
-    for (int j = 1; j < n; j++) if (lg[j] > lg[best]) best = j;
-    return best;
-}
 /* The logits of slot b into lg; nonzero if one is not finite (L-1). */
 static int logits_of(df_card *c, int b, float *lg) {
     size_t V = (size_t)c->m->n_vocab;
@@ -2343,7 +2340,7 @@ static int flagged(df_card *c) {
    back to the snapshot after it. Last, the block's caches at the kept indices p .. p + a - 1, and
    mh = the trunk's streams at p + a. Cells the drafts wrote past those are written again before
    anything reads them, as in the CPU pass. */
-int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
+int df_card_generate(df_card *c, int32_t y0, int n, int D, const df_sampler *s, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st) {
     @autoreleasepool {
         const df_model *m = c->m; const df_dev *g = &c->g;
         int E = m->n_embd, hcd = m->hc * E, V = m->n_vocab, nw = hcd + E + 128 + DF_ST_N, done = 0;
@@ -2369,7 +2366,7 @@ int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *
                     mtp_block(c, p + d - 2, d == 1, -1);
                     head_with(c, c->mtp_head_norm, c->mtp_down, c->mtp_up);
                     if (flagged(c) || logits_of(c, 0, lg)) { c->bad = 1; break; }
-                    tok[d] = argmax(lg, V);
+                    tok[d] = df_sample(s, lg, V, p + d);
 #ifndef DF_INFERENCE
                     if (c->draft) tok[d] = c->draft(c->draft_user, p + d, tok[d], lg);
                     if (tok[d] < 0 || tok[d] >= V) { c->bad = 1; break; }
@@ -2393,7 +2390,7 @@ int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *
                 if (flagged(c)) { c->bad = 1; break; }
                 for (int t = 0; t < T && !bad; t++) bad = logits_of(c, t, lg + (size_t)t * (size_t)V);
                 if (bad) { c->bad = 1; break; }
-                while (a < Dc && tok[a + 1] == argmax(lg + (size_t)a * (size_t)V, V)) a++;
+                while (a < Dc && tok[a + 1] == df_sample(s, lg + (size_t)a * (size_t)V, V, p + a + 1)) a++;
             }
             for (int t = 0; t <= a; t++)
                 if (fn && fn(user, p + t, lg + (size_t)t * (size_t)V)) { a = t; done = 1; break; }
@@ -2408,7 +2405,7 @@ int df_card_generate(df_card *c, int32_t y0, int n, int D, df_pick_fn fn, void *
                 if (flagged(c)) { c->bad = 1; break; }
                 c->pos = p + a + 1; c->rpos += a + 1;
             }
-            y = argmax(lg + (size_t)a * (size_t)V, V);
+            y = df_sample(s, lg + (size_t)a * (size_t)V, V, p + a + 1);
             fed += a + 1;
             if (st) { st->passes++; st->drafted += Dc; st->accepted += a; }
         }

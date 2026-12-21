@@ -8,6 +8,15 @@
 
 #define DF_MAX_LAYER 64
 #define DF_MAX_PLE_HEADS 32
+#define DF_MAX_MOD 8                     /* mods mounted in one set (LAW.md L-9) */
+
+/* One splice mod's experts in one layer (L-9): k new experts after the base bank and those of the
+   mods mounted before it. gate and up are [n_embd, n_ff_exp, k], down [n_ff_exp, n_embd, k]. */
+typedef struct {
+    const df_tensor *gate, *up, *down;
+    const float *router, *margin;        /* [k][n_embd] router rows, [k] margins (>= 0, +inf allowed) */
+    int k;
+} df_splice;
 
 typedef struct {
     /* attention block mixer, FFN block mixer */
@@ -28,6 +37,8 @@ typedef struct {
     const df_tensor *gate_inp, *up_exps, *gate_exps, *gate_up_exps, *down_exps;
     const df_tensor *gate_shexp, *up_shexp, *down_shexp, *gate_inp_shexp;
     uint8_t rot_in, rot_mid;             /* edition 3, L-5b: the routed gate and up read H_64 x, down reads H_64 h */
+    df_splice sp[DF_MAX_MOD]; int n_sp, k_sp;   /* L-9: splice mods in mount order; k_sp experts in all */
+    const uint8_t *(*scales)[3];         /* L-9: per base expert, a patch mod's scale records for gate, up and down, or NULL */
 } df_layer;
 
 typedef struct {
@@ -58,13 +69,24 @@ typedef struct {
     const df_tensor *mtp_eh, *mtp_head_down, *mtp_head_up;
     const float *mtp_enorm, *mtp_hnorm, *mtp_head_norm;
     df_layer L[DF_MAX_LAYER];
+    /* L-9: mounted mods, in the order of the paths */
+    df_gguf *mod[DF_MAX_MOD]; int n_mod, n_splice, k_sp_max;
+    int n_scaled;                        /* L-9: base experts whose block scales a patch mod gives */
+    df_tensor *mod_copy[4 * DF_MAX_LAYER]; int n_mod_copy;   /* L-9: the banks and routers patch mods write, copied at load */
 } df_model;
 
 typedef struct df_ctx df_ctx;
 
 /* Load from one or more GGUF files (the main file, then the PLE table file). NULL on refusal,
- * with the reason in err. */
+ * with the reason in err. A file whose header holds datum.mod.version is a mod (L-9): it is
+ * mounted on the rest of the set, in path order, and must name the first other file's SHA-256. */
 df_model *df_model_load(const char **paths, int n_paths, char *err, int cap);
+#define DF_LOAD_ANY_BASE 1   /* L-9: mount mods whose datum.mod.base_sha256 names another file (not a law run) */
+df_model *df_model_load_flags(const char **paths, int n_paths, int flags, char *err, int cap);
+/* L-9 scales (df_mod.c): records (d and ls, 10 B a block) put over n_blocks blocks of rows; a copy of bank t
+   with every mounted record for it, or NULL when it has none (the caller frees it) */
+void df_mod_scales_put(int type, const uint8_t *rec, uint8_t *rows, size_t n_blocks);
+uint8_t *df_mod_scaled_copy(const df_model *m, const df_tensor *t);
 /* 1: the load's checks of the edition 3 expert banks read the files past the page cache (df_gguf_read),
  * so a load leaves none of their pages behind in host memory; for a run whose weights then go to a card
  * (CUDA) with no CPU pass over them. The n-gram table's check still reads the mapping: the table stays
@@ -117,6 +139,8 @@ void df_ctx_reset(df_ctx *c);
 /* 1 when any of the n values is an infinity or a NaN (L-1: such a result is a refusal). */
 int df_nonfinite(const float *x, size_t n);
 int df_step(df_ctx *c, int32_t token, float *logits);
+/* L-9: the (position, layer) steps in which a splice mod's expert entered the top n_used, so far. */
+long df_ctx_mod_entries(const df_ctx *c);
 
 /* Feed T tokens layer by layer instead of token by token. The bytes are those of T calls of
  * df_step. fn, if not NULL, receives the logits of each fed position from index `from` on, in
@@ -135,15 +159,15 @@ int df_feed_picture(df_ctx *c, const float *rows, int nx, int ny, df_logits_fn f
  * the block's caches follow the trunk. The trunk's bytes do not change. */
 int df_ctx_mtp(df_ctx *c, int on);
 #define DF_MTP_MAX 7
-/* Greedy generation (L-7 ties), D drafts of the MTP block per trunk pass (0 <= D <= DF_MTP_MAX; D > 0
+/* Generation by s (df_sample, L-7; NULL: greedy), D drafts of the MTP block per trunk pass (0 <= D <= DF_MTP_MAX; D > 0
  * needs df_ctx_mtp on and a fed position). y0 is the next token, not yet fed. Feeds up to n tokens; fn
  * receives the logits of each fed position in ascending order and returns nonzero to end after it.
- * *next is the argmax of the last fed position. A trunk pass takes the drafts as a window of D + 1
+ * *next is the pick of the last fed position. A trunk pass takes the drafts as a window of D + 1
  * tokens and keeps the longest prefix the trunk itself picks, so the tokens and the bytes are those
  * of the same tokens fed by df_step. Nonzero on refusal. */
 typedef int (*df_pick_fn)(void *user, int pos, const float *logits);
 typedef struct { long passes, drafted, accepted; } df_mtp_stats;
-int df_generate(df_ctx *c, int32_t y0, int n, int D, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st);
+int df_generate(df_ctx *c, int32_t y0, int n, int D, const df_sampler *s, df_pick_fn fn, void *user, int32_t *next, df_mtp_stats *st);
 
 /* Host-side parts the card path shares: the RoPE table of one position (cos and sin, n_rot / 2
  * each; nonzero = refused) and the n-gram rows of position p as binary32 [n_embd]. */

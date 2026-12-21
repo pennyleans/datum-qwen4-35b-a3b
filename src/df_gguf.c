@@ -284,6 +284,8 @@ df_gguf *df_gguf_open(df_gguf *g, const char *path, char *err, int cap) {
     for (int i = t0; i < g->n_t; i++) {
         df_tensor *t = &g->t[i];
         int el, bb = df_type_block(t->type, &el);
+        if (t->type == DF_I32) { el = 1; bb = 4; }      /* held for its bounds only: no product reads I32 */
+        if (t->type == DF_I8) { el = 1; bb = 1; }       /* the same: raw bytes (L-9 scale records) */
         uint64_t rows = (uint64_t)(t->ne[1] * t->ne[2] * t->ne[3]);
         t->bytes = bb ? (size_t)((uint64_t)t->ne[0] / (uint64_t)el * (uint64_t)bb * rows) : 0;
         uint64_t o = base + off[i - t0];
@@ -306,6 +308,28 @@ void df_gguf_close(df_gguf *g) {
     for (int i = 0; i < g->n_kv; i++) free(g->kv[i].key);
     for (int i = 0; i < g->n_t; i++) free((void *)g->t[i].name);
     free((void *)g->map); free(g->map_n); free(g->map_id); free(g->path); free(g->kv); free(g->t); free(g);
+}
+
+int df_gguf_map(const df_gguf *g, int i, const uint8_t **p, size_t *n) {
+    if (!g || i < 0 || i >= g->n_map) return 1;
+    *p = g->map[i]; *n = g->map_n[i]; return 0;
+}
+
+void *df_pages(size_t n) {
+#ifdef _WIN32
+    return VirtualAlloc(NULL, n ? n : 1, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+#else
+    void *p = mmap(NULL, n ? n : 1, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+#endif
+}
+void df_pages_free(void *p, size_t n) {
+    if (!p) return;
+#ifdef _WIN32
+    (void)n; VirtualFree(p, 0, MEM_RELEASE);
+#else
+    munmap(p, n ? n : 1);
+#endif
 }
 
 const df_tensor *df_gguf_tensor(const df_gguf *g, const char *name) {
