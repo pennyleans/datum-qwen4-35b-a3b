@@ -36,6 +36,7 @@ from pathlib import Path
 import random
 import re
 import shutil
+import signal
 import statistics
 import struct
 import subprocess
@@ -530,6 +531,9 @@ def main(argv=None):
     env.a, env.t0 = a, time.monotonic()
     env.run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:4]
     env.sinks = [sys.stdout] if a.events else []
+    # A display that closes its pipe or a terminal that hangs up still releases the hold.
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGPIPE):
+        signal.signal(sig, lambda *_: sys.exit(130))
     why = busy(a)
     if why:
         emit(env, "busy", reason=why)
