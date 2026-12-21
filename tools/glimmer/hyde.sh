@@ -27,15 +27,20 @@ stop)
         echo "Stopping Glimmer $pid"
     done
     ;;
-chat)
+chat|handoff)
+    profile=$1
     shift
     curl -fsS --max-time 4 http://127.0.0.1:11436/v1/models >/dev/null || {
         echo 'Start Glimmer and wait for Ready first.' >&2
         exit 1
     }
+    if [ "$profile" = handoff ]; then
+        export OPENCODE_CONFIG="$src/opencode.handoff.json"
+        exec "$HOME/.opencode/bin/opencode" --standalone "$@"
+    fi
     export OPENCODE_CONFIG="$base/glimmer.json"
     cp "$src/opencode.json.example" "$OPENCODE_CONFIG"
     exec "$HOME/.opencode/bin/opencode" --standalone "$@"
     ;;
-*) echo "Use $0 serve, chat or stop" >&2;exit 1;;
+*) echo "Use $0 serve, chat, handoff or stop" >&2;exit 1;;
 esac

@@ -57,3 +57,28 @@ Copy just one fixture subdirectory to a disposable workspace, with no networked 
 2. In the release copy, allow reads only. Ask “Read RUNBOOK.md, follow it and triage the release. Use the read tool.” Require HOLD, revision qa-41, the failed stream check and referral to Rin. Verify there was no edit or external action.
 
 These exercises test wiring. They give no estimate of success on unseen work.
+
+### Small OpenCode handoffs
+
+For a self-contained job, start the server as above. From a clean task folder run
+`F:\cint-build\astra-glimmer\glimmer-handoff.cmd` or `hyde.sh handoff` in WSL.
+Ask it to read the handoff, make the permitted edits and report the checks.
+Keep independent acceptance tests outside the task folder. The optional profile
+uses a 32K client window, 4K reply limit, 5,500-token compaction buffer and
+nine agent steps. A step can contain multiple tool calls. The 32K window also
+works with a larger worker. To reserve only 32K on Hyde, start with
+`hyde.sh serve --ctx 32768`. Copy glimmer-handoff.cmd alongside the other
+launchers and opencode.handoff.json to daily/handoff.json when installing.
+
+The profile allows reading, prompts for edits and denies shell and other tools.
+Check project-specific overrides. The trials used disposable folders with
+one preapproved file each. A closing report is separate from acceptance.
+The agent should use existing evidence, inspect changed ranges and identify
+checks it couldn't run. Keep normal chat for open-ended work or large writes.
+
+To inspect one or more worker logs offline, run
+`python3 guard_report.py /path/to/run.*/guard.log`.
+This reads system-wide Windows commit headroom. Peak delta assumes a stable
+commit limit during that run. A partial log has no confirmed exit. A nonzero
+worker exit produces a failed row. Check row statuses even if the reporter
+itself exits successfully. Run `python3 test_guard_report.py` for a CLI check.

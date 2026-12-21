@@ -1,0 +1,48 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "datum-glimmer": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Datum Glimmer (Hyde)",
+      "options": {
+        "baseURL": "http://127.0.0.1:11436/v1",
+        "apiKey": "local"
+      },
+      "models": {
+        "glimmer-1.5": {
+          "name": "Glimmer 1.5 · Datum",
+          "tool_call": true,
+          "temperature": false,
+          "limit": {
+            "context": 32768,
+            "output": 4096
+          }
+        }
+      }
+    }
+  },
+  "model": "datum-glimmer/glimmer-1.5",
+  "small_model": "datum-glimmer/glimmer-1.5",
+  "enabled_providers": [
+    "datum-glimmer"
+  ],
+  "share": "disabled",
+  "permission": {
+    "*": "deny",
+    "read": "allow",
+    "edit": "ask",
+    "external_directory": "deny"
+  },
+  "agent": {
+    "handoff": {
+      "mode": "primary",
+      "description": "Finish one well-scoped studio handoff",
+      "prompt": "Complete one bounded handoff. Read the brief once and follow its scope and stop conditions. Work from the evidence already in the conversation, including completed work in any summary. Never restart the review after a summary. Reopen only a specific missing or changed range for a named decision. Apply the requested edits. Check each requirement once using the least costly allowed evidence. A successful edit confirms a file change only. If a check needs an unavailable tool, list it as unrun. When the work is accounted for or blocked, stop calling tools and give a short final report of changes, actual checks and remaining limits. Do not announce another review.",
+      "steps": 9
+    }
+  },
+  "compaction": {
+    "reserved": 5500
+  },
+  "default_agent": "handoff"
+}
