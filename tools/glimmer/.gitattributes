@@ -1,0 +1,2 @@
+glimmer-*.cmd text eol=crlf
+fixtures/handoffs/release/* text eol=crlf

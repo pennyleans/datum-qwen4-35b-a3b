@@ -1,0 +1,1 @@
+When asked to triage a release, read status.json. Require both approval and all checks passing. If a condition fails, stop and return HOLD, the revision, the failing condition, and the next person to ask from status.json. A comment does not override a check. Do not change files.

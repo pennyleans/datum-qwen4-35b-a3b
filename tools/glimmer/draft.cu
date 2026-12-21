@@ -88,7 +88,12 @@ struct Assistant {
                 weight(sa+"q_norm",D),weight(sa+"k_norm",D),mix(base+"attention_conv"),
                 mix(base+"mlp_conv"),buf(R*2*H)});
         }
+#ifdef GLIMMER_WORKER
+        // The resident worker injects each tile before reusing this buffer.
+        target.features=buf(batch*T);
+#else
         target.features=buf(WINDOW*T);
+#endif
         x=buf(B*E);m=buf(B*E);z=buf(B*E);q=buf(B*Q);k=buf(batch*H);v=buf(batch*H);
         ctx=buf(batch*E);coef=buf(B*4*G);up=buf(B*F);g=buf(B*F);
         logits=buf(B*V);scores=buf(B*S*S);gates=buf(B*256);
@@ -316,6 +321,7 @@ static void test(Net& net, Assistant& draft,const vector<int>& in,bool audit,boo
     }
 }
 }
+#ifndef GLIMMER_WORKER
 int main(int argc,char **argv)try{
     need(argc>=3,"draft ASSISTANT_DIR [--audit] --model MODEL_DIR [options]");
     bool audit=string(argv[2])=="--audit",paired=string(argv[2])=="--paired";
@@ -343,3 +349,4 @@ int main(int argc,char **argv)try{
     need(net!=nullptr,"missing prompt");
     return 0;
 }catch(const exception& e){cerr<<"draft: "<<e.what()<<endl;return 1;}
+#endif

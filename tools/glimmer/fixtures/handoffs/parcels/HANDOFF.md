@@ -1,0 +1,1 @@
+The parcels calculation in fees.py counts only full parcels. Correct it for nonnegative integer totals and positive integer capacity, including totals larger than 2**53. Zero items need no parcels. Preserve names and signatures. Change only fees.py. No shell commands. Re-read your edit and report the result.

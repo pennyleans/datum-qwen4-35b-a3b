@@ -117,7 +117,12 @@ struct Net {
         size_t maxscores=size_t(min(b,query_tile))*32*opt.ctx;
         need(maxscores<=size_t(INT32_MAX),"reduce batch for this context");
         scores=data.make<float>(maxscores);trig=data.make<float2>(b*64);
+#ifdef GLIMMER_WORKER
+        // Only the verifier needs every row. Prefill consumes the last row.
+        logits=data.make<float>(16*V);
+#else
         logits=data.make<float>(opt.all?b*V:V);
+#endif
         CU(cudaMemset(err,0,4));
         size_t free,total;CU(cudaMemGetInfo(&free,&total));
         cerr<<"load_s="<<now()-start<<" allocated="<<data.bytes<<" tile="<<query_tile<<" cache="<<kvbytes<<" free="<<free<<" total="<<total<<"\n";
@@ -190,6 +195,9 @@ struct Net {
             int layer=i-layer_shift;
             if(features && start+b>first_feature && layer>=1 && (layer-1)%12==0){
                 int skip=max(0,first_feature-start);
+#ifdef GLIMMER_WORKER
+                need(start+skip>=feature_start&&start+b-feature_start<=opt.batch,"feature tile bounds");
+#endif
                 CU(cudaMemcpy2DAsync(features+((start+skip-feature_start)*5+layer/12)*E,
                     5*E*sizeof(float),x+skip*E,E*sizeof(float),E*sizeof(float),b-skip,cudaMemcpyDeviceToDevice));
             }
@@ -198,6 +206,9 @@ struct Net {
         }
         if(!last&&!opt.all)return;
         int count=opt.all?b:1;
+#ifdef GLIMMER_WORKER
+        need(count<=16,"too many output rows");
+#endif
         norm<<<count,256>>>(x+(b-count)*E,n,final_norm,1e-5f,false,false,err);
         tap("norm",n,count*E);
         a8<<<count,256>>>(n,act,E,err);
