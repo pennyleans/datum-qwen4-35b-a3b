@@ -141,7 +141,8 @@ int df_card_stash_in(df_card *c, const void *host, const int32_t *ids, int from,
 /* Converter taps (src/gtcal.c, tools/quant_gt.py; not a law run): after the routed experts' products
    of each layer il with want[il] (n_layer: the MTP block), fn gets per position the record df_ctx_tap's
    ffn_inp, ffn_pick and ffn_swiglu give: cur [n_embd], then per routed expert its id, its weight and its
-   SwiGLU output [n_ff_exp], before any H_64. A tapped layer's experts run position by position. */
+   SwiGLU output [n_ff_exp], before any H_64. A tapped layer's experts run position by position.
+   want[il] 2: the router's part alone (cur, ids, weights); the SwiGLU outputs stay unread (zeros). */
 typedef void (*df_ffn_tap_fn)(void *user, int pos, int layer, const float *rec, int n);
 void df_card_ffn_tap(df_card *c, const uint8_t *want, df_ffn_tap_fn fn, void *user);
 #endif

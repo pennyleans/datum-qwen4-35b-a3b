@@ -2,7 +2,9 @@
  * usage: m3 --ptx ptx/df_fwd.ptx --ids FILE [--ctx N] [--logits OUT] [--last] [--greedy N] [--stop ID] [--grid [--cells-out F] [--cells-ref F]]
  *           [--check ref|avx2] [--threads N] [--profile] [--kernels] [--dry PROBE.ptx] [--no-graph]
  *           [--block N] [--block-wide N] [--block-deep N] [--f32-down] [--par|--no-par] [--fuse N] [--prefill] [--batch N]
- *           [--tensor 0|1] [--place 0|1] [--host-release 0|1] [--step-first K] [--mtp D [--oracle FILE]] [--seqs] MODEL.gguf [MORE.gguf ...]
+ *           [--tensor 0|1] [--place 0|1] [--host-release 0|1] [--step-first K] [--mtp D [--oracle FILE]] [--seqs] [--experts K] MODEL.gguf [MORE.gguf ...]
+ * --experts K  research: route each token to K experts (1 to 32) in place of the file's expert_used_count;
+ *            the CPU pass of --check reads the same K. Not the file's bytes: its digests are its own.
  * --seqs     with --prefill: each line of the ids file is a text of its own, fed from position 0 on a
  *            fresh context (df_card_reset) with the weights loaded once; the logits rows go out text by
  *            text, and each text gets its own "logits digest" line, the one a run on that line alone
@@ -199,7 +201,7 @@ int main(int argc, char **argv) {
 #endif
     int block = DF_CARD_BLOCK, block_wide = DF_CARD_WIDE, block_deep = DF_CARD_DEEP;
     int f32_down = DF_CARD_F32_DOWN, par = DF_CARD_PAR, fuse = DF_CARD_FUSE;
-    int place = -1, hrel = 1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1, seqs = 0, pickc = 0;
+    int place = -1, hrel = 1, prefill = 0, batch = 0, tensor = -1, first = 0, stop[8], n_stop = 0, mtp = -1, seqs = 0, pickc = 0, experts = 0;
     for (int i = 1; i < argc; i++) {
         if ((!strcmp(argv[i], "--ptx") || !strcmp(argv[i], "--metal")) && i + 1 < argc) ptx = argv[++i];
         else if (!strcmp(argv[i], "--threads") && i + 1 < argc) threads = atoi(argv[++i]);
@@ -235,6 +237,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--step-first") && i + 1 < argc) first = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--mtp") && i + 1 < argc) mtp = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--pick-card")) pickc = 1;
+        else if (!strcmp(argv[i], "--experts") && i + 1 < argc) experts = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--mma-min") && i + 1 < argc) {
 #ifndef DF_METAL
             if (df_card_mma_min(atoi(argv[++i]))) { fprintf(stderr, "refused: --mma-min takes 1 to 4096\n"); return 2; }
@@ -332,6 +335,11 @@ int main(int argc, char **argv) {
 #endif
     df_model *m = df_model_load(paths, np, err, sizeof err);
     if (!m) { fprintf(stderr, "refused: %s\n", err); return 3; }
+    if (experts) {      /* research: route each token to K experts in place of the file's count */
+        if (experts < 1 || experts > m->n_expert || experts > 32) { fprintf(stderr, "refused: --experts takes 1 to min(expert_count, 32)\n"); return 2; }
+        printf("experts: %d a token (the file says %d): a research run, not the file's bytes\n", experts, m->n_used);
+        m->n_used = experts;
+    }
     if (n_ctx <= 0) n_ctx = seqs ? max_len : n_tok + greedy;
     double t0 = now();
     if (df_card_options(block, block_wide, block_deep, f32_down, par, fuse)) { fprintf(stderr, "refused: --block and --block-deep take a multiple of 32 up to 1024, --block-wide up to 512\n"); return 2; }

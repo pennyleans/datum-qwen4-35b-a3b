@@ -787,7 +787,8 @@ df_card *df_card_new(const df_model *m, int n_ctx, const char *ptx_path, char *n
     size_t qa_floats = ((size_t)hcd + (size_t)lr + (m->gt ? 3 : 2) * (size_t)E + (size_t)hd * nh + (size_t)cd + (size_t)vd + (size_t)U * F + (size_t)Fs
                         + (m->mtp ? 2 * (size_t)hcd : 0)) / 2 + 64 * ((size_t)U + 24 + (m->mtp ? (size_t)hc : 0));
     n_qreg = 0; qa_used = 0; qa_cap = 4 * qa_floats;
-    c->n_slot = opt_slots; c->job_cap = (m->n_layer + m->mtp) * 48 + 8 + (m->mtp ? hc + 2 : 0);
+    c->n_slot = opt_slots; c->job_cap = (m->n_layer + m->mtp) * (48 + (m->n_used > 8 ? 4 * (m->n_used - 8) : 0)) + 8 + (m->mtp ? hc + 2 : 0);
+    /* above 8 picks (a research run, m3 --experts) a layer takes up to 4 more jobs a pick; 8 or fewer keep the table as it was */
     c->host_all = (float *)host_alloc(sizeof(float) * ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot);
     c->stage = floats(c, ((size_t)hcd + (size_t)E + 128 + DF_ST_N) * (size_t)c->n_slot);
     c->head = HEAD_G + sizeof(df_job) * (size_t)c->job_cap;
@@ -1482,7 +1483,7 @@ static void ffn_tap(df_card *c, int il) {
             float *r = rec + E + (size_t)a * (size_t)(2 + F), w = pw[a] / ws;
             if (m->expert_scale != 0.0f && m->expert_scale != 1.0f) w = w * m->expert_scale;
             r[0] = (float)pick[a]; r[1] = w;
-            dtoh(r + 2, g->g + so + 4 * (cu_ptr)a * (cu_ptr)F, 4 * (size_t)F);
+            if (c->tap_want[il] != 2) dtoh(r + 2, g->g + so + 4 * (cu_ptr)a * (cu_ptr)F, 4 * (size_t)F);     /* 2: the router's record alone */
         }
         c->ffn_tap(c->ffn_tap_user, c->pos + b, il, rec, nr);
     }
