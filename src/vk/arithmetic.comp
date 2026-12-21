@@ -1,0 +1,67 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#include "float.glsl"
+
+layout(local_size_x=32) in;
+layout(binding=0, std430) readonly buffer Input { uint x[]; };
+layout(binding=1, std430) writeonly buffer Output { uint y[]; };
+layout(push_constant) uniform Params { uint op, n, offsetQ, offsetD; };
+shared uint stripe[32];
+
+int byteAt(uint i) { return bitfieldExtract(int(x[i >> 2]), int(i & 3u) * 8, 8); }
+
+int trit(uint start, uint k) {
+    int t = byteAt(start + k / 5u) + 121;
+    const int divisor[5] = int[5](1, 3, 9, 27, 81);
+    return (t / divisor[k % 5u]) % 3 - 1;
+}
+
+uint packedTerm(uint row, uint k, uint acc) {
+    uint stride = op == 1001u ? 64u : 116u;
+    uint base = (row * (n / 256u) + k / 8u) * stride;
+    uint j = k & 7u;
+    int dotQ = 0;
+    for (uint i = 0; i < 32; ++i) {
+        uint index = j * 32u + i;
+        int w = trit(base + 12u, index);
+        if (op == 1002u) w += 3 * trit(base + 64u, index);
+        dotQ += w * byteAt(offsetQ + k * 32u + i);
+    }
+    int s = dotQ * byteAt(base + 4u + j);
+    uint halfScale = x[base / 4u] & 65535u;
+    uint d = halfScale < 1024u ? mul32(floatBitsToUint(float(halfScale)), 0x33800000u)
+                               : (halfScale << 13) + (112u << 23);
+    return fma32(floatBitsToUint(float(s)), mul32(d, x[offsetD + k]), acc);
+}
+
+void main() {
+    uint j = gl_LocalInvocationIndex;
+    uint row = gl_WorkGroupID.x;
+    if (op == 0u) {
+        uint i = gl_GlobalInvocationID.x;
+        if (i >= n) return;
+        uint a = x[3*i], b = x[3*i+1], c = x[3*i+2];
+        y[5*i] = add32(a, b);
+        y[5*i+1] = mul32(a, b);
+        y[5*i+2] = fma32(a, b, c);
+        y[5*i+3] = add32(mul32(a, b), c);
+        y[5*i+4] = exactFma(a, b, c);
+        return;
+    }
+    uint acc = 0;
+    if (op == 1u) {
+        for (uint k = j; k < n; k += 32u)
+            acc = fma32(x[row*n+k], x[offsetQ+k], acc);
+    } else {
+        for (uint k = j; k < n / 32u; k += 32u)
+            acc = packedTerm(row, k, acc);
+    }
+    stripe[j] = acc;
+    barrier();
+    for (uint h = 16; h != 0; h >>= 1) {
+        if (j < h) stripe[j] = add32(stripe[j], stripe[j+h]);
+        barrier();
+    }
+    if (j == 0) y[row] = stripe[0];
+}
